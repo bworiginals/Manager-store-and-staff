@@ -2345,7 +2345,7 @@ window.calcAndShowSalary = function(staffUid) {
 
   try {
     if (window.db && state.storeId) {
-      await window.db.ref(`stores/${state.storeId}/attendance/${uid}`).update(nextPayload);
+await window.db.ref(`stores/${state.storeId}/attendance/${uid}`).update(nextPayload);
     }
   } catch (err) {
     console.error("Attendance update error:", err);
