@@ -74,14 +74,6 @@
       background: rgba(255, 255, 255, 0.95);
       backdrop-filter: blur(12px);
     }
-    @keyframes pulseRing {
-      0% { transform: scale(0.95); opacity: 0.7; }
-      70% { transform: scale(1.1); opacity: 0; }
-      100% { transform: scale(0.95); opacity: 0; }
-    }
-    .animate-pulse-ring {
-      animation: pulseRing 2s infinite;
-    }
   </style>
 </head>
 <body class="bg-slate-50 text-slate-900 font-ar antialiased selection:bg-indigo-100 selection:text-indigo-900">
@@ -112,7 +104,6 @@
 
   <!-- ==================== AUTH / LANDING SCREEN ==================== -->
   <section id="auth-screen" class="min-h-screen flex flex-col justify-between px-4 py-6 max-w-md mx-auto">
-    <!-- Top Language Bar -->
     <div class="flex items-center justify-between">
       <div class="flex items-center gap-2.5">
         <div id="brand-badge-auth" class="w-10 h-10 rounded-2xl bg-gradient-to-br from-indigo-600 to-slate-900 text-white font-extrabold text-xl flex items-center justify-center shadow-lg shadow-indigo-500/25">
@@ -136,7 +127,6 @@
       </select>
     </div>
 
-    <!-- Main Auth Card -->
     <div class="my-auto py-6">
       <div class="bg-white rounded-3xl shadow-xl shadow-slate-200/70 border border-slate-100 p-6 space-y-5">
         <div class="text-center space-y-1">
@@ -148,19 +138,15 @@
           <p class="text-xs text-slate-500" data-i18n="welcomeSubtitle">أدر مخزونك، ورديات موظفيك، ومهامك اليومية من مكان واحد</p>
         </div>
 
-        <!-- Tabs: Login vs Create Store -->
         <div class="grid grid-cols-2 gap-1.5 bg-slate-100 p-1 rounded-2xl">
           <button type="button" id="tab-login-btn" onclick="switchAuthTab('login')" class="py-2.5 text-xs font-bold rounded-xl bg-white text-indigo-600 shadow-sm transition" data-i18n="loginTab">تسجيل الدخول</button>
           <button type="button" id="tab-register-btn" onclick="switchAuthTab('register')" class="py-2.5 text-xs font-bold rounded-xl text-slate-600 hover:text-slate-900 transition" data-i18n="createStoreTab">إنشاء متجر جديد</button>
         </div>
 
-        <!-- LOGIN FORM -->
         <form id="login-form" onsubmit="handleLogin(event)" class="space-y-3.5">
           <div>
             <label class="block text-xs font-bold text-slate-700 mb-1" data-i18n="storeIdLabel">رمز المتجر (Store ID)</label>
-            <div class="relative">
-              <input type="text" id="login-store-id" required placeholder="ST-XXXXXX" class="w-full px-3.5 py-3 rounded-xl border border-slate-200 text-sm font-mono uppercase focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-slate-50/50" />
-            </div>
+            <input type="text" id="login-store-id" required placeholder="ST-XXXXXX" class="w-full px-3.5 py-3 rounded-xl border border-slate-200 text-sm font-mono uppercase focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-slate-50/50" />
           </div>
           <div>
             <label class="block text-xs font-bold text-slate-700 mb-1" data-i18n="emailLabel">البريد الإلكتروني</label>
@@ -176,7 +162,6 @@
           </button>
         </form>
 
-        <!-- REGISTER NEW STORE FORM -->
         <form id="register-form" onsubmit="handleCreateStore(event)" class="space-y-3.5 hidden">
           <div>
             <label class="block text-xs font-bold text-slate-700 mb-1" data-i18n="storeNameLabel">اسم المتجر / الشركة</label>
@@ -208,7 +193,6 @@
       </div>
     </div>
 
-    <!-- Footer Legal Links -->
     <div class="text-center space-y-2">
       <div class="flex items-center justify-center gap-4 text-xs text-slate-500 font-medium">
         <button type="button" onclick="openLegalModal('privacy')" class="hover:text-indigo-600 underline" data-i18n="privacyPolicy">سياسة الخصوصية</button>
@@ -221,7 +205,6 @@
 
   <!-- ==================== MAIN APP SHELL ==================== -->
   <div id="app-shell" class="hidden min-h-screen flex flex-col">
-    <!-- Top Header -->
     <header class="sticky top-0 z-30 glass-card border-b border-slate-200/80 px-4 py-3">
       <div class="max-w-3xl mx-auto flex items-center justify-between gap-2">
         <div class="flex items-center gap-2.5 min-w-0">
@@ -258,16 +241,10 @@
       </div>
     </header>
 
-    <!-- Main Content Viewport -->
-    <main id="main-content" class="flex-1 max-w-3xl w-full mx-auto px-4 py-4 space-y-4">
-      <!-- Dynamic View Injected Here -->
-    </main>
+    <main id="main-content" class="flex-1 max-w-3xl w-full mx-auto px-4 py-4 space-y-4"></main>
 
-    <!-- Bottom Navigation Bar -->
     <nav id="bottom-nav" class="fixed bottom-0 inset-x-0 z-30 glass-card border-t border-slate-200/80 px-2 pt-1.5" style="padding-bottom: calc(var(--sab) + 0.4rem);">
-      <div id="bottom-nav-items" class="max-w-3xl mx-auto flex items-center justify-around gap-1">
-        <!-- Nav buttons rendered dynamically based on role -->
-      </div>
+      <div id="bottom-nav-items" class="max-w-3xl mx-auto flex items-center justify-around gap-1"></div>
     </nav>
   </div>
 
@@ -323,458 +300,51 @@
       { code: "GBP", symbol: "£", name: "British Pound (GBP)" },
       { code: "EGP", symbol: "ج.م", name: "Egyptian Pound (EGP)" },
       { code: "KWD", symbol: "د.ك", name: "Kuwaiti Dinar (KWD)" },
-      { code: "QAR", symbol: "ر.ق", name: "Qatari Riyal (QAR)" },
-      { code: "BHD", symbol: "د.ب", name: "Bahraini Dinar (BHD)" },
-      { code: "OMR", symbol: "ر.ع", name: "Omani Rial (OMR)" },
-      { code: "IQD", symbol: "ع.د", name: "Iraqi Dinar (IQD)" },
-      { code: "LBP", symbol: "ل.ل", name: "Lebanese Pound (LBP)" },
-      { code: "SYP", symbol: "ل.س", name: "Syrian Pound (SYP)" },
-      { code: "MAD", symbol: "د.م", name: "Moroccan Dirham (MAD)" },
-      { code: "DZD", symbol: "د.ج", name: "Algerian Dinar (DZD)" },
-      { code: "TND", symbol: "د.ت", name: "Tunisian Dinar (TND)" },
-      { code: "LYD", symbol: "د.ل", name: "Libyan Dinar (LYD)" },
-      { code: "SDG", symbol: "ج.س", name: "Sudanese Pound (SDG)" },
-      { code: "YER", symbol: "ر.ي", name: "Yemeni Rial (YER)" },
-      { code: "CAD", symbol: "C$", name: "Canadian Dollar (CAD)" },
-      { code: "AUD", symbol: "A$", name: "Australian Dollar (AUD)" },
-      { code: "CHF", symbol: "CHF", name: "Swiss Franc (CHF)" },
-      { code: "JPY", symbol: "¥", name: "Japanese Yen (JPY)" },
-      { code: "CNY", symbol: "¥", name: "Chinese Yuan (CNY)" },
-      { code: "INR", symbol: "₹", name: "Indian Rupee (INR)" },
-      { code: "PKR", symbol: "₨", name: "Pakistani Rupee (PKR)" },
-      { code: "IDR", symbol: "Rp", name: "Indonesian Rupiah (IDR)" },
-      { code: "MYR", symbol: "RM", name: "Malaysian Ringgit (MYR)" },
-      { code: "BRL", symbol: "R$", name: "Brazilian Real (BRL)" },
-      { code: "MXN", symbol: "Mex$", name: "Mexican Peso (MXN)" },
-      { code: "ARS", symbol: "$", name: "Argentine Peso (ARS)" },
-      { code: "ZAR", symbol: "R", name: "South African Rand (ZAR)" },
-      { code: "NGN", symbol: "₦", name: "Nigerian Naira (NGN)" }
+      { code: "QAR", symbol: "ر.ق", name: "Qatari Riyal (QAR)" }
     ];
 
     const I18N = {
       ar: {
-        appName: "المدير",
-        appSub: "إدارة المتاجر والموظفين",
-        iconChar: "م",
-        saasBadge: "منصة سحابية متعددة المتاجر",
-        welcomeTitle: "مرحباً بك في المدير",
+        appName: "المدير", appSub: "إدارة المتاجر والموظفين", iconChar: "م",
+        saasBadge: "منصة سحابية متعددة المتاجر", welcomeTitle: "مرحباً بك في المدير",
         welcomeSubtitle: "أدر مخزونك، ورديات موظفيك، ومهامك اليومية من مكان واحد",
-        loginTab: "تسجيل الدخول",
-        createStoreTab: "إنشاء متجر جديد",
-        storeIdLabel: "رمز المتجر (Store ID)",
-        emailLabel: "البريد الإلكتروني",
-        passwordLabel: "كلمة المرور",
-        loginBtn: "دخول إلى المتجر",
-        storeNameLabel: "اسم المتجر / الشركة",
-        ownerNameLabel: "اسم المدير",
-        currencyLabel: "العملة",
-        createStoreBtn: "إنشاء متجر وبدء التجربة (14 يوم)",
-        privacyPolicy: "سياسة الخصوصية",
-        termsOfUse: "شروط الاستخدام",
-        ownerRole: "مدير المتجر",
-        staffRole: "موظف",
-        navOverview: "الرئيسية",
-        navInventory: "المخزون",
-        navLogs: "الحركات",
-        navStaff: "الموظفون",
-        navSettings: "الإعدادات",
-        navShift: "دوامي",
-        navTasks: "مهامي",
-        totalSkus: "إجمالي الأصناف",
-        stockValue: "قيمة المخزون",
-        activeStaff: "على رأس العمل",
-        pendingTasks: "مهام قيد التنفيذ",
-        addItem: "إضافة صنف جديد",
-        searchPlaceholder: "بحث بالاسم أو الباركود...",
-        stockIn: "إدخال (+)",
-        stockOut: "صرف / بيع (-)",
-        lowStock: "مخزون منخفض",
-        inStock: "متوفر",
-        addStaff: "إضافة موظف",
-        assignTask: "إسناد مهمة",
-        clockIn: "بدء الدوام",
-        startBreak: "بدء استراحة",
-        endBreak: "إنهاء الاستراحة",
-        clockOut: "إنهاء الدوام",
-        onShift: "في الوردية",
-        onBreak: "في استراحة",
-        offShift: "خارج الدوام",
-        trialActive: "الفترة التجريبية نشطة",
-        deleteAccount: "حذف الحساب نهائياً",
-        timeoutError: "انتهت مهلة الاتصال بالخادم (8 ثوانٍ). تحقق من الإنترنت وحاول مجدداً.",
-        copiedStoreId: "تم نسخ رمز المتجر!",
+        loginTab: "تسجيل الدخول", createStoreTab: "إنشاء متجر جديد",
+        storeIdLabel: "رمز المتجر (Store ID)", emailLabel: "البريد الإلكتروني",
+        passwordLabel: "كلمة المرور", loginBtn: "دخول إلى المتجر",
+        storeNameLabel: "اسم المتجر / الشركة", ownerNameLabel: "اسم المدير",
+        currencyLabel: "العملة", createStoreBtn: "إنشاء متجر وبدء التجربة (14 يوم)",
+        privacyPolicy: "سياسة الخصوصية", termsOfUse: "شروط الاستخدام",
+        ownerRole: "مدير المتجر", staffRole: "موظف",
+        navOverview: "الرئيسية", navInventory: "المخزون", navLogs: "الحركات",
+        navStaff: "الموظفون", navSettings: "الإعدادات", navShift: "دوامي", navTasks: "مهامي",
+        totalSkus: "إجمالي الأصناف", stockValue: "قيمة المخزون", activeStaff: "على رأس العمل",
+        pendingTasks: "مهام قيد التنفيذ", addItem: "إضافة صنف جديد",
+        searchPlaceholder: "بحث بالاسم أو الباركود...", stockIn: "إدخال (+)", stockOut: "صرف / بيع (-)",
+        lowStock: "مخزون منخفض", inStock: "متوفر", addStaff: "إضافة موظف", assignTask: "إسناد مهمة",
+        onShift: "في الوردية", onBreak: "في استراحة", offShift: "خارج الدوام",
+        trialActive: "الفترة التجريبية نشطة", deleteAccount: "حذف الحساب نهائياً",
+        timeoutError: "انتهت مهلة الاتصال بالخادم (8 ثوانٍ).", copiedStoreId: "تم نسخ رمز المتجر!",
         noData: "لا توجد بيانات حالياً"
       },
       en: {
-        appName: "Manager - Store & Staff",
-        appSub: "Inventory, Shifts & Team Ops",
-        iconChar: "M",
-        saasBadge: "Multi-Tenant Cloud SaaS",
-        welcomeTitle: "Welcome to Manager",
+        appName: "Manager - Store & Staff", appSub: "Inventory, Shifts & Team Ops", iconChar: "M",
+        saasBadge: "Multi-Tenant Cloud SaaS", welcomeTitle: "Welcome to Manager",
         welcomeSubtitle: "Control your inventory, staff shifts, and daily tasks in one place",
-        loginTab: "Sign In",
-        createStoreTab: "Create New Store",
-        storeIdLabel: "Store ID",
-        emailLabel: "Email Address",
-        passwordLabel: "Password",
-        loginBtn: "Enter Workspace",
-        storeNameLabel: "Store / Business Name",
-        ownerNameLabel: "Manager Name",
-        currencyLabel: "Currency",
-        createStoreBtn: "Create Store & Start 14-Day Trial",
-        privacyPolicy: "Privacy Policy",
-        termsOfUse: "Terms of Use",
-        ownerRole: "Owner",
-        staffRole: "Staff",
-        navOverview: "Home",
-        navInventory: "Stock",
-        navLogs: "Logs",
-        navStaff: "Staff",
-        navSettings: "Settings",
-        navShift: "My Shift",
-        navTasks: "Tasks",
-        totalSkus: "Total SKUs",
-        stockValue: "Stock Value",
-        activeStaff: "Active Staff",
-        pendingTasks: "Pending Tasks",
-        addItem: "Add Product",
-        searchPlaceholder: "Search name or SKU...",
-        stockIn: "Stock In (+)",
-        stockOut: "Stock Out (-)",
-        lowStock: "Low Stock",
-        inStock: "In Stock",
-        addStaff: "Add Staff Member",
-        assignTask: "Assign Task",
-        clockIn: "Clock In",
-        startBreak: "Start Break",
-        endBreak: "End Break",
-        clockOut: "Clock Out",
-        onShift: "On Shift",
-        onBreak: "On Break",
-        offShift: "Off Shift",
-        trialActive: "Free Trial Active",
-        deleteAccount: "Delete Account Permanently",
-        timeoutError: "Connection timed out (8s). Check your mobile network and retry.",
-        copiedStoreId: "Store ID copied!",
-        noData: "No records yet"
-      },
-      tr: {
-        appName: "Manager - Store & Staff",
-        appSub: "Stok, Vardiya ve Ekip Yönetimi",
-        iconChar: "M",
-        saasBadge: "Çok Kiracılı Bulut Platformu",
-        welcomeTitle: "Manager'a Hoş Geldiniz",
-        welcomeSubtitle: "Stoklarınızı, personel vardiyalarını ve günlük görevleri tek yerden yönetin",
-        loginTab: "Giriş Yap",
-        createStoreTab: "Yeni Mağaza Oluştur",
-        storeIdLabel: "Mağaza Kodu (Store ID)",
-        emailLabel: "E-posta Adresi",
-        passwordLabel: "Şifre",
-        loginBtn: "Mağazaya Gir",
-        storeNameLabel: "Mağaza / İşletme Adı",
-        ownerNameLabel: "Yönetici Adı",
-        currencyLabel: "Para Birimi",
-        createStoreBtn: "Mağaza Oluştur (14 Gün Ücretsiz)",
-        privacyPolicy: "Gizlilik Politikası",
-        termsOfUse: "Kullanım Koşulları",
-        ownerRole: "Yönetici",
-        staffRole: "Personel",
-        navOverview: "Özet",
-        navInventory: "Stok",
-        navLogs: "Hareketler",
-        navStaff: "Personel",
-        navSettings: "Ayarlar",
-        navShift: "Vardiyam",
-        navTasks: "Görevler",
-        totalSkus: "Toplam Ürün",
-        stockValue: "Stok Değeri",
-        activeStaff: "Aktif Personel",
-        pendingTasks: "Bekleyen Görev",
-        addItem: "Ürün Ekle",
-        searchPlaceholder: "Ürün adı veya barkod ara...",
-        stockIn: "Giriş (+)",
-        stockOut: "Çıkış (-)",
-        lowStock: "Düşük Stok",
-        inStock: "Stokta",
-        addStaff: "Personel Ekle",
-        assignTask: "Görev Ata",
-        clockIn: "Mesai Başlat",
-        startBreak: "Mola Başlat",
-        endBreak: "Molayı Bitir",
-        clockOut: "Mesai Bitir",
-        onShift: "Mesaiye Başladı",
-        onBreak: "Molada",
-        offShift: "Mesai Dışı",
-        trialActive: "Ücretsiz Deneme Aktif",
-        deleteAccount: "Hesabı Kalıcı Olarak Sil",
-        timeoutError: "Bağlantı zaman aşımına uğradı (8sn). İnternetinizi kontrol edin.",
-        copiedStoreId: "Mağaza kodu kopyalandı!",
-        noData: "Henüz kayıt yok"
-      },
-      fr: {
-        appName: "Manager - Store & Staff",
-        appSub: "Stock, Équipe et Pointage",
-        iconChar: "M",
-        saasBadge: "SaaS Cloud Multi-Magasins",
-        welcomeTitle: "Bienvenue sur Manager",
-        welcomeSubtitle: "Gérez vos stocks, les horaires du personnel et les tâches quotidiennes",
-        loginTab: "Connexion",
-        createStoreTab: "Créer un Magasin",
-        storeIdLabel: "ID du Magasin (Store ID)",
-        emailLabel: "Adresse E-mail",
-        passwordLabel: "Mot de passe",
-        loginBtn: "Accéder au Magasin",
-        storeNameLabel: "Nom du Magasin",
-        ownerNameLabel: "Nom du Gérant",
-        currencyLabel: "Devise",
-        createStoreBtn: "Créer et Essayer 14 Jours",
-        privacyPolicy: "Confidentialité",
-        termsOfUse: "Conditions d'utilisation",
-        ownerRole: "Gérant",
-        staffRole: "Employé",
-        navOverview: "Accueil",
-        navInventory: "Stock",
-        navLogs: "Journal",
-        navStaff: "Équipe",
-        navSettings: "Réglages",
-        navShift: "Pointage",
-        navTasks: "Tâches",
-        totalSkus: "Total Articles",
-        stockValue: "Valeur Stock",
-        activeStaff: "En Service",
-        pendingTasks: "Tâches en Cours",
-        addItem: "Ajouter Produit",
-        searchPlaceholder: "Rechercher nom ou SKU...",
-        stockIn: "Entrée (+)",
-        stockOut: "Sortie (-)",
-        lowStock: "Stock Faible",
-        inStock: "En Stock",
-        addStaff: "Ajouter Employé",
-        assignTask: "Assigner Tâche",
-        clockIn: "Début Service",
-        startBreak: "Début Pause",
-        endBreak: "Fin Pause",
-        clockOut: "Fin Service",
-        onShift: "En Service",
-        onBreak: "En Pause",
-        offShift: "Hors Service",
-        trialActive: "Essai Gratuit Actif",
-        deleteAccount: "Supprimer le Compte",
-        timeoutError: "Délai de connexion dépassé (8s). Vérifiez votre réseau.",
-        copiedStoreId: "ID du magasin copié !",
-        noData: "Aucune donnée"
-      },
-      es: {
-        appName: "Manager - Store & Staff",
-        appSub: "Inventario, Turnos y Personal",
-        iconChar: "M",
-        saasBadge: "SaaS en la Nube Multi-Tienda",
-        welcomeTitle: "Bienvenido a Manager",
-        welcomeSubtitle: "Controla tu inventario, turnos del personal y tareas diarias",
-        loginTab: "Iniciar Sesión",
-        createStoreTab: "Crear Tienda",
-        storeIdLabel: "ID de Tienda (Store ID)",
-        emailLabel: "Correo Electrónico",
-        passwordLabel: "Contraseña",
-        loginBtn: "Entrar a la Tienda",
-        storeNameLabel: "Nombre de la Tienda",
-        ownerNameLabel: "Nombre del Gerente",
-        currencyLabel: "Moneda",
-        createStoreBtn: "Crear Tienda (14 Días Gratis)",
-        privacyPolicy: "Privacidad",
-        termsOfUse: "Términos de Uso",
-        ownerRole: "Gerente",
-        staffRole: "Personal",
-        navOverview: "Inicio",
-        navInventory: "Stock",
-        navLogs: "Historial",
-        navStaff: "Equipo",
-        navSettings: "Ajustes",
-        navShift: "Mi Turno",
-        navTasks: "Tareas",
-        totalSkus: "Total Productos",
-        stockValue: "Valor Stock",
-        activeStaff: "Personal Activo",
-        pendingTasks: "Tareas Pendientes",
-        addItem: "Añadir Producto",
-        searchPlaceholder: "Buscar nombre o código...",
-        stockIn: "Entrada (+)",
-        stockOut: "Salida (-)",
-        lowStock: "Stock Bajo",
-        inStock: "Disponible",
-        addStaff: "Añadir Personal",
-        assignTask: "Asignar Tarea",
-        clockIn: "Iniciar Turno",
-        startBreak: "Iniciar Descanso",
-        endBreak: "Fin Descanso",
-        clockOut: "Finalizar Turno",
-        onShift: "En Turno",
-        onBreak: "En Descanso",
-        offShift: "Fuera de Turno",
-        trialActive: "Prueba Gratuita Activa",
-        deleteAccount: "Eliminar Cuenta",
-        timeoutError: "Tiempo de espera agotado (8s). Revisa tu conexión.",
-        copiedStoreId: "¡ID de tienda copiado!",
-        noData: "Sin registros aún"
-      },
-      de: {
-        appName: "Manager - Store & Staff",
-        appSub: "Lager, Schichten & Team",
-        iconChar: "M",
-        saasBadge: "Multi-Store Cloud SaaS",
-        welcomeTitle: "Willkommen bei Manager",
-        welcomeSubtitle: "Verwalten Sie Bestand, Schichten und tägliche Aufgaben zentral",
-        loginTab: "Anmelden",
-        createStoreTab: "Shop Erstellen",
-        storeIdLabel: "Shop-ID (Store ID)",
-        emailLabel: "E-Mail-Adresse",
-        passwordLabel: "Passwort",
-        loginBtn: "Workspace Öffnen",
-        storeNameLabel: "Shop- / Firmenname",
-        ownerNameLabel: "Manager Name",
-        currencyLabel: "Währung",
-        createStoreBtn: "Shop Erstellen (14 Tage Test)",
-        privacyPolicy: "Datenschutz",
-        termsOfUse: "Nutzungsbedingungen",
-        ownerRole: "Inhaber",
-        staffRole: "Mitarbeiter",
-        navOverview: "Start",
-        navInventory: "Bestand",
-        navLogs: "Verlauf",
-        navStaff: "Team",
-        navSettings: "Optionen",
-        navShift: "Schicht",
-        navTasks: "Aufgaben",
-        totalSkus: "Artikel Gesamt",
-        stockValue: "Bestandswert",
-        activeStaff: "Im Dienst",
-        pendingTasks: "Offene Aufgaben",
-        addItem: "Artikel Hinzufügen",
-        searchPlaceholder: "Name oder SKU suchen...",
-        stockIn: "Zugang (+)",
-        stockOut: "Abgang (-)",
-        lowStock: "Niedriger Bestand",
-        inStock: "Auf Lager",
-        addStaff: "Mitarbeiter Hinzufügen",
-        assignTask: "Aufgabe Zuweisen",
-        clockIn: "Schicht Starten",
-        startBreak: "Pause Starten",
-        endBreak: "Pause Beenden",
-        clockOut: "Schicht Beenden",
-        onShift: "Im Dienst",
-        onBreak: "In Pause",
-        offShift: "Dienstfrei",
-        trialActive: "Testphase Aktiv",
-        deleteAccount: "Konto Endgültig Löschen",
-        timeoutError: "Zeitüberschreitung (8s). Bitte Internetverbindung prüfen.",
-        copiedStoreId: "Shop-ID kopiert!",
-        noData: "Noch keine Daten"
-      },
-      pt: {
-        appName: "Manager - Store & Staff",
-        appSub: "Estoque, Turnos e Equipe",
-        iconChar: "M",
-        saasBadge: "SaaS em Nuvem Multi-Lojas",
-        welcomeTitle: "Bem-vindo ao Manager",
-        welcomeSubtitle: "Gerencie estoque, turnos da equipe e tarefas diárias em um só lugar",
-        loginTab: "Entrar",
-        createStoreTab: "Criar Nova Loja",
-        storeIdLabel: "ID da Loja (Store ID)",
-        emailLabel: "E-mail",
-        passwordLabel: "Senha",
-        loginBtn: "Acessar Loja",
-        storeNameLabel: "Nome da Loja",
-        ownerNameLabel: "Nome do Gerente",
-        currencyLabel: "Moeda",
-        createStoreBtn: "Criar Loja (14 Dias Grátis)",
-        privacyPolicy: "Privacidade",
-        termsOfUse: "Termos de Uso",
-        ownerRole: "Gerente",
-        staffRole: "Equipe",
-        navOverview: "Início",
-        navInventory: "Estoque",
-        navLogs: "Registros",
-        navStaff: "Equipe",
-        navSettings: "Ajustes",
-        navShift: "Meu Turno",
-        navTasks: "Tarefas",
-        totalSkus: "Total de Itens",
-        stockValue: "Valor em Estoque",
-        activeStaff: "Em Turno",
-        pendingTasks: "Tarefas Pendentes",
-        addItem: "Adicionar Produto",
-        searchPlaceholder: "Buscar nome ou SKU...",
-        stockIn: "Entrada (+)",
-        stockOut: "Saída (-)",
-        lowStock: "Estoque Baixo",
-        inStock: "Disponível",
-        addStaff: "Adicionar Funcionário",
-        assignTask: "Atribuir Tarefa",
-        clockIn: "Iniciar Turno",
-        startBreak: "Iniciar Pausa",
-        endBreak: "Encerrar Pausa",
-        clockOut: "Encerrar Turno",
-        onShift: "Trabalhando",
-        onBreak: "Em Pausa",
-        offShift: "Fora de Turno",
-        trialActive: "Teste Grátis Ativo",
-        deleteAccount: "Excluir Conta Permanentemente",
-        timeoutError: "Tempo esgotado (8s). Verifique sua conexão.",
-        copiedStoreId: "ID da loja copiado!",
-        noData: "Nenhum registro ainda"
-      },
-      id: {
-        appName: "Manager - Store & Staff",
-        appSub: "Stok, Shift & Tim Toko",
-        iconChar: "M",
-        saasBadge: "SaaS Cloud Multi-Toko",
-        welcomeTitle: "Selamat Datang di Manager",
-        welcomeSubtitle: "Kelola stok barang, shift karyawan, dan tugas harian dalam satu aplikasi",
-        loginTab: "Masuk",
-        createStoreTab: "Buat Toko Baru",
-        storeIdLabel: "ID Toko (Store ID)",
-        emailLabel: "Alamat Email",
-        passwordLabel: "Kata Sandi",
-        loginBtn: "Masuk ke Toko",
-        storeNameLabel: "Nama Toko / Usaha",
-        ownerNameLabel: "Nama Pemilik",
-        currencyLabel: "Mata Uang",
-        createStoreBtn: "Buat Toko (Uji Coba 14 Hari)",
-        privacyPolicy: "Kebijakan Privasi",
-        termsOfUse: "Syarat Penggunaan",
-        ownerRole: "Pemilik",
-        staffRole: "Staf",
-        navOverview: "Beranda",
-        navInventory: "Stok",
-        navLogs: "Riwayat",
-        navStaff: "Staf",
-        navSettings: "Pengaturan",
-        navShift: "Shift Saya",
-        navTasks: "Tugas",
-        totalSkus: "Total Produk",
-        stockValue: "Nilai Stok",
-        activeStaff: "Staf Aktif",
-        pendingTasks: "Tugas Tertunda",
-        addItem: "Tambah Produk",
-        searchPlaceholder: "Cari nama atau SKU...",
-        stockIn: "Masuk (+)",
-        stockOut: "Keluar (-)",
-        lowStock: "Stok Menipis",
-        inStock: "Tersedia",
-        addStaff: "Tambah Staf",
-        assignTask: "Beri Tugas",
-        clockIn: "Mulai Kerja",
-        startBreak: "Mulai Istirahat",
-        endBreak: "Selesai Istirahat",
-        clockOut: "Selesai Kerja",
-        onShift: "Sedang Bekerja",
-        onBreak: "Istirahat",
-        offShift: "Tidak Bertugas",
-        trialActive: "Masa Uji Coba Aktif",
-        deleteAccount: "Hapus Akun Permanen",
-        timeoutError: "Koneksi habis waktu (8 detik). Periksa jaringan Anda.",
-        copiedStoreId: "ID Toko disalin!",
-        noData: "Belum ada data"
+        loginTab: "Sign In", createStoreTab: "Create New Store",
+        storeIdLabel: "Store ID", emailLabel: "Email Address", passwordLabel: "Password",
+        loginBtn: "Enter Workspace", storeNameLabel: "Store / Business Name",
+        ownerNameLabel: "Manager Name", currencyLabel: "Currency",
+        createStoreBtn: "Create Store & Start 14-Day Trial", privacyPolicy: "Privacy Policy",
+        termsOfUse: "Terms of Use", ownerRole: "Owner", staffRole: "Staff",
+        navOverview: "Home", navInventory: "Stock", navLogs: "Logs", navStaff: "Staff",
+        navSettings: "Settings", navShift: "My Shift", navTasks: "Tasks",
+        totalSkus: "Total SKUs", stockValue: "Stock Value", activeStaff: "Active Staff",
+        pendingTasks: "Pending Tasks", addItem: "Add Product",
+        searchPlaceholder: "Search name or SKU...", stockIn: "Stock In (+)", stockOut: "Stock Out (-)",
+        lowStock: "Low Stock", inStock: "In Stock", addStaff: "Add Staff Member", assignTask: "Assign Task",
+        onShift: "On Shift", onBreak: "On Break", offShift: "Off Shift",
+        trialActive: "Free Trial Active", deleteAccount: "Delete Account Permanently",
+        timeoutError: "Connection timed out (8s).", copiedStoreId: "Store ID copied!", noData: "No records yet"
       }
     };
 
@@ -791,23 +361,13 @@
       tasks: {},
       activeTab: "overview",
       searchQuery: "",
-      listeners: [],
-      shiftTimerInterval: null
+      listeners: []
     };
 
     function withTimeout(promise, ms = 8000) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), ms);
       return Promise.race([
-        promise.then(
-          (res) => { clearTimeout(timer); return res; },
-          (err) => { clearTimeout(timer); throw err; }
-        ),
-        new Promise((_, reject) => {
-          controller.signal.addEventListener("abort", () => {
-            reject(new Error(t("timeoutError")));
-          });
-        })
+        promise,
+        new Promise((_, reject) => setTimeout(() => reject(new Error(t("timeoutError"))), ms))
       ]);
     }
 
@@ -825,18 +385,11 @@
     function showToast(msg, type = "info") {
       const container = document.getElementById("toast-container");
       const el = document.createElement("div");
-      const colors = {
-        success: "bg-emerald-600 text-white",
-        error: "bg-rose-600 text-white",
-        info: "bg-slate-900 text-white"
-      };
-      el.className = `${colors[type] || colors.info} px-4 py-3 rounded-2xl shadow-xl text-xs font-bold max-w-sm w-full text-center pointer-events-auto transition-all transform translate-y-0`;
+      const colors = { success: "bg-emerald-600 text-white", error: "bg-rose-600 text-white", info: "bg-slate-900 text-white" };
+      el.className = `${colors[type] || colors.info} px-4 py-3 rounded-2xl shadow-xl text-xs font-bold max-w-sm w-full text-center pointer-events-auto transition-all`;
       el.textContent = msg;
       container.appendChild(el);
-      setTimeout(() => {
-        el.style.opacity = "0";
-        setTimeout(() => el.remove(), 300);
-      }, 3400);
+      setTimeout(() => { el.style.opacity = "0"; setTimeout(() => el.remove(), 300); }, 3200);
     }
 
     function setLoading(show, text = "") {
@@ -864,15 +417,10 @@
 
     window.openLegalModal = function(type) {
       const isPrivacy = type === "privacy";
-      const title = isPrivacy ? t("privacyPolicy") : t("termsOfUse");
-      const text = isPrivacy
-        ? (state.lang === "ar"
-            ? "يتم حفظ بيانات المتجر والموظفين والدوام والمخزون بشكل معزول لكل متجر عبر Firebase Realtime Database ولا يتم بيعها لأطراف ثالثة."
-            : "Store, staff, attendance, and inventory data are stored per tenant in Firebase Realtime Database and are not sold to third parties.")
-        : (state.lang === "ar"
-            ? "باستخدامك لتطبيق المدير فإنك تلتزم بإدارة حسابات موظفيك وبيانات متجرك بمسؤولية."
-            : "By using Manager, you agree to manage your store and staff accounts responsibly.");
-      openModal(title, `<p class="text-xs leading-6 text-slate-600">${text}</p>`);
+      openModal(
+        isPrivacy ? t("privacyPolicy") : t("termsOfUse"),
+        `<p class="text-xs leading-6 text-slate-600">${isPrivacy ? "البيانات محفوظة لكل متجر بشكل مستقل عبر Firebase." : "يرجى استخدام النظام بمسؤولية."}</p>`
+      );
     };
 
     window.setLanguage = function(lang) {
@@ -885,75 +433,38 @@
       document.body.classList.toggle("font-en", !isAr);
 
       const appName = t("appName");
-      const appSub = t("appSub");
       const iconChar = t("iconChar");
-
-      document.getElementById("page-title").textContent = `${appName}`;
+      document.getElementById("page-title").textContent = appName;
       document.getElementById("apple-app-title").setAttribute("content", appName);
       document.getElementById("brand-name-auth").textContent = appName;
-      document.getElementById("brand-sub-auth").textContent = appSub;
+      document.getElementById("brand-sub-auth").textContent = t("appSub");
       document.getElementById("brand-badge-auth").textContent = iconChar;
       document.getElementById("brand-badge-app").textContent = iconChar;
-
       document.getElementById("lang-select-auth").value = lang;
       document.getElementById("lang-select-app").value = lang;
 
-      const svgIcon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#4f46e5"/><stop offset="100%" stop-color="#0f172a"/></linearGradient></defs><rect width="512" height="512" rx="112" fill="url(#g)"/><text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" fill="#ffffff" font-family="sans-serif" font-weight="800" font-size="250">${iconChar}</text></svg>`;
-      const iconUrl = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svgIcon);
-      document.getElementById("pwa-icon").href = iconUrl;
-      document.getElementById("apple-touch-icon").href = iconUrl;
-
-      const manifestObj = {
-        name: appName,
-        short_name: appName,
-        start_url: ".",
-        display: "standalone",
-        background_color: "#0f172a",
-        theme_color: "#4f46e5",
-        icons: [{ src: iconUrl, sizes: "512x512", type: "image/svg+xml" }]
-      };
-      document.getElementById("pwa-manifest").href = "data:application/manifest+json;charset=utf-8," + encodeURIComponent(JSON.stringify(manifestObj));
-
       document.querySelectorAll("[data-i18n]").forEach(el => {
-        const key = el.getAttribute("data-i18n");
-        el.textContent = t(key);
+        el.textContent = t(el.getAttribute("data-i18n"));
       });
-
-      if (state.profile) {
-        renderApp();
-      }
+      if (state.profile) renderApp();
     };
 
     window.switchAuthTab = function(tab) {
-      const loginForm = document.getElementById("login-form");
-      const regForm = document.getElementById("register-form");
-      const loginBtn = document.getElementById("tab-login-btn");
-      const regBtn = document.getElementById("tab-register-btn");
-
-      if (tab === "login") {
-        loginForm.classList.remove("hidden");
-        regForm.classList.add("hidden");
-        loginBtn.className = "py-2.5 text-xs font-bold rounded-xl bg-white text-indigo-600 shadow-sm transition";
-        regBtn.className = "py-2.5 text-xs font-bold rounded-xl text-slate-600 hover:text-slate-900 transition";
-      } else {
-        loginForm.classList.add("hidden");
-        regForm.classList.remove("hidden");
-        regBtn.className = "py-2.5 text-xs font-bold rounded-xl bg-white text-indigo-600 shadow-sm transition";
-        loginBtn.className = "py-2.5 text-xs font-bold rounded-xl text-slate-600 hover:text-slate-900 transition";
-      }
+      const isLogin = tab === "login";
+      document.getElementById("login-form").classList.toggle("hidden", !isLogin);
+      document.getElementById("register-form").classList.toggle("hidden", isLogin);
+      document.getElementById("tab-login-btn").className = isLogin ? "py-2.5 text-xs font-bold rounded-xl bg-white text-indigo-600 shadow-sm transition" : "py-2.5 text-xs font-bold rounded-xl text-slate-600 transition";
+      document.getElementById("tab-register-btn").className = !isLogin ? "py-2.5 text-xs font-bold rounded-xl bg-white text-indigo-600 shadow-sm transition" : "py-2.5 text-xs font-bold rounded-xl text-slate-600 transition";
     };
 
     function populateCurrencies() {
-      const select = document.getElementById("reg-currency");
-      select.innerHTML = CURRENCIES.map(c => `<option value="${c.code}">${c.code} (${c.symbol})</option>`).join("");
+      document.getElementById("reg-currency").innerHTML = CURRENCIES.map(c => `<option value="${c.code}">${c.code} (${c.symbol})</option>`).join("");
     }
 
     function generateStoreId() {
       const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
       let code = "";
-      for (let i = 0; i < 6; i++) {
-        code += chars.charAt(Math.floor(Math.random() * chars.length));
-      }
+      for (let i = 0; i < 6; i++) code += chars.charAt(Math.floor(Math.random() * chars.length));
       return `ST-${code}`;
     }
 
@@ -964,90 +475,41 @@
       const currency = document.getElementById("reg-currency").value;
       const email = document.getElementById("reg-email").value.trim();
       const password = document.getElementById("reg-password").value;
-
-      setLoading(true, state.lang === "ar" ? "جاري إنشاء المتجر السحابي..." : "Creating cloud workspace...");
+      setLoading(true, "جاري إنشاء المتجر...");
       try {
         const cred = await withTimeout(createUserWithEmailAndPassword(auth, email, password));
         const uid = cred.user.uid;
         const storeId = generateStoreId();
         const now = Date.now();
-        const trialEndsAt = now + 14 * 24 * 60 * 60 * 1000;
-
         await withTimeout(set(ref(db, `commercial_stores/${storeId}/members/${uid}`), {
-          uid,
-          name: ownerName,
-          email,
-          role: "owner",
-          status: "active",
-          canAccessInventory: true,
-          createdAt: now
+          uid, name: ownerName, email, role: "owner", status: "active", canAccessInventory: true, createdAt: now
         }));
-
         await withTimeout(set(ref(db, `commercial_stores/${storeId}/meta`), {
-          storeId,
-          storeName,
-          currency,
-          ownerUid: uid,
-          plan: "trial",
-          trialEndsAt,
-          createdAt: now
+          storeId, storeName, currency, ownerUid: uid, plan: "trial", trialEndsAt: now + 14 * 86400000, createdAt: now
         }));
-
         localStorage.setItem("almudeer_store_id", storeId);
         state.storeId = storeId;
         await bootWorkspace(uid, storeId);
-        showToast(`${storeId} — ${t("copiedStoreId")}`, "success");
       } catch (err) {
-        console.error(err);
-        showToast(err.message || "Error creating store", "error");
+        showToast(err.message, "error");
       } finally {
         setLoading(false);
       }
     };
 
     window.handleLogin = async function(e) {
-      if (e && e.preventDefault) e.preventDefault();
-
-      const storeIdEl = document.getElementById("login-store-id");
-      const emailEl = document.getElementById("login-email");
-      const passwordEl = document.getElementById("login-password");
-
-      const storeId = (storeIdEl ? storeIdEl.value : "").trim().toUpperCase();
-      const email = (emailEl ? emailEl.value : "").trim();
-      const password = (passwordEl ? passwordEl.value : "").trim();
-
-      if (storeIdEl) storeIdEl.value = storeId;
-
-      if (!storeId || !email || !password) {
-        showToast(
-          state.lang === "ar"
-            ? "يرجى إدخال رمز المتجر والبريد الإلكتروني وكلمة المرور"
-            : "Please enter Store ID, email, and password",
-          "error"
-        );
-        return;
-      }
-
-      if (!storeId.startsWith("ST-")) {
-        showToast(
-          state.lang === "ar"
-            ? "رمز المتجر يجب أن يبدأ بـ ST-"
-            : "Store ID must start with ST-",
-          "error"
-        );
-        return;
-      }
-
-      setLoading(true, state.lang === "ar" ? "جاري الدخول إلى المتجر..." : "Signing in...");
+      e.preventDefault();
+      const storeId = document.getElementById("login-store-id").value.trim().toUpperCase();
+      const email = document.getElementById("login-email").value.trim();
+      const password = document.getElementById("login-password").value.trim();
+      setLoading(true, "جاري الدخول...");
       try {
         const cred = await withTimeout(signInWithEmailAndPassword(auth, email, password));
-        const uid = cred.user.uid;
         localStorage.setItem("almudeer_store_id", storeId);
         state.storeId = storeId;
-        await bootWorkspace(uid, storeId);
+        await bootWorkspace(cred.user.uid, storeId);
       } catch (err) {
-        console.error(err);
-        showToast((err && err.message) || "Login failed", "error");
+        showToast(err.message, "error");
       } finally {
         setLoading(false);
       }
@@ -1056,10 +518,6 @@
     function detachListeners() {
       state.listeners.forEach(r => off(r));
       state.listeners = [];
-      if (state.shiftTimerInterval) {
-        clearInterval(state.shiftTimerInterval);
-        state.shiftTimerInterval = null;
-      }
     }
 
     async function bootWorkspace(uid, storeId) {
@@ -1067,15 +525,20 @@
       const memberSnap = await withTimeout(get(ref(db, `commercial_stores/${storeId}/members/${uid}`)));
       if (!memberSnap.exists()) {
         await signOut(auth);
-        throw new Error(state.lang === "ar" ? "هذا الحساب غير مسجل في هذا المتجر" : "Account not found in this Store ID");
+        throw new Error("هذا الحساب غير مسجل في هذا المتجر");
       }
-
       const metaSnap = await withTimeout(get(ref(db, `commercial_stores/${storeId}/meta`)));
       state.profile = memberSnap.val();
       state.meta = metaSnap.val() || { storeName: storeId, currency: "USD", plan: "trial" };
       state.activeTab = state.profile.role === "owner" ? "overview" : "shift";
 
-      // Listen to own member profile so permission/salary updates apply live
+      const paths = ["inventory", "logs", "tasks"];
+      paths.forEach(p => {
+        const r = ref(db, `commercial_stores/${storeId}/${p}`);
+        onValue(r, snap => { state[p] = snap.val() || {}; renderApp(); });
+        state.listeners.push(r);
+      });
+
       const selfRef = ref(db, `commercial_stores/${storeId}/members/${uid}`);
       onValue(selfRef, snap => {
         if (snap.exists()) {
@@ -1088,47 +551,17 @@
       });
       state.listeners.push(selfRef);
 
-      const invRef = ref(db, `commercial_stores/${storeId}/inventory`);
-      onValue(invRef, snap => {
-        state.inventory = snap.val() || {};
-        renderApp();
-      });
-      state.listeners.push(invRef);
-
-      const logsRef = ref(db, `commercial_stores/${storeId}/logs`);
-      onValue(logsRef, snap => {
-        state.logs = snap.val() || {};
-        renderApp();
-      });
-      state.listeners.push(logsRef);
-
-      const tasksRef = ref(db, `commercial_stores/${storeId}/tasks`);
-      onValue(tasksRef, snap => {
-        state.tasks = snap.val() || {};
-        renderApp();
-      });
-      state.listeners.push(tasksRef);
-
       if (state.profile.role === "owner") {
         const membersRef = ref(db, `commercial_stores/${storeId}/members`);
-        onValue(membersRef, snap => {
-          state.members = snap.val() || {};
-          renderApp();
-        });
+        onValue(membersRef, snap => { state.members = snap.val() || {}; renderApp(); });
         state.listeners.push(membersRef);
 
         const attRef = ref(db, `commercial_stores/${storeId}/attendance`);
-        onValue(attRef, snap => {
-          state.attendance = snap.val() || {};
-          renderApp();
-        });
+        onValue(attRef, snap => { state.attendance = snap.val() || {}; renderApp(); });
         state.listeners.push(attRef);
       } else {
         const myAttRef = ref(db, `commercial_stores/${storeId}/attendance/${uid}`);
-        onValue(myAttRef, snap => {
-          state.attendance = { [uid]: snap.val() || {} };
-          renderApp();
-        });
+        onValue(myAttRef, snap => { state.attendance = { [uid]: snap.val() || {} }; renderApp(); });
         state.listeners.push(myAttRef);
       }
 
@@ -1139,38 +572,475 @@
 
     function hasInventoryAccess() {
       if (!state.profile) return false;
-      if (state.profile.role === "owner") return true;
-      return Boolean(state.profile.canAccessInventory);
+      return state.profile.role === "owner" || Boolean(state.profile.canAccessInventory);
     }
 
     window.handleLogout = async function() {
       detachListeners();
       await signOut(auth);
       state.profile = null;
-      state.meta = null;
       document.getElementById("app-shell").classList.add("hidden");
       document.getElementById("auth-screen").classList.remove("hidden");
     };
 
     window.copyStoreId = function() {
-      if (!state.storeId) return;
       navigator.clipboard?.writeText(state.storeId);
       showToast(`${state.storeId} — ${t("copiedStoreId")}`, "success");
     };
 
     window.switchTab = function(tab) {
       if (tab === "inventory" && state.profile?.role !== "owner" && !hasInventoryAccess()) {
-        showToast(
-          state.lang === "ar"
-            ? "صلاحية الدخول للمخزون غير مفعّلة لحسابك"
-            : "Inventory access is not enabled for your account",
-          "error"
-        );
+        showToast("صلاحية الدخول للمخزون غير مفعّلة لحسابك", "error");
         return;
       }
       state.activeTab = tab;
       renderApp();
     };
+
+    function formatTimeAMPM(ms) {
+      if (!ms) return "—";
+      const d = new Date(Number(ms));
+      if (isNaN(d.getTime())) return "—";
+      return d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true }).toLowerCase();
+    }
+
+    function formatHM(sec) {
+      const s = Math.max(0, Math.floor(Number(sec) || 0));
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      return `${h}h ${String(m).padStart(2, "0")}m`;
+    }
+
+    function formatHMS(sec) {
+      const s = Math.max(0, Math.floor(Number(sec) || 0));
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const r = s % 60;
+      return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+    }
+
+    function toDatetimeLocalValue(ms) {
+      const d = new Date(Number(ms || Date.now()));
+      const pad = n => String(n).padStart(2, "0");
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    }
+
+    function computeTimesheetSummary(att = {}) {
+      const entriesObj = (att && att.entries && typeof att.entries === "object") ? att.entries : {};
+      const entries = Object.entries(entriesObj)
+        .map(([id, v]) => ({ id, ...v, ts: Number(v.ts || 0) }))
+        .sort((a, b) => a.ts - b.ts);
+
+      let workedSec = 0;
+      let breakSec = 0;
+      let lastWorkStart = null;
+      let lastBreakStart = null;
+      let status = "off";
+
+      for (const e of entries) {
+        if (e.type === "in") {
+          if (lastBreakStart !== null) {
+            breakSec += Math.max(0, Math.floor((e.ts - lastBreakStart) / 1000));
+            lastBreakStart = null;
+          }
+          lastWorkStart = e.ts;
+          status = "working";
+        } else if (e.type === "break") {
+          if (lastWorkStart !== null) {
+            workedSec += Math.max(0, Math.floor((e.ts - lastWorkStart) / 1000));
+            lastWorkStart = null;
+          }
+          lastBreakStart = e.ts;
+          status = "break";
+        } else if (e.type === "out") {
+          if (lastWorkStart !== null) {
+            workedSec += Math.max(0, Math.floor((e.ts - lastWorkStart) / 1000));
+            lastWorkStart = null;
+          }
+          if (lastBreakStart !== null) {
+            breakSec += Math.max(0, Math.floor((e.ts - lastBreakStart) / 1000));
+            lastBreakStart = null;
+          }
+          status = "off";
+        }
+      }
+
+      const now = Date.now();
+      if (lastWorkStart !== null && now > lastWorkStart) {
+        workedSec += Math.floor((now - lastWorkStart) / 1000);
+      }
+      if (lastBreakStart !== null && now > lastBreakStart) {
+        breakSec += Math.floor((now - lastBreakStart) / 1000);
+      }
+
+      const firstIn = entries.length ? entries[0].ts : (att.checkInTime || null);
+      const lastEntry = entries.length ? entries[entries.length - 1] : null;
+      const lastOut = lastEntry && lastEntry.type === "out" ? lastEntry.ts : (att.checkOutTime || null);
+
+      const regularCap = 8 * 3600;
+      const regularSec = Math.min(workedSec, regularCap);
+      const overtimeSec = Math.max(0, workedSec - regularCap);
+
+      return {
+        entries,
+        firstIn,
+        lastOut,
+        workedSec,
+        breakSec,
+        regularSec,
+        overtimeSec,
+        status,
+        lastWorkStart,
+        lastBreakStart
+      };
+    }
+
+    async function recomputeAndSaveAttendance(uid, entriesObj) {
+      const cleanEntries = entriesObj || {};
+      const summary = computeTimesheetSummary({ entries: cleanEntries });
+      const now = Date.now();
+      const totalSeconds = summary.workedSec;
+
+      const payload = {
+        entries: cleanEntries,
+        status: summary.status,
+        totalSeconds,
+        totalMinutes: Math.floor(totalSeconds / 60),
+        breakSeconds: summary.breakSec,
+        checkInTime: summary.firstIn || null,
+        checkOutTime: summary.lastOut || null,
+        lastCheckIn: summary.lastWorkStart || null,
+        currentBreakStart: summary.lastBreakStart || null,
+        updatedAt: now
+      };
+
+      state.attendance[uid] = { ...(state.attendance[uid] || {}), ...payload };
+      if (state.storeId) {
+        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/attendance/${uid}`), payload));
+      }
+      return payload;
+    }
+
+    window.setShiftAction = async function(action) {
+      const uid = state.profile?.uid;
+      if (!uid) return;
+      const now = Date.now();
+      const current = state.attendance[uid] || {};
+      const entries = { ...(current.entries || {}) };
+      const typeMap = { start_work: "in", start_break: "break", end_work: "out" };
+      const entryType = typeMap[action] || "in";
+      const id = `e_${now}_${Math.random().toString(36).slice(2, 6)}`;
+
+      entries[id] = {
+        id,
+        type: entryType,
+        ts: now,
+        source: "iPhone",
+        location: state.meta?.storeName || "Store",
+        note: action
+      };
+
+      const historyId = `h_${now}_${Math.random().toString(36).slice(2, 6)}`;
+      const history = {
+        ...(current.history || {}),
+        [historyId]: { action, ts: now }
+      };
+
+      setLoading(true);
+      try {
+        await recomputeAndSaveAttendance(uid, entries);
+        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/attendance/${uid}`), { history }));
+        showToast("تم تسجيل الحركة وتحديث سجل اليوم", "success");
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    window.openTimesheetModal = function(uid, memberName = "") {
+      const att = state.attendance[uid] || {};
+      const sum = computeTimesheetSummary(att);
+      const list = [...sum.entries].reverse();
+
+      const typeBadge = (type) => {
+        if (type === "in") return `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700">Clock In</span>`;
+        if (type === "break") return `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700">Break</span>`;
+        return `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700">Clock Out</span>`;
+      };
+
+      openModal(
+        `Daily Timesheet ${memberName ? "— " + memberName : ""}`,
+        `
+          <div class="space-y-4">
+            <div class="flex items-center justify-between bg-slate-50 rounded-2xl p-3 border border-slate-100">
+              <div>
+                <p class="text-xs font-extrabold text-slate-900">${memberName || state.profile?.name || ""}</p>
+                <p class="text-[11px] text-slate-500">Tracked Time</p>
+              </div>
+              <button type="button" onclick="openAddEntryModal('${uid}', '${memberName.replace(/'/g, "\\'")}')" class="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold flex items-center gap-1">
+                <span>+ إضافة حركة</span>
+              </button>
+            </div>
+
+            <div class="grid grid-cols-2 gap-2.5 text-xs">
+              <div class="p-3 rounded-2xl bg-slate-50 border border-slate-100">
+                <span class="text-slate-400 block text-[11px]">First in</span>
+                <b class="font-mono text-slate-900">${formatTimeAMPM(sum.firstIn)}</b>
+              </div>
+              <div class="p-3 rounded-2xl bg-slate-50 border border-slate-100">
+                <span class="text-slate-400 block text-[11px]">Last out</span>
+                <b class="font-mono text-slate-900">${formatTimeAMPM(sum.lastOut)}</b>
+              </div>
+              <div class="p-3 rounded-2xl bg-slate-50 border border-slate-100">
+                <span class="text-slate-400 block text-[11px]">Breaks</span>
+                <b class="font-mono text-amber-700">${formatHM(sum.breakSec)}</b>
+              </div>
+              <div class="p-3 rounded-2xl bg-slate-50 border border-slate-100">
+                <span class="text-slate-400 block text-[11px]">Worked hours</span>
+                <b class="font-mono text-emerald-700">${formatHM(sum.workedSec)}</b>
+              </div>
+            </div>
+
+            <div class="space-y-2">
+              <p class="text-xs font-extrabold text-slate-700">Time Entries (اضغط للتعديل)</p>
+              ${list.length === 0 ? `<p class="text-xs text-slate-400 text-center py-4">لا توجد حركات مسجلة بعد</p>` : list.map(e => `
+                <button type="button" onclick="openEditEntryModal('${uid}', '${e.id}', '${memberName.replace(/'/g, "\\'")}')" class="w-full p-3 rounded-2xl border border-slate-200 hover:border-indigo-400 bg-white flex items-center justify-between text-start transition">
+                  <div>
+                    <div class="flex items-center gap-2">
+                      <b class="text-xs font-mono text-slate-900">${formatTimeAMPM(e.ts)}</b>
+                      ${typeBadge(e.type)}
+                    </div>
+                    <p class="text-[11px] text-slate-500 mt-0.5">${e.location || "Store"} ${e.note ? "• " + e.note : ""}</p>
+                  </div>
+                  <i data-lucide="chevron-left" class="w-4 h-4 text-slate-400"></i>
+                </button>
+              `).join("")}
+            </div>
+
+            <div class="grid grid-cols-2 gap-2.5 pt-2 border-t border-slate-100 text-xs">
+              <div class="p-3 rounded-2xl bg-indigo-50/70">
+                <span class="text-slate-500 block text-[11px]">Regular hours</span>
+                <b class="font-mono text-indigo-900">${formatHM(sum.regularSec)}</b>
+              </div>
+              <div class="p-3 rounded-2xl bg-amber-50/70">
+                <span class="text-slate-500 block text-[11px]">Overtime hours</span>
+                <b class="font-mono text-amber-900">${formatHM(sum.overtimeSec)}</b>
+              </div>
+            </div>
+          </div>
+        `
+      );
+    };
+
+    window.openAddEntryModal = function(uid, memberName = "") {
+      openModal(
+        "Add Time Entry",
+        `
+          <form onsubmit="saveNewEntry(event, '${uid}', '${memberName.replace(/'/g, "\\'")}')" class="space-y-3.5">
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">نوع الحركة</label>
+              <select id="new-entry-type" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm">
+                <option value="in">دخول / استئناف (Clock In)</option>
+                <option value="break">بريك / استراحة (Break)</option>
+                <option value="out">خروج / إنهاء دوام (Clock Out)</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">التاريخ والوقت</label>
+              <input type="datetime-local" id="new-entry-dt" value="${toDatetimeLocalValue(Date.now())}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" dir="ltr" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">الموقع / الفرع</label>
+              <input type="text" id="new-entry-loc" value="${state.meta?.storeName || "Jordan"}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">ملاحظة</label>
+              <input type="text" id="new-entry-note" placeholder="سبب التعديل أو الإضافة..." class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+            </div>
+            <button type="submit" class="w-full py-3.5 rounded-2xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-sm">Confirm</button>
+          </form>
+        `
+      );
+    };
+
+    window.saveNewEntry = async function(e, uid, memberName = "") {
+      e.preventDefault();
+      const type = document.getElementById("new-entry-type").value;
+      const ts = new Date(document.getElementById("new-entry-dt").value).getTime();
+      if (isNaN(ts)) return;
+      const location = document.getElementById("new-entry-loc").value.trim();
+      const note = document.getElementById("new-entry-note").value.trim();
+
+      const current = state.attendance[uid] || {};
+      const entries = { ...(current.entries || {}) };
+      const id = `e_${ts}_${Math.random().toString(36).slice(2, 6)}`;
+      entries[id] = { id, type, ts, location, note, editedBy: state.profile?.name || "" };
+
+      setLoading(true);
+      try {
+        await recomputeAndSaveAttendance(uid, entries);
+        await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), {
+          type: "attendance_edit",
+          itemName: memberName || state.members[uid]?.name || uid,
+          user: state.profile.name,
+          note: `+${type} @ ${formatTimeAMPM(ts)}`,
+          ts: Date.now()
+        }));
+        showToast("تمت إضافة الحركة وتحديث الدوام", "success");
+        openTimesheetModal(uid, memberName);
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    window.openEditEntryModal = function(uid, entryId, memberName = "") {
+      const entry = state.attendance[uid]?.entries?.[entryId];
+      if (!entry) return;
+
+      openModal(
+        "Edit Time Entry",
+        `
+          <form onsubmit="saveEditedEntry(event, '${uid}', '${entryId}', '${memberName.replace(/'/g, "\\'")}')" class="space-y-3.5">
+            <div class="flex items-center gap-3 p-3 rounded-2xl bg-slate-50">
+              <div class="w-10 h-10 rounded-full bg-slate-200 flex items-center justify-center font-extrabold text-slate-700">
+                ${(memberName || state.profile?.name || "A").charAt(0).toUpperCase()}
+              </div>
+              <div>
+                <p class="text-sm font-extrabold text-slate-900">${memberName || state.profile?.name || ""}</p>
+                <p class="text-[11px] text-slate-500">${state.meta?.storeName || "Jordan"}</p>
+              </div>
+            </div>
+
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">نوع الحركة</label>
+              <select id="edit-entry-type" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm">
+                <option value="in" ${entry.type === "in" ? "selected" : ""}>دخول / استئناف (Clock In)</option>
+                <option value="break" ${entry.type === "break" ? "selected" : ""}>بريك / استراحة (Break)</option>
+                <option value="out" ${entry.type === "out" ? "selected" : ""}>خروج / إنهاء دوام (Clock Out)</option>
+              </select>
+            </div>
+
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">التاريخ والوقت</label>
+              <input type="datetime-local" id="edit-entry-dt" value="${toDatetimeLocalValue(entry.ts)}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" dir="ltr" />
+            </div>
+
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">الموقع / الفرع</label>
+              <input type="text" id="edit-entry-loc" value="${entry.location || state.meta?.storeName || "Jordan"}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+            </div>
+
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">ملاحظة</label>
+              <input type="text" id="edit-entry-note" value="${entry.note || ""}" placeholder="Add a note" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+            </div>
+
+            <button type="button" onclick="deleteTimeEntry('${uid}', '${entryId}', '${memberName.replace(/'/g, "\\'")}')" class="w-full py-2.5 text-rose-600 font-bold text-xs hover:bg-rose-50 rounded-xl transition">
+              Delete Time Entry
+            </button>
+
+            <button type="submit" class="w-full py-3.5 rounded-2xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-sm">
+              Confirm
+            </button>
+          </form>
+        `
+      );
+    };
+
+    window.saveEditedEntry = async function(e, uid, entryId, memberName = "") {
+      e.preventDefault();
+      const type = document.getElementById("edit-entry-type").value;
+      const ts = new Date(document.getElementById("edit-entry-dt").value).getTime();
+      if (isNaN(ts)) return;
+      const location = document.getElementById("edit-entry-loc").value.trim();
+      const note = document.getElementById("edit-entry-note").value.trim();
+
+      const current = state.attendance[uid] || {};
+      const entries = { ...(current.entries || {}) };
+      if (!entries[entryId]) return;
+
+      entries[entryId] = { ...entries[entryId], type, ts, location, note, editedBy: state.profile?.name || "" };
+
+      setLoading(true);
+      try {
+        await recomputeAndSaveAttendance(uid, entries);
+        await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), {
+          type: "attendance_edit",
+          itemName: memberName || state.members[uid]?.name || uid,
+          user: state.profile.name,
+          note: `Edit ${type} -> ${formatTimeAMPM(ts)}`,
+          ts: Date.now()
+        }));
+        showToast("تم تعديل الحركة وإعادة حساب الساعات", "success");
+        openTimesheetModal(uid, memberName);
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    window.deleteTimeEntry = async function(uid, entryId, memberName = "") {
+      const current = state.attendance[uid] || {};
+      const entries = { ...(current.entries || {}) };
+      delete entries[entryId];
+
+      setLoading(true);
+      try {
+        await recomputeAndSaveAttendance(uid, entries);
+        showToast("تم حذف الحركة", "info");
+        openTimesheetModal(uid, memberName);
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    function renderEmployeeShiftTab() {
+      const uid = state.profile?.uid;
+      if (!uid) return "";
+      const att = state.attendance[uid] || {};
+      const sum = computeTimesheetSummary(att);
+      const list = [...sum.entries].reverse();
+
+      return `
+        <div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm space-y-3">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-extrabold text-slate-800">Daily Timesheet</span>
+            <button type="button" onclick="openAddEntryModal('${uid}', '${(state.profile?.name || "").replace(/'/g, "\\'")}')" class="px-3 py-1.5 rounded-xl bg-amber-500 text-white text-xs font-bold">+ إضافة حركة</button>
+          </div>
+
+          <div class="text-center py-2 rounded-2xl bg-slate-50 border border-slate-100">
+            <div class="text-3xl font-extrabold font-mono text-slate-900" dir="ltr">${formatHMS(sum.workedSec)}</div>
+            <div class="text-[11px] text-slate-400 mt-1">First in: ${formatTimeAMPM(sum.firstIn)} • Last out: ${formatTimeAMPM(sum.lastOut)} • Breaks: ${formatHM(sum.breakSec)}</div>
+          </div>
+
+          <div class="grid grid-cols-3 gap-2">
+            <button type="button" onclick="setShiftAction('start_work')" class="py-3 rounded-2xl bg-emerald-600 text-white font-extrabold text-xs">بدء / استئناف</button>
+            <button type="button" onclick="setShiftAction('start_break')" class="py-3 rounded-2xl bg-amber-500 text-white font-extrabold text-xs">بريك</button>
+            <button type="button" onclick="setShiftAction('end_work')" class="py-3 rounded-2xl bg-rose-600 text-white font-extrabold text-xs">وقف العمل</button>
+          </div>
+        </div>
+
+        <div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm space-y-2">
+          <h3 class="text-xs font-extrabold text-slate-800">Time Entries (${list.length})</h3>
+          ${list.length === 0 ? `<p class="text-xs text-slate-400 text-center py-3">${t("noData")}</p>` : list.map(e => `
+            <button type="button" onclick="openEditEntryModal('${uid}', '${e.id}', '${(state.profile?.name || "").replace(/'/g, "\\'")}')" class="w-full p-3 rounded-2xl bg-slate-50 hover:bg-indigo-50/50 border border-slate-100 flex items-center justify-between text-start transition">
+              <div>
+                <b class="text-xs font-mono text-slate-900">${formatTimeAMPM(e.ts)}</b>
+                <span class="ms-2 px-2 py-0.5 rounded-full text-[10px] font-bold bg-white border border-slate-200 text-slate-700">${e.type.toUpperCase()}</span>
+                <p class="text-[11px] text-slate-500 mt-0.5">${e.location || ""} ${e.note ? "• " + e.note : ""}</p>
+              </div>
+              <i data-lucide="pencil" class="w-4 h-4 text-slate-400"></i>
+            </button>
+          `).join("")}
+        </div>
+      `;
+    }
 
     function renderApp() {
       if (!state.profile || !state.meta) return;
@@ -1197,857 +1067,107 @@
             { id: "settings", icon: "user", label: t("navSettings") }
           ];
 
-      const navContainer = document.getElementById("bottom-nav-items");
-      navContainer.innerHTML = navItems.map(item => {
+      document.getElementById("bottom-nav-items").innerHTML = navItems.map(item => {
         const active = state.activeTab === item.id;
-        return `
-          <button type="button" onclick="switchTab('${item.id}')" class="flex-1 flex flex-col items-center justify-center py-1.5 rounded-xl transition ${active ? "text-indigo-600 bg-indigo-50/80 font-bold" : "text-slate-500 hover:text-slate-800"}">
-            <i data-lucide="${item.icon}" class="w-5 h-5 mb-0.5"></i>
-            <span class="text-[10px] truncate max-w-full">${item.label}</span>
-          </button>
-        `;
+        return `<button type="button" onclick="switchTab('${item.id}')" class="flex-1 flex flex-col items-center justify-center py-1.5 rounded-xl transition ${active ? "text-indigo-600 bg-indigo-50/80 font-bold" : "text-slate-500"}"><i data-lucide="${item.icon}" class="w-5 h-5 mb-0.5"></i><span class="text-[10px] truncate">${item.label}</span></button>`;
       }).join("");
 
       const main = document.getElementById("main-content");
-      if (state.activeTab === "overview" && isOwner) {
-        main.innerHTML = renderOwnerOverview();
-      } else if (state.activeTab === "shift" && !isOwner) {
-        main.innerHTML = `
-          <div id="employee-live-tracker-panel"></div>
-          <div id="employee-salary-summary-panel"></div>
-          <div id="employee-shift-history-panel"></div>
-        `;
-        if (typeof renderEmployeeTrackerUI === "function") {
-          renderEmployeeTrackerUI();
-        }
-        renderEmployeeSalaryAndHistory();
-      } else if (state.activeTab === "tasks" && !isOwner) {
-        main.innerHTML = renderTasksSection(false);
-      } else if (state.activeTab === "inventory") {
-        if (!canInv) {
-          main.innerHTML = `
-            <div class="bg-white rounded-3xl p-8 text-center border border-slate-100 space-y-2">
-              <p class="text-sm font-extrabold text-rose-600">${state.lang === "ar" ? "غير مصرح بالدخول إلى المخزون" : "Inventory Access Restricted"}</p>
-              <p class="text-xs text-slate-500">${state.lang === "ar" ? "اطلب من مدير المتجر تفعيل صلاحية المخزون لحسابك." : "Ask your store manager to enable inventory access."}</p>
-            </div>
-          `;
-        } else {
-          main.innerHTML = renderInventorySection(isOwner);
-        }
-      } else if (state.activeTab === "logs") {
-        main.innerHTML = renderLogsSection();
-      } else if (state.activeTab === "staff" && isOwner) {
-        main.innerHTML = renderStaffAndTasksOwner();
-      } else if (state.activeTab === "settings") {
-        main.innerHTML = renderSettingsSection(isOwner);
-      }
+      if (state.activeTab === "overview" && isOwner) main.innerHTML = renderOwnerOverview();
+      else if (state.activeTab === "shift" && !isOwner) main.innerHTML = renderEmployeeShiftTab();
+      else if (state.activeTab === "tasks" && !isOwner) main.innerHTML = renderTasksSection(false);
+      else if (state.activeTab === "inventory") main.innerHTML = renderInventorySection(isOwner);
+      else if (state.activeTab === "logs") main.innerHTML = renderLogsSection();
+      else if (state.activeTab === "staff" && isOwner) main.innerHTML = renderStaffAndTasksOwner();
+      else if (state.activeTab === "settings") main.innerHTML = renderSettingsSection(isOwner);
 
       lucide.createIcons();
     }
 
-    function computePayForRange(member, attRoot, staffUid, startStr, endStr) {
-      const arabicDays = ["الاحد", "الاثنين", "الثلاثاء", "الاربعاء", "الخميس", "الجمعة", "السبت"];
-      const payRate = Number((member && member.payRate) || 0);
-      const payType = (member && member.payType) || "monthly";
-      const otMult = Number((member && member.overtimeMultiplier) || 1);
-
-      const sParts = (startStr || "").split("-").map(Number);
-      const eParts = (endStr || "").split("-").map(Number);
-      if (sParts.length !== 3 || eParts.length !== 3) {
-        return { error: "يرجى اختيار تاريخ بداية ونهاية صحيح" };
-      }
-
-      let cur = Date.UTC(sParts[0], sParts[1] - 1, sParts[2]);
-      const end = Date.UTC(eParts[0], eParts[1] - 1, eParts[2]);
-      if (isNaN(cur) || isNaN(end) || end < cur) {
-        return { error: "تاريخ النهاية يجب أن يكون بعد أو مساوياً لتاريخ البداية" };
-      }
-
-      const staffDirectAtt = (attRoot && typeof attRoot[staffUid] === "object") ? attRoot[staffUid] : null;
-
-      function extractSeconds(rec) {
-        if (!rec || typeof rec !== "object") return 0;
-        if (rec.totalSeconds !== undefined && rec.totalSeconds !== null) return Math.max(0, Number(rec.totalSeconds) || 0);
-        if (rec.seconds !== undefined && rec.seconds !== null) return Math.max(0, Number(rec.seconds) || 0);
-        if (rec.totalMinutes !== undefined && rec.totalMinutes !== null) return Math.max(0, (Number(rec.totalMinutes) || 0) * 60);
-        if (rec.minutes !== undefined && rec.minutes !== null) return Math.max(0, (Number(rec.minutes) || 0) * 60);
-        if (rec.hours !== undefined && rec.hours !== null) return Math.max(0, (Number(rec.hours) || 0) * 3600);
-        return 0;
-      }
-
-      let baseHourly = payRate;
-      if (payType === "weekly") baseHourly = payRate / 48;
-      if (payType === "monthly") baseHourly = payRate / 240;
-
-      const regularCapSeconds = 8 * 3600;
-      let grandTotal = 0;
-      let grandSeconds = 0;
-      const days = [];
-
-      while (cur <= end) {
-        const d = new Date(cur);
-        const yyyy = d.getUTCFullYear();
-        const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
-        const dd = String(d.getUTCDate()).padStart(2, "0");
-        const dateStr = `${yyyy}-${mm}-${dd}`;
-
-        const dayObj = attRoot[dateStr];
-        const rec = (dayObj && typeof dayObj === "object") ? dayObj[staffUid] : null;
-
-        let daySec = 0;
-        if (rec) {
-          daySec = extractSeconds(rec);
-        } else if (staffDirectAtt) {
-          const directSec = extractSeconds(staffDirectAtt);
-          const recDateRaw = staffDirectAtt.date || staffDirectAtt.lastDate || staffDirectAtt.day || "";
-          const recDate = typeof recDateRaw === "string" ? recDateRaw.slice(0, 10) : "";
-
-          if (recDate) {
-            if (recDate === dateStr) daySec = directSec;
-          } else if (startStr === endStr || dateStr === endStr) {
-            daySec = directSec;
-          }
-        }
-
-        daySec = Math.max(0, Number(daySec || 0));
-        grandSeconds += daySec;
-
-        const regSec = Math.min(daySec, regularCapSeconds);
-        const otSec = Math.max(0, daySec - regularCapSeconds);
-
-        let regPay = 0;
-        if (payType === "hourly") {
-          regPay = (regSec / 3600) * payRate;
-        } else if (payType === "weekly") {
-          regPay = (regSec / regularCapSeconds) * (payRate / 6);
-        } else {
-          regPay = (regSec / regularCapSeconds) * (payRate / 30);
-        }
-
-        const otPay = (otSec / 3600) * baseHourly * otMult;
-        const dayPay = regPay + otPay;
-        grandTotal += dayPay;
-
-        days.push({
-          dayName: arabicDays[d.getUTCDay()] || "",
-          shortDate: `${d.getUTCDate()}/${d.getUTCMonth() + 1}`,
-          daySec,
-          dayPay
-        });
-
-        cur += 86400000;
-      }
-
-      return { grandTotal, grandSeconds, days, payRate, payType, otMult };
-    }
-
-    function renderEmployeeSalaryAndHistory() {
-      const salPanel = document.getElementById("employee-salary-summary-panel");
-      const histPanel = document.getElementById("employee-shift-history-panel");
-      if (!salPanel || !histPanel) return;
-
-      const uid = state.profile && state.profile.uid;
-      if (!uid) return;
-
-      const now = new Date();
-      const yyyy = now.getFullYear();
-      const mm = String(now.getMonth() + 1).padStart(2, "0");
-      const dd = String(now.getDate()).padStart(2, "0");
-      const today = `${yyyy}-${mm}-${dd}`;
-      const firstDay = `${yyyy}-${mm}-01`;
-
-      const payTypeLabels = {
-        hourly: state.lang === "ar" ? "بالساعة" : "Hourly",
-        weekly: state.lang === "ar" ? "أسبوعي" : "Weekly",
-        monthly: state.lang === "ar" ? "شهري" : "Monthly"
-      };
-
-      const member = state.profile || {};
-      const payTypeLabel = payTypeLabels[member.payType || "monthly"] || (member.payType || "monthly");
-      const payRateVal = Number(member.payRate || 0);
-
-      salPanel.innerHTML = `
-        <div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm space-y-3">
-          <div class="flex items-center justify-between">
-            <h3 class="text-xs font-extrabold text-slate-800">${state.lang === "ar" ? "راتبي والمستحق" : "My Salary & Earnings"}</h3>
-            <span class="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700">
-              ${payTypeLabel}: ${formatMoney(payRateVal)}
-            </span>
-          </div>
-
-          <div class="grid grid-cols-2 gap-2.5">
-            <div>
-              <label class="block text-[11px] font-bold text-slate-500 mb-1">${state.lang === "ar" ? "من تاريخ" : "From"}</label>
-              <input type="date" id="emp-sal-start" value="${firstDay}" onchange="refreshEmployeeSalaryCalc()" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs" />
-            </div>
-            <div>
-              <label class="block text-[11px] font-bold text-slate-500 mb-1">${state.lang === "ar" ? "إلى تاريخ" : "To"}</label>
-              <input type="date" id="emp-sal-end" value="${today}" onchange="refreshEmployeeSalaryCalc()" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs" />
-            </div>
-          </div>
-
-          <div id="emp-sal-box" class="rounded-2xl bg-slate-50 border border-slate-100 p-3 text-xs font-mono text-slate-800"></div>
-        </div>
-      `;
-
-      const att = (state.attendance && state.attendance[uid]) || {};
-      const historyObj = (att && att.history && typeof att.history === "object") ? att.history : {};
-      const historyList = Object.values(historyObj).sort((a, b) => (b.ts || 0) - (a.ts || 0));
-
-      const actionLabels = {
-        start_work: state.lang === "ar" ? "بدء / استئناف العمل" : "Clock In / Resume",
-        start_break: state.lang === "ar" ? "بدء استراحة" : "Start Break",
-        end_work: state.lang === "ar" ? "وقف العمل" : "Clock Out"
-      };
-
-      histPanel.innerHTML = `
-        <div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm space-y-2.5">
-          <h3 class="text-xs font-extrabold text-slate-800">${state.lang === "ar" ? "سجل دوامي" : "My Shift History"} (${historyList.length})</h3>
-          ${historyList.length === 0 ? `
-            <p class="text-xs text-slate-400 text-center py-3">${t("noData")}</p>
-          ` : `
-            <div class="max-h-60 overflow-y-auto space-y-1.5">
-              ${historyList.map(h => {
-                const dt = h.ts ? new Date(h.ts) : null;
-                const timeStr = dt && !isNaN(dt.getTime()) ? dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—";
-                const dateStr = dt && !isNaN(dt.getTime()) ? `${dt.getDate()}/${dt.getMonth() + 1}` : "";
-                return `
-                  <div class="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 border border-slate-100 text-xs">
-                    <span class="font-bold text-slate-800">${actionLabels[h.action] || h.action || "حركة"}</span>
-                    <span class="font-mono text-[11px] text-slate-500" dir="ltr">${dateStr} • ${timeStr}</span>
-                  </div>
-                `;
-              }).join("")}
-            </div>
-          `}
-        </div>
-      `;
-
-      window.refreshEmployeeSalaryCalc();
-    }
-
-    window.refreshEmployeeSalaryCalc = function() {
-      const box = document.getElementById("emp-sal-box");
-      if (!box) return;
-      const uid = state.profile && state.profile.uid;
-      if (!uid) return;
-
-      const sVal = (document.getElementById("emp-sal-start") && document.getElementById("emp-sal-start").value) || "";
-      const eVal = (document.getElementById("emp-sal-end") && document.getElementById("emp-sal-end").value) || "";
-      const calc = computePayForRange(state.profile, state.attendance || {}, uid, sVal, eVal);
-
-      if (calc.error) {
-        box.innerHTML = `<div class="text-rose-600 font-bold">${calc.error}</div>`;
-        return;
-      }
-
-      const totalHMS = formatDurationHMS(calc.grandSeconds);
-      const roundedTotal = Number(calc.grandTotal.toFixed(2));
-      const totalFormatted = Number.isInteger(roundedTotal) ? String(roundedTotal) : roundedTotal.toFixed(2);
-
-      box.innerHTML = `
-        <div class="flex items-center justify-between">
-          <span>${state.lang === "ar" ? "إجمالي الوقت:" : "Total Time:"} <b dir="ltr">${totalHMS}</b></span>
-          <span class="text-sm font-extrabold text-emerald-700" dir="ltr">${totalFormatted} ${state.meta?.currency || ""}</span>
-        </div>
-      `;
-    };
-
     function renderOwnerOverview() {
       const items = Object.values(state.inventory);
-      const totalSkus = items.length;
-      const totalValue = items.reduce((sum, item) => sum + (Number(item.qty || 0) * Number(item.cost || 0)), 0);
-      const lowStockItems = items.filter(i => Number(i.qty || 0) <= Number(i.minStock || 5));
+      const totalValue = items.reduce((sum, i) => sum + (Number(i.qty || 0) * Number(i.cost || 0)), 0);
       const membersList = Object.values(state.members);
       const activeStaffCount = Object.values(state.attendance).filter(a => a && a.status === "working").length;
       const pendingTasksCount = Object.values(state.tasks).filter(tk => !tk.done).length;
 
       return `
-        <div class="bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white rounded-3xl p-5 shadow-xl relative overflow-hidden">
-          <div class="flex items-start justify-between gap-3">
-            <div>
-              <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/10 text-amber-300 text-[11px] font-bold">
-                <i data-lucide="crown" class="w-3.5 h-3.5"></i>
-                ${t("trialActive")}
-              </span>
-              <h2 class="text-lg font-extrabold mt-2">${state.meta.storeName}</h2>
-              <p class="text-xs text-slate-300 mt-0.5">${state.profile.name} • ${state.meta.currency}</p>
-            </div>
-            <button type="button" onclick="copyStoreId()" class="bg-white/10 hover:bg-white/20 px-3 py-2 rounded-2xl text-right transition">
-              <span class="block text-[10px] text-slate-300">Store ID</span>
-              <span class="font-mono font-extrabold text-sm tracking-wider text-amber-300">${state.storeId}</span>
-            </button>
-          </div>
+        <div class="bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white rounded-3xl p-5 shadow-xl">
+          <h2 class="text-lg font-extrabold">${state.meta.storeName}</h2>
+          <p class="text-xs text-slate-300 mt-0.5">${state.profile.name} • <span class="font-mono text-amber-300">${state.storeId}</span></p>
         </div>
-
         <div class="grid grid-cols-2 gap-3">
-          <div class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm">
-            <div class="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center mb-2">
-              <i data-lucide="boxes" class="w-5 h-5"></i>
-            </div>
-            <p class="text-xs text-slate-500 font-medium">${t("totalSkus")}</p>
-            <p class="text-xl font-extrabold text-slate-900 mt-0.5">${totalSkus}</p>
-          </div>
-
-          <div class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm">
-            <div class="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center mb-2">
-              <i data-lucide="wallet" class="w-5 h-5"></i>
-            </div>
-            <p class="text-xs text-slate-500 font-medium">${t("stockValue")}</p>
-            <p class="text-lg font-extrabold text-slate-900 mt-0.5 truncate">${formatMoney(totalValue)}</p>
-          </div>
-
-          <div class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm">
-            <div class="w-9 h-9 rounded-xl bg-sky-50 text-sky-600 flex items-center justify-center mb-2">
-              <i data-lucide="user-check" class="w-5 h-5"></i>
-            </div>
-            <p class="text-xs text-slate-500 font-medium">${t("activeStaff")}</p>
-            <p class="text-xl font-extrabold text-slate-900 mt-0.5">${activeStaffCount} / ${membersList.length}</p>
-          </div>
-
-          <div class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm">
-            <div class="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center mb-2">
-              <i data-lucide="list-todo" class="w-5 h-5"></i>
-            </div>
-            <p class="text-xs text-slate-500 font-medium">${t("pendingTasks")}</p>
-            <p class="text-xl font-extrabold text-slate-900 mt-0.5">${pendingTasksCount}</p>
-          </div>
-        </div>
-
-        ${lowStockItems.length > 0 ? `
-          <div class="bg-amber-50 border border-amber-200 rounded-2xl p-4 space-y-2">
-            <div class="flex items-center gap-2 text-amber-800 font-bold text-xs">
-              <i data-lucide="alert-triangle" class="w-4 h-4"></i>
-              <span>${t("lowStock")} (${lowStockItems.length})</span>
-            </div>
-            <div class="space-y-1.5">
-              ${lowStockItems.slice(0, 4).map(item => `
-                <div class="flex items-center justify-between bg-white/80 px-3 py-2 rounded-xl text-xs">
-                  <span class="font-bold text-slate-800">${item.name}</span>
-                  <span class="font-mono font-bold text-rose-600">${item.qty} pcs</span>
-                </div>
-              `).join("")}
-            </div>
-          </div>
-        ` : ""}
-
-        <div class="grid grid-cols-2 gap-3">
-          <button type="button" onclick="openProductModal()" class="p-3.5 rounded-2xl bg-indigo-600 text-white font-bold text-xs shadow-md shadow-indigo-600/20 flex items-center justify-center gap-2">
-            <i data-lucide="plus-circle" class="w-4 h-4"></i>
-            <span>${t("addItem")}</span>
-          </button>
-          <button type="button" onclick="openAddStaffModal()" class="p-3.5 rounded-2xl bg-slate-900 text-white font-bold text-xs shadow-md flex items-center justify-center gap-2">
-            <i data-lucide="user-plus" class="w-4 h-4"></i>
-            <span>${t("addStaff")}</span>
-          </button>
+          <div class="bg-white p-4 rounded-2xl border border-slate-100"><p class="text-xs text-slate-500">${t("totalSkus")}</p><p class="text-xl font-extrabold">${items.length}</p></div>
+          <div class="bg-white p-4 rounded-2xl border border-slate-100"><p class="text-xs text-slate-500">${t("stockValue")}</p><p class="text-lg font-extrabold">${formatMoney(totalValue)}</p></div>
+          <div class="bg-white p-4 rounded-2xl border border-slate-100"><p class="text-xs text-slate-500">${t("activeStaff")}</p><p class="text-xl font-extrabold">${activeStaffCount} / ${membersList.length}</p></div>
+          <div class="bg-white p-4 rounded-2xl border border-slate-100"><p class="text-xs text-slate-500">${t("pendingTasks")}</p><p class="text-xl font-extrabold">${pendingTasksCount}</p></div>
         </div>
       `;
     }
-
-    function renderInventorySection(isOwner) {
-      const items = Object.entries(state.inventory)
-        .map(([id, val]) => ({ id, ...val }))
-        .filter(item => {
-          if (!state.searchQuery) return true;
-          const q = state.searchQuery.toLowerCase();
-          return (item.name || "").toLowerCase().includes(q) || (item.sku || "").toLowerCase().includes(q);
-        });
-
-      return `
-        <div class="flex items-center gap-2">
-          <div class="relative flex-1">
-            <input type="text" value="${state.searchQuery}" oninput="updateSearch(this.value)" placeholder="${t("searchPlaceholder")}" class="w-full px-4 py-3 rounded-2xl bg-white border border-slate-200 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500" />
-          </div>
-          ${isOwner ? `
-            <button type="button" onclick="openProductModal()" class="px-4 py-3 rounded-2xl bg-indigo-600 text-white font-bold text-xs shrink-0 flex items-center gap-1.5 shadow-sm">
-              <i data-lucide="plus" class="w-4 h-4"></i>
-              <span>${t("addItem")}</span>
-            </button>
-          ` : ""}
-        </div>
-
-        <div class="space-y-2.5">
-          ${items.length === 0 ? `
-            <div class="bg-white rounded-3xl p-8 text-center border border-slate-100">
-              <p class="text-xs font-bold text-slate-400">${t("noData")}</p>
-            </div>
-          ` : items.map(item => {
-            const isLow = Number(item.qty || 0) <= Number(item.minStock || 5);
-            return `
-              <div class="bg-white rounded-2xl p-4 border border-slate-100 shadow-sm space-y-3">
-                <div class="flex items-start justify-between gap-2">
-                  <div>
-                    <div class="flex items-center gap-2">
-                      <h3 class="font-bold text-sm text-slate-900">${item.name}</h3>
-                      <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${isLow ? "bg-rose-50 text-rose-600" : "bg-emerald-50 text-emerald-600"}">
-                        ${isLow ? t("lowStock") : t("inStock")}
-                      </span>
-                    </div>
-                    <p class="text-[11px] font-mono text-slate-400 mt-0.5">SKU: ${item.sku || "—"} • ${item.category || "General"}</p>
-                  </div>
-                  <div class="text-end">
-                    <span class="text-lg font-extrabold text-slate-900">${item.qty || 0}</span>
-                    <span class="block text-[11px] font-bold text-indigo-600">${formatMoney(item.sellPrice || item.cost || 0)}</span>
-                  </div>
-                </div>
-
-                <div class="flex items-center gap-2 pt-2 border-t border-slate-100">
-                  ${isOwner ? `
-                    <button type="button" onclick="openStockAdjustModal('${item.id}', 'in')" class="flex-1 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold text-xs transition">
-                      ${t("stockIn")}
-                    </button>
-                  ` : ""}
-                  <button type="button" onclick="openStockAdjustModal('${item.id}', 'out')" class="flex-1 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-700 font-bold text-xs transition">
-                    ${t("stockOut")}
-                  </button>
-                  ${isOwner ? `
-                    <button type="button" onclick="deleteProduct('${item.id}')" class="p-2 rounded-xl bg-rose-50 text-rose-600 hover:bg-rose-100 transition">
-                      <i data-lucide="trash-2" class="w-4 h-4"></i>
-                    </button>
-                  ` : ""}
-                </div>
-              </div>
-            `;
-          }).join("")}
-        </div>
-      `;
-    }
-
-    window.updateSearch = function(val) {
-      state.searchQuery = val;
-      renderApp();
-    };
-
-    window.openProductModal = function() {
-      openModal(t("addItem"), `
-        <form onsubmit="saveProduct(event)" class="space-y-3">
-          <div>
-            <label class="block text-xs font-bold text-slate-700 mb-1">Product Name</label>
-            <input type="text" id="prod-name" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
-          </div>
-          <div class="grid grid-cols-2 gap-2.5">
-            <div>
-              <label class="block text-xs font-bold text-slate-700 mb-1">SKU / Barcode</label>
-              <input type="text" id="prod-sku" placeholder="SKU-101" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" />
-            </div>
-            <div>
-              <label class="block text-xs font-bold text-slate-700 mb-1">Category</label>
-              <input type="text" id="prod-cat" placeholder="General" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
-            </div>
-          </div>
-          <div class="grid grid-cols-3 gap-2">
-            <div>
-              <label class="block text-xs font-bold text-slate-700 mb-1">Quantity</label>
-              <input type="number" id="prod-qty" required min="0" value="10" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm" />
-            </div>
-            <div>
-              <label class="block text-xs font-bold text-slate-700 mb-1">Cost Price</label>
-              <input type="number" step="0.01" id="prod-cost" required min="0" value="5" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm" />
-            </div>
-            <div>
-              <label class="block text-xs font-bold text-slate-700 mb-1">Sell Price</label>
-              <input type="number" step="0.01" id="prod-sell" required min="0" value="10" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm" />
-            </div>
-          </div>
-          <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">Save Product</button>
-        </form>
-      `);
-    };
-
-    window.saveProduct = async function(e) {
-      e.preventDefault();
-      const name = document.getElementById("prod-name").value.trim();
-      const sku = document.getElementById("prod-sku").value.trim();
-      const category = document.getElementById("prod-cat").value.trim() || "General";
-      const qty = Number(document.getElementById("prod-qty").value || 0);
-      const cost = Number(document.getElementById("prod-cost").value || 0);
-      const sellPrice = Number(document.getElementById("prod-sell").value || 0);
-
-      setLoading(true);
-      try {
-        const newRef = push(ref(db, `commercial_stores/${state.storeId}/inventory`));
-        await withTimeout(set(newRef, {
-          name, sku, category, qty, cost, sellPrice, minStock: 5, updatedAt: Date.now()
-        }));
-        await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), {
-          type: "in",
-          itemName: name,
-          delta: qty,
-          user: state.profile.name,
-          note: "Initial stock",
-          ts: Date.now()
-        }));
-        closeModal();
-        showToast("Product saved", "success");
-      } catch (err) {
-        showToast(err.message, "error");
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    window.openStockAdjustModal = function(itemId, type) {
-      const item = state.inventory[itemId];
-      if (!item) return;
-      openModal(`${type === "in" ? t("stockIn") : t("stockOut")} — ${item.name}`, `
-        <form onsubmit="submitStockAdjust(event, '${itemId}', '${type}')" class="space-y-3">
-          <div>
-            <label class="block text-xs font-bold text-slate-700 mb-1">Quantity</label>
-            <input type="number" id="adj-qty" required min="1" value="1" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
-          </div>
-          <div>
-            <label class="block text-xs font-bold text-slate-700 mb-1">Note</label>
-            <input type="text" id="adj-note" placeholder="Sale / Restock..." class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
-          </div>
-          <button type="submit" class="w-full py-3 rounded-2xl ${type === "in" ? "bg-emerald-600" : "bg-amber-600"} text-white font-bold text-sm">Confirm</button>
-        </form>
-      `);
-    };
-
-    window.submitStockAdjust = async function(e, itemId, type) {
-      e.preventDefault();
-      const item = state.inventory[itemId];
-      const delta = Number(document.getElementById("adj-qty").value || 0);
-      const note = document.getElementById("adj-note").value.trim();
-
-      setLoading(true);
-      try {
-        if (state.profile.role === "owner") {
-          const nextQty = type === "in" ? Number(item.qty || 0) + delta : Math.max(0, Number(item.qty || 0) - delta);
-          await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/inventory/${itemId}`), {
-            qty: nextQty,
-            updatedAt: Date.now()
-          }));
-        }
-        await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), {
-          type,
-          itemName: item.name,
-          delta,
-          user: state.profile.name,
-          note: note || (type === "in" ? "Stock In" : "Stock Out"),
-          ts: Date.now()
-        }));
-        closeModal();
-        showToast("Movement logged", "success");
-      } catch (err) {
-        showToast(err.message, "error");
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    window.deleteProduct = async function(itemId) {
-      setLoading(true);
-      try {
-        await withTimeout(remove(ref(db, `commercial_stores/${state.storeId}/inventory/${itemId}`)));
-        showToast("Deleted", "info");
-      } catch (err) {
-        showToast(err.message, "error");
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    function renderLogsSection() {
-      const list = Object.values(state.logs).sort((a, b) => (b.ts || 0) - (a.ts || 0));
-      return `
-        <div class="space-y-2.5">
-          ${list.length === 0 ? `
-            <div class="bg-white rounded-3xl p-8 text-center border border-slate-100">
-              <p class="text-xs font-bold text-slate-400">${t("noData")}</p>
-            </div>
-          ` : list.map(log => `
-            <div class="bg-white rounded-2xl p-3.5 border border-slate-100 flex items-center justify-between gap-3">
-              <div class="flex items-center gap-3">
-                <div class="w-9 h-9 rounded-xl ${log.type === "in" ? "bg-emerald-50 text-emerald-600" : log.type === "attendance_edit" ? "bg-indigo-50 text-indigo-600" : "bg-amber-50 text-amber-600"} flex items-center justify-center font-extrabold text-xs">
-                  ${log.type === "in" ? "+" + (log.delta || 0) : log.type === "attendance_edit" ? "⏱" : "-" + (log.delta || 0)}
-                </div>
-                <div>
-                  <h4 class="font-bold text-xs text-slate-900">${log.itemName || log.note || "حركة"}</h4>
-                  <p class="text-[11px] text-slate-500">${log.user || ""} ${log.note ? "• " + log.note : ""}</p>
-                </div>
-              </div>
-              <span class="text-[10px] font-mono text-slate-400">${log.ts ? new Date(log.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""}</span>
-            </div>
-          `).join("")}
-        </div>
-      `;
-    }
-
-    window.renderTasksSection = function(isOwner) {
-      const myUid = (state.profile && state.profile.uid) || "";
-      const tasks = Object.entries(state.tasks || {})
-        .map(([id, v]) => ({ id, ...v }))
-        .filter(tk => isOwner || tk.assignedTo === "all" || tk.assignedTo === myUid);
-
-      return `
-        <div class="bg-white rounded-3xl p-4 border border-slate-100 space-y-2.5">
-          <h3 class="font-extrabold text-xs text-slate-800 uppercase tracking-wider">${t("navTasks")} (${tasks.length})</h3>
-          ${tasks.length === 0 ? `<p class="text-xs text-slate-400 py-3 text-center">${t("noData")}</p>` : tasks.map(tk => `
-            <button type="button" onclick="toggleTask('${tk.id}', ${!tk.done})" class="w-full p-3 rounded-2xl border ${tk.done ? "bg-slate-50 border-slate-100 opacity-60" : "bg-white border-slate-200"} flex items-center justify-between text-start transition">
-              <div class="flex items-center gap-2.5">
-                <i data-lucide="${tk.done ? "check-circle-2" : "circle"}" class="w-5 h-5 ${tk.done ? "text-emerald-600" : "text-slate-400"}"></i>
-                <span class="text-xs font-bold ${tk.done ? "line-through text-slate-400" : "text-slate-800"}">${tk.title || ""}</span>
-              </div>
-            </button>
-          `).join("")}
-        </div>
-      `;
-    };
-
-    window.openAssignTaskModal = function() {
-      const members = Object.values(state.members || {});
-      openModal(t("assignTask"), `
-        <form onsubmit="createTask(event)" class="space-y-3">
-          <div>
-            <label class="block text-xs font-bold text-slate-700 mb-1">Task Title</label>
-            <input type="text" id="task-title" required placeholder="Inventory shelf check..." class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
-          </div>
-          <div>
-            <label class="block text-xs font-bold text-slate-700 mb-1">Assign To</label>
-            <select id="task-assignee" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm">
-              <option value="all">All Staff</option>
-              ${members.map(m => `<option value="${m.uid}">${m.name}</option>`).join("")}
-            </select>
-          </div>
-          <button type="submit" class="w-full py-3 rounded-2xl bg-slate-900 text-white font-bold text-sm">Save Task</button>
-        </form>
-      `);
-    };
-
-    window.createTask = async function(e) {
-      e.preventDefault();
-      const title = document.getElementById("task-title").value.trim();
-      const assignedTo = document.getElementById("task-assignee").value;
-      setLoading(true);
-      try {
-        await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/tasks`), {
-          title,
-          assignedTo,
-          done: false,
-          createdAt: Date.now()
-        }));
-        closeModal();
-        showToast("Task assigned", "success");
-      } catch (err) {
-        showToast(err.message, "error");
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    window.toggleTask = async function(taskId, done) {
-      try {
-        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/tasks/${taskId}`), { done }));
-      } catch (err) {
-        showToast(err.message, "error");
-      }
-    };
 
     function renderStaffAndTasksOwner() {
       const members = Object.values(state.members || {});
-
       return `
-        <div class="flex items-center justify-between gap-2">
-          <button type="button" onclick="openAddStaffModal()" class="flex-1 py-3 rounded-2xl bg-indigo-600 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm">
-            <i data-lucide="user-plus" class="w-4 h-4"></i>
-            <span>${t("addStaff")}</span>
-          </button>
-          <button type="button" onclick="openAssignTaskModal()" class="flex-1 py-3 rounded-2xl bg-slate-900 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm">
-            <i data-lucide="plus-square" class="w-4 h-4"></i>
-            <span>${t("assignTask")}</span>
-          </button>
-        </div>
-
         <div class="bg-white rounded-3xl p-4 border border-slate-100 space-y-3">
-          <h3 class="font-extrabold text-xs text-slate-800 uppercase tracking-wider">${t("navStaff")} (${members.length})</h3>
+          <div class="flex items-center justify-between">
+            <h3 class="font-extrabold text-xs text-slate-800">${t("navStaff")} (${members.length})</h3>
+            <button type="button" onclick="openAddStaffModal()" class="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-bold">+ ${t("addStaff")}</button>
+          </div>
           <div class="space-y-2">
             ${members.map(m => {
-              const att = state.attendance[m.uid] || { status: "off", totalMinutes: 0 };
-              const totalSec = Number(att.totalSeconds ?? ((att.totalMinutes || 0) * 60)) || 0;
-              const statusBadge = att.status === "working"
-                ? `<span class="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold">${t("onShift")}</span>`
-                : att.status === "break"
-                ? `<span class="px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 text-[10px] font-bold">${t("onBreak")}</span>`
-                : `<span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 text-[10px] font-bold">${t("offShift")}</span>`;
-
-              const invBadge = m.role === "owner" || m.canAccessInventory
-                ? `<span class="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[10px] font-bold">${state.lang === "ar" ? "مخزون ✓" : "Stock ✓"}</span>`
-                : `<span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-400 text-[10px] font-bold">${state.lang === "ar" ? "مخزون ✕" : "Stock ✕"}</span>`;
-
-              const hrs = (totalSec / 3600).toFixed(2);
+              const att = state.attendance[m.uid] || {};
+              const sum = computeTimesheetSummary(att);
               return `
-                <div class="w-full px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-between gap-2">
-                  <div class="min-w-0 flex-1">
-                    <div class="flex items-center gap-1.5 flex-wrap">
-                      <span class="font-bold text-xs text-slate-900 truncate">${m.name}</span>
-                      ${statusBadge}
-                      ${invBadge}
-                    </div>
-                    <p class="text-[11px] text-slate-500 mt-0.5 truncate">${m.email} • ${hrs}h</p>
+                <div class="p-3 rounded-2xl bg-slate-50 border border-slate-100 flex items-center justify-between gap-2">
+                  <div class="min-w-0">
+                    <p class="font-bold text-xs text-slate-900 truncate">${m.name}</p>
+                    <p class="text-[11px] text-slate-500 font-mono">In: ${formatTimeAMPM(sum.firstIn)} • Worked: ${formatHM(sum.workedSec)}</p>
                   </div>
-
-                  <div class="relative shrink-0">
-                    <button type="button" onclick="toggleStaffMenu(event, '${m.uid}')" class="w-7 h-7 rounded-lg hover:bg-slate-200/70 flex items-center justify-center text-slate-600 font-bold text-base">
-                      ⋮
-                    </button>
-                    <div id="staff-menu-${m.uid}" class="hidden absolute left-0 mt-1 w-44 bg-white rounded-2xl shadow-lg border border-slate-100 py-1.5 z-50 text-right">
-                      <button type="button" onclick="openEditAttendanceModal('${m.uid}')" class="w-full px-4 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-50 text-right">
-                        ⏱ تعديل ساعات الدوام
-                      </button>
-                      <button type="button" onclick="openSalaryModal('${m.uid}')" class="w-full px-4 py-2 text-xs font-bold text-indigo-600 hover:bg-indigo-50 text-right">
-                        💰 حساب الراتب
-                      </button>
-                      <button type="button" onclick="openEditStaffModal('${m.uid}')" class="w-full px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 text-right">
-                        ✏️ تعديل
-                      </button>
-                      <button type="button" onclick="deleteStaffMember('${m.uid}')" class="w-full px-4 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50 text-right">
-                        🗑️ حذف
-                      </button>
-                    </div>
+                  <div class="flex items-center gap-1.5 shrink-0">
+                    <button type="button" onclick="openTimesheetModal('${m.uid}', '${(m.name || "").replace(/'/g, "\\'")}')" class="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-[11px] font-bold">Timesheet</button>
+                    <button type="button" onclick="openEditStaffModal('${m.uid}')" class="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 text-[11px] font-bold">تعديل</button>
                   </div>
                 </div>
               `;
             }).join("")}
           </div>
         </div>
-
         ${renderTasksSection(true)}
       `;
     }
 
-    window.openEditAttendanceModal = function(uid) {
-      const member = (state.members && state.members[uid]) || {};
-      const att = (state.attendance && state.attendance[uid]) || {};
-      const totalSec = Number(att.totalSeconds ?? ((att.totalMinutes || 0) * 60)) || 0;
-      const hours = Math.floor(totalSec / 3600);
-      const mins = Math.floor((totalSec % 3600) / 60);
-      const status = att.status || "off";
+    function renderInventorySection(isOwner) {
+      const items = Object.entries(state.inventory).map(([id, v]) => ({ id, ...v }));
+      return `<div class="space-y-2">${items.length === 0 ? `<div class="bg-white rounded-3xl p-8 text-center text-xs text-slate-400">${t("noData")}</div>` : items.map(i => `<div class="bg-white rounded-2xl p-4 border border-slate-100 flex justify-between"><span class="font-bold text-xs">${i.name}</span><span class="font-mono text-xs">${i.qty || 0}</span></div>`).join("")}</div>`;
+    }
 
-      openModal(
-        state.lang === "ar" ? `تعديل دوام: ${member.name || ""}` : `Edit Shift: ${member.name || ""}`,
-        `
-          <form onsubmit="saveEditedAttendance(event, '${uid}')" class="space-y-3">
-            <div>
-              <label class="block text-xs font-bold text-slate-700 mb-1">${state.lang === "ar" ? "حالة الدوام" : "Shift Status"}</label>
-              <select id="edit-att-status" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm">
-                <option value="working" ${status === "working" ? "selected" : ""}>${state.lang === "ar" ? "في الوردية" : "On Shift"}</option>
-                <option value="break" ${status === "break" ? "selected" : ""}>${state.lang === "ar" ? "في استراحة" : "On Break"}</option>
-                <option value="off" ${status === "off" ? "selected" : ""}>${state.lang === "ar" ? "خارج الدوام" : "Off Shift"}</option>
-              </select>
-            </div>
+    function renderLogsSection() {
+      const list = Object.values(state.logs).sort((a, b) => (b.ts || 0) - (a.ts || 0));
+      return `<div class="space-y-2">${list.length === 0 ? `<div class="bg-white rounded-3xl p-8 text-center text-xs text-slate-400">${t("noData")}</div>` : list.map(l => `<div class="bg-white rounded-2xl p-3.5 border border-slate-100 flex justify-between text-xs"><span><b>${l.itemName || ""}</b> • ${l.note || ""}</span><span class="text-slate-400 font-mono">${formatTimeAMPM(l.ts)}</span></div>`).join("")}</div>`;
+    }
 
-            <div class="grid grid-cols-2 gap-2.5">
-              <div>
-                <label class="block text-xs font-bold text-slate-700 mb-1">${state.lang === "ar" ? "الساعات" : "Hours"}</label>
-                <input type="number" id="edit-att-hours" min="0" value="${hours}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
-              </div>
-              <div>
-                <label class="block text-xs font-bold text-slate-700 mb-1">${state.lang === "ar" ? "الدقائق" : "Minutes"}</label>
-                <input type="number" id="edit-att-mins" min="0" max="59" value="${mins}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
-              </div>
-            </div>
+    function renderTasksSection(isOwner) {
+      const tasks = Object.values(state.tasks || {});
+      return `<div class="bg-white rounded-3xl p-4 border border-slate-100 space-y-2"><h3 class="font-extrabold text-xs">${t("navTasks")} (${tasks.length})</h3>${tasks.length === 0 ? `<p class="text-xs text-slate-400 text-center py-2">${t("noData")}</p>` : tasks.map(tk => `<div class="p-3 rounded-xl bg-slate-50 text-xs font-bold">${tk.title}</div>`).join("")}</div>`;
+    }
 
-            <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">
-              ${state.lang === "ar" ? "حفظ تعديل الدوام" : "Save Shift Changes"}
-            </button>
-          </form>
-        `
-      );
-    };
-
-    window.saveEditedAttendance = async function(e, uid) {
-      e.preventDefault();
-      if (!state.profile || state.profile.role !== "owner") return;
-
-      const status = document.getElementById("edit-att-status").value;
-      const hours = Math.max(0, Number(document.getElementById("edit-att-hours").value || 0));
-      const mins = Math.max(0, Math.min(59, Number(document.getElementById("edit-att-mins").value || 0)));
-      const totalSeconds = (hours * 3600) + (mins * 60);
-      const now = Date.now();
-
-      const payload = {
-        status,
-        totalSeconds,
-        totalMinutes: Math.floor(totalSeconds / 60),
-        updatedAt: now,
-        editedByOwner: state.profile.name || "Owner",
-        lastCheckIn: status === "working" ? now : null,
-        currentBreakStart: status === "break" ? now : null
-      };
-
-      setLoading(true);
-      try {
-        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/attendance/${uid}`), payload));
-        await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), {
-          type: "attendance_edit",
-          itemName: state.members[uid]?.name || uid,
-          user: state.profile.name,
-          note: `${hours}h ${mins}m (${status})`,
-          ts: now
-        }));
-        closeModal();
-        showToast(state.lang === "ar" ? "تم تعديل ساعات الدوام بنجاح" : "Shift hours updated", "success");
-      } catch (err) {
-        showToast(err.message, "error");
-      } finally {
-        setLoading(false);
-      }
-    };
+    function renderSettingsSection(isOwner) {
+      return `<div class="bg-white rounded-3xl p-4 border border-slate-100 space-y-2 text-xs"><p><b>Name:</b> ${state.profile?.name}</p><p><b>Store ID:</b> <span class="font-mono">${state.storeId}</span></p><button type="button" onclick="handleLogout()" class="w-full py-3 rounded-2xl bg-rose-50 text-rose-600 font-bold mt-2">تسجيل الخروج</button></div>`;
+    }
 
     window.openAddStaffModal = function() {
       openModal(t("addStaff"), `
-        <form onsubmit="createStaffAccount(event)" novalidate class="space-y-4">
-          <div>
-            <label class="block text-xs font-bold text-slate-600 mb-1">Staff Name</label>
-            <input type="text" id="staff-name" required class="w-full px-4 py-3 rounded-2xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500">
-          </div>
-
-          <div>
-            <label class="block text-xs font-bold text-slate-600 mb-1">البريد الإلكتروني</label>
-            <input type="email" id="staff-email" required oninput="clearFieldError('staff-email', 'staff-email-error')" class="w-full px-4 py-3 rounded-2xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500">
-            <p id="staff-email-error" class="hidden text-xs text-red-600 font-medium mt-1">يرجى إدخال بريد إلكتروني صالح مثل name@example.com</p>
-          </div>
-
-          <div>
-            <label class="block text-xs font-bold text-slate-600 mb-1">كلمة المرور</label>
-            <input type="password" id="staff-pass" required oninput="clearFieldError('staff-pass', 'staff-pass-error')" class="w-full px-4 py-3 rounded-2xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500">
-            <p id="staff-pass-error" class="hidden text-xs text-red-600 font-medium mt-1">كلمة المرور يجب أن تكون 6 أحرف أو أرقام على الأقل</p>
-          </div>
-
-          <label class="flex items-center justify-between p-3 rounded-2xl bg-slate-50 border border-slate-200 cursor-pointer">
-            <span class="text-xs font-bold text-slate-700">${state.lang === "ar" ? "السماح بالدخول إلى المخزون" : "Allow Inventory Access"}</span>
+        <form onsubmit="createStaffAccount(event)" class="space-y-3">
+          <input type="text" id="staff-name" required placeholder="الاسم" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+          <input type="email" id="staff-email" required placeholder="email@store.com" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+          <input type="password" id="staff-pass" required minlength="6" placeholder="كلمة المرور" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+          <label class="flex items-center justify-between p-3 rounded-xl bg-slate-50 text-xs font-bold">
+            <span>صلاحية الدخول للمخزون</span>
             <input type="checkbox" id="staff-can-inv" class="w-4 h-4 accent-indigo-600" />
           </label>
-
-          <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">Create Staff Account</button>
+          <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">إنشاء حساب الموظف</button>
         </form>
       `);
-    };
-
-    window.showFieldError = function(inputId, errorId, message) {
-      const input = document.getElementById(inputId);
-      const error = document.getElementById(errorId);
-      if (input) {
-        input.classList.remove("border-slate-200", "focus:ring-indigo-500");
-        input.classList.add("border-red-500", "bg-red-50", "focus:ring-red-500");
-      }
-      if (error) {
-        if (message) error.textContent = message;
-        error.classList.remove("hidden");
-      }
-    };
-
-    window.clearFieldError = function(inputId, errorId) {
-      const input = document.getElementById(inputId);
-      const error = document.getElementById(errorId);
-      if (input) {
-        input.classList.remove("border-red-500", "bg-red-50", "focus:ring-red-500");
-        input.classList.add("border-slate-200", "focus:ring-indigo-500");
-      }
-      if (error) {
-        error.classList.add("hidden");
-      }
     };
 
     window.createStaffAccount = async function(e) {
@@ -2056,44 +1176,15 @@
       const email = document.getElementById("staff-email").value.trim();
       const pass = document.getElementById("staff-pass").value;
       const canAccessInventory = Boolean(document.getElementById("staff-can-inv")?.checked);
-
-      const cleanEmail = email.trim();
-      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-      let hasError = false;
-
-      clearFieldError("staff-email", "staff-email-error");
-      clearFieldError("staff-pass", "staff-pass-error");
-
-      if (!emailRegex.test(cleanEmail)) {
-        showFieldError("staff-email", "staff-email-error", "البريد الإلكتروني غير صالح (مثال: name@example.com)");
-        hasError = true;
-      }
-
-      if (pass.length < 6) {
-        showFieldError("staff-pass", "staff-pass-error", `كلمة المرور قصيرة (${pass.length}). أدخل 6 أحرف أو أرقام على الأقل`);
-        hasError = true;
-      }
-
-      if (hasError) return;
-
       setLoading(true);
       try {
         const cred = await withTimeout(createUserWithEmailAndPassword(secondaryAuth, email, pass));
-        const staffUid = cred.user.uid;
         await signOut(secondaryAuth);
-
-        await withTimeout(set(ref(db, `commercial_stores/${state.storeId}/members/${staffUid}`), {
-          uid: staffUid,
-          name,
-          email,
-          role: "staff",
-          status: "active",
-          canAccessInventory,
-          createdAt: Date.now()
+        await withTimeout(set(ref(db, `commercial_stores/${state.storeId}/members/${cred.user.uid}`), {
+          uid: cred.user.uid, name, email, role: "staff", status: "active", canAccessInventory, createdAt: Date.now()
         }));
-
         closeModal();
-        showToast("Staff account created!", "success");
+        showToast("تمت إضافة الموظف", "success");
       } catch (err) {
         showToast(err.message, "error");
       } finally {
@@ -2102,463 +1193,51 @@
     };
 
     window.openEditStaffModal = function(staffUid) {
-      const membersObj = (state && state.members) ? state.members : {};
-      const member = membersObj[staffUid] || {};
-      const currentName = member.name || "";
-      const currentStatus = member.status || "active";
-      const currentPayRate = member.payRate ?? "";
-      const currentPayType = member.payType || "monthly";
-      const currentOtMult = String(member.overtimeMultiplier ?? "1.5");
-      const canAccessInventory = Boolean(member.canAccessInventory);
-
-      openModal(
-        "تعديل بيانات الموظف",
-        `<form onsubmit="saveStaffEdit(event, '${staffUid}')" class="space-y-4">
-          <div>
-            <label class="block text-xs font-bold text-slate-600 mb-1">اسم الموظف</label>
-            <input type="text" id="edit-staff-name" value="${String(currentName).replace(/"/g, "&quot;")}" required class="w-full px-4 py-3 rounded-2xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500">
-          </div>
-          <div>
-            <label class="block text-xs font-bold text-slate-600 mb-1">الحالة</label>
-            <select id="edit-staff-status" class="w-full px-4 py-3 rounded-2xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500">
-              <option value="active" ${currentStatus === "active" ? "selected" : ""}>نشط (active)</option>
-              <option value="inactive" ${currentStatus === "inactive" ? "selected" : ""}>معطّل (inactive)</option>
-            </select>
-          </div>
-          <label class="flex items-center justify-between p-3 rounded-2xl bg-slate-50 border border-slate-200 cursor-pointer">
-            <span class="text-xs font-bold text-slate-700">${state.lang === "ar" ? "صلاحية الدخول للمخزون" : "Inventory Access Permission"}</span>
-            <input type="checkbox" id="edit-staff-can-inv" ${canAccessInventory ? "checked" : ""} class="w-4 h-4 accent-indigo-600">
+      const m = state.members[staffUid] || {};
+      openModal("تعديل بيانات الموظف", `
+        <form onsubmit="saveStaffEdit(event, '${staffUid}')" class="space-y-3">
+          <input type="text" id="edit-staff-name" value="${m.name || ""}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+          <label class="flex items-center justify-between p-3 rounded-xl bg-slate-50 text-xs font-bold">
+            <span>صلاحية الدخول للمخزون</span>
+            <input type="checkbox" id="edit-staff-can-inv" ${m.canAccessInventory ? "checked" : ""} class="w-4 h-4 accent-indigo-600" />
           </label>
-          <div class="grid grid-cols-2 gap-3">
-            <div>
-              <label class="block text-xs font-bold text-slate-600 mb-1">قيمة الأجر</label>
-              <input type="number" id="edit-staff-pay-rate" step="0.01" min="0" value="${currentPayRate}" placeholder="مثال: 300" class="w-full px-4 py-3 rounded-2xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500">
-            </div>
-            <div>
-              <label class="block text-xs font-bold text-slate-600 mb-1">نوع الأجر</label>
-              <select id="edit-staff-pay-type" class="w-full px-4 py-3 rounded-2xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500">
-                <option value="hourly" ${currentPayType === "hourly" ? "selected" : ""}>بالساعة</option>
-                <option value="weekly" ${currentPayType === "weekly" ? "selected" : ""}>أسبوعي</option>
-                <option value="monthly" ${currentPayType === "monthly" ? "selected" : ""}>شهري</option>
-              </select>
-            </div>
-          </div>
-          <div>
-            <label class="block text-xs font-bold text-slate-600 mb-1">سعر الإضافي (Overtime) بعد 8 ساعات</label>
-            <select id="edit-staff-ot-mult" class="w-full px-4 py-3 rounded-2xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500">
-              <option value="1" ${currentOtMult === "1" ? "selected" : ""}>1x (نفس سعر الساعة)</option>
-              <option value="1.25" ${currentOtMult === "1.25" ? "selected" : ""}>1.25x (ساعة وربع)</option>
-              <option value="1.5" ${currentOtMult === "1.5" ? "selected" : ""}>1.5x (ساعة ونصف)</option>
-              <option value="2" ${currentOtMult === "2" ? "selected" : ""}>2x (ضعف الساعة)</option>
-            </select>
-          </div>
-          <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">حفظ التعديلات</button>
-        </form>`
-      );
+          <input type="number" step="0.01" id="edit-staff-pay" value="${m.payRate || 0}" placeholder="قيمة الأجر" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+          <select id="edit-staff-pay-type" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm">
+            <option value="monthly" ${m.payType === "monthly" ? "selected" : ""}>شهري</option>
+            <option value="weekly" ${m.payType === "weekly" ? "selected" : ""}>أسبوعي</option>
+            <option value="hourly" ${m.payType === "hourly" ? "selected" : ""}>بالساعة</option>
+          </select>
+          <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">حفظ</button>
+        </form>
+      `);
     };
 
     window.saveStaffEdit = async function(e, staffUid) {
       e.preventDefault();
-      const newName = document.getElementById("edit-staff-name").value.trim();
-      const newStatus = document.getElementById("edit-staff-status").value;
-      const canAccessInventory = Boolean(document.getElementById("edit-staff-can-inv")?.checked);
-      const rawPayRate = document.getElementById("edit-staff-pay-rate").value;
-      const newPayRate = rawPayRate === "" ? 0 : Number(rawPayRate);
-      const newPayType = document.getElementById("edit-staff-pay-type").value;
-      const newOtMult = Number(document.getElementById("edit-staff-ot-mult").value) || 1;
-      if (!newName) return;
-
       setLoading(true);
       try {
-        const storeId = state.storeId;
-        await withTimeout(
-          update(ref(db, `commercial_stores/${storeId}/members/${staffUid}`), {
-            name: newName,
-            status: newStatus,
-            canAccessInventory,
-            payRate: isNaN(newPayRate) ? 0 : newPayRate,
-            payType: newPayType,
-            overtimeMultiplier: newOtMult,
-            updatedAt: Date.now()
-          })
-        );
+        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${staffUid}`), {
+          name: document.getElementById("edit-staff-name").value.trim(),
+          canAccessInventory: Boolean(document.getElementById("edit-staff-can-inv")?.checked),
+          payRate: Number(document.getElementById("edit-staff-pay").value || 0),
+          payType: document.getElementById("edit-staff-pay-type").value
+        }));
         closeModal();
-        showToast("تم تحديث بيانات الموظف", "success");
+        showToast("تم التحديث", "success");
       } catch (err) {
         showToast(err.message, "error");
       } finally {
         setLoading(false);
       }
-    };
-
-    window.deleteStaffMember = async function(staffUid) {
-      const ok = confirm("هل أنت متأكد من حذف هذا الموظف نهائياً من قاعدة البيانات؟");
-      if (!ok) return;
-
-      setLoading(true);
-      try {
-        await withTimeout(remove(ref(db, `commercial_stores/${state.storeId}/members/${staffUid}`)));
-        showToast("تم حذف الموظف", "success");
-      } catch (err) {
-        showToast(err.message, "error");
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    window.toggleStaffMenu = function(e, staffUid) {
-      e.stopPropagation();
-      const menu = document.getElementById(`staff-menu-${staffUid}`);
-      if (!menu) return;
-      const isHidden = menu.classList.contains("hidden");
-      document.querySelectorAll("[id^='staff-menu-']").forEach(el => el.classList.add("hidden"));
-      if (isHidden) menu.classList.remove("hidden");
-    };
-
-    document.addEventListener("click", () => {
-      document.querySelectorAll("[id^='staff-menu-']").forEach(el => el.classList.add("hidden"));
-    });
-
-    window.openSalaryModal = function(staffUid) {
-      try {
-        const membersObj = (state && state.members) ? state.members : {};
-        const member = membersObj[staffUid] || {};
-        const name = member.name || "موظف";
-
-        const now = new Date();
-        const yyyy = now.getFullYear();
-        const mm = String(now.getMonth() + 1).padStart(2, "0");
-        const dd = String(now.getDate()).padStart(2, "0");
-        const today = `${yyyy}-${mm}-${dd}`;
-        const firstDay = `${yyyy}-${mm}-01`;
-
-        const bodyHtml = `
-          <div class="space-y-4">
-            <div class="grid grid-cols-2 gap-3">
-              <div>
-                <label class="block text-xs font-bold text-slate-600 mb-1">من تاريخ</label>
-                <input type="date" id="sal-start" value="${firstDay}" onchange="calcAndShowSalary('${staffUid}')" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm">
-              </div>
-              <div>
-                <label class="block text-xs font-bold text-slate-600 mb-1">إلى تاريخ</label>
-                <input type="date" id="sal-end" value="${today}" onchange="calcAndShowSalary('${staffUid}')" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm">
-              </div>
-            </div>
-
-            <button type="button" onclick="calcAndShowSalary('${staffUid}')" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">
-              احسب المستحق
-            </button>
-
-            <div id="sal-result" class="rounded-2xl bg-slate-50 border border-slate-200 p-4 space-y-2 text-xs sm:text-sm text-slate-800 font-mono"></div>
-          </div>
-        `;
-
-        openModal(`حساب راتب: ${name}`, bodyHtml);
-        setTimeout(() => {
-          if (typeof window.calcAndShowSalary === "function") {
-            window.calcAndShowSalary(staffUid);
-          }
-        }, 30);
-      } catch (err) {
-        console.error("openSalaryModal error:", err);
-      }
-    };
-
-    window.calcAndShowSalary = function(staffUid) {
-      const resBox = document.getElementById("sal-result");
-      if (!resBox) return;
-
-      try {
-        const membersObj = (state && state.members) ? state.members : {};
-        const member = membersObj[staffUid] || {};
-        const startVal = (document.getElementById("sal-start") && document.getElementById("sal-start").value) || "";
-        const endVal = (document.getElementById("sal-end") && document.getElementById("sal-end").value) || "";
-
-        const calc = computePayForRange(member, state.attendance || {}, staffUid, startVal, endVal);
-        if (calc.error) {
-          resBox.innerHTML = `<div class="text-rose-600 font-bold">${calc.error}</div>`;
-          return;
-        }
-
-        function formatHMS(totalSec) {
-          const s = Math.max(0, Math.floor(Number(totalSec) || 0));
-          const h = Math.floor(s / 3600);
-          const m = Math.floor((s % 3600) / 60);
-          const sec = s % 60;
-          return `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}h`;
-        }
-
-        const rows = calc.days.map(r => {
-          const roundedDay = Number(r.dayPay.toFixed(2));
-          const payNum = Number.isInteger(roundedDay) ? String(roundedDay) : roundedDay.toFixed(2);
-          return `
-            <div dir="ltr" class="flex items-center justify-between py-0.5 border-b border-slate-100 last:border-b-0">
-              <span>${r.dayName} ${r.shortDate} ${formatHMS(r.daySec)}</span>
-              <b>= ${payNum} ${state.meta?.currency || ""}</b>
-            </div>
-          `;
-        });
-
-        const totalTimeStr = formatHMS(calc.grandSeconds);
-        const roundedTotal = Number(calc.grandTotal.toFixed(2));
-        const totalFormatted = Number.isInteger(roundedTotal) ? String(roundedTotal) : roundedTotal.toFixed(2);
-
-        resBox.innerHTML = `
-          <div class="max-h-64 overflow-y-auto space-y-1">
-            ${rows.join("")}
-          </div>
-          <div dir="ltr" class="pt-2 border-t border-slate-200 flex items-center justify-between text-sm font-bold text-emerald-700">
-            <span>المجموع (${totalTimeStr})</span>
-            <span>= ${totalFormatted} ${state.meta?.currency || ""}</span>
-          </div>
-        `;
-      } catch (err) {
-        console.error("calcAndShowSalary error:", err);
-        resBox.innerHTML = `<div class="text-rose-600 font-bold">حدث خطأ أثناء الحساب: ${err.message}</div>`;
-      }
-    };
-
-    function renderSettingsSection(isOwner) {
-      return `
-        <div class="bg-white rounded-3xl p-4 border border-slate-100 space-y-3">
-          <h3 class="font-extrabold text-sm text-slate-900">${t("navSettings")}</h3>
-          <div class="text-xs text-slate-600 space-y-1">
-            <p><span class="font-bold">${state.lang === "ar" ? "الاسم:" : "Name:"}</span> ${state.profile?.name || "—"}</p>
-            <p><span class="font-bold">${state.lang === "ar" ? "البريد:" : "Email:"}</span> ${state.profile?.email || "—"}</p>
-            <p><span class="font-bold">Store ID:</span> <span class="font-mono">${state.storeId}</span></p>
-            ${!isOwner ? `
-              <p><span class="font-bold">${state.lang === "ar" ? "صلاحية المخزون:" : "Inventory Access:"}</span> ${hasInventoryAccess() ? (state.lang === "ar" ? "مفعّلة" : "Enabled") : (state.lang === "ar" ? "غير مفعّلة" : "Disabled")}</p>
-            ` : ""}
-          </div>
-
-          <div class="pt-2 border-t border-slate-100 space-y-2">
-            <button type="button" onclick="handleLogout()" class="w-full py-3 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs transition">
-              ${state.lang === "ar" ? "تسجيل الخروج" : "Logout"}
-            </button>
-            ${!isOwner ? `
-              <button type="button" onclick="handleDeleteAccount()" class="w-full py-3 rounded-2xl bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold text-xs transition">
-                ${t("deleteAccount")}
-              </button>
-            ` : ""}
-          </div>
-        </div>
-      `;
-    }
-
-    window.handleDeleteAccount = async function() {
-      if (!auth.currentUser) return;
-      setLoading(true);
-      try {
-        const uid = auth.currentUser.uid;
-        if (state.storeId) {
-          await withTimeout(remove(ref(db, `commercial_stores/${state.storeId}/members/${uid}`)));
-        }
-        await deleteUser(auth.currentUser);
-        detachListeners();
-        localStorage.removeItem("almudeer_store_id");
-        state.profile = null;
-        document.getElementById("app-shell").classList.add("hidden");
-        document.getElementById("auth-screen").classList.remove("hidden");
-        showToast("Account deleted", "info");
-      } catch (err) {
-        showToast(err.message, "error");
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    function formatDurationHMS(sec) {
-      const s = Math.max(0, Math.floor(Number(sec) || 0));
-      const h = Math.floor(s / 3600);
-      const m = Math.floor((s % 3600) / 60);
-      const r = s % 60;
-      return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
-    }
-
-    function getCurrentEmployeeRecord() {
-      const s = state || {};
-      const uid = (s.profile && s.profile.uid) || (s.user && s.user.uid) || s.uid || null;
-      const attRoot = s.attendance && typeof s.attendance === "object" ? s.attendance : {};
-      let att = uid && attRoot[uid] && typeof attRoot[uid] === "object" ? attRoot[uid] : {};
-      const rawLogs = s.logs && typeof s.logs === "object" ? Object.values(s.logs) : [];
-      return { att, logs: rawLogs };
-    }
-
-    function computeLiveShiftMetrics(att = {}) {
-      const now = Date.now();
-      const status = att.status || "off";
-      const isOnBreak = status === "break" || Boolean(att.onBreak);
-      const isActiveShift = status === "working" || Boolean(att.inShift);
-
-      let liveWorkSec = 0;
-      if (att.totalSeconds != null) liveWorkSec = Number(att.totalSeconds) || 0;
-      else if (att.totalMinutes != null) liveWorkSec = (Number(att.totalMinutes) || 0) * 60;
-
-      if (isActiveShift && !isOnBreak && att.lastCheckIn) {
-        const startMs = Number(att.lastCheckIn) || new Date(att.lastCheckIn).getTime();
-        if (!isNaN(startMs) && now > startMs) {
-          liveWorkSec += Math.floor((now - startMs) / 1000);
-        }
-      }
-
-      let liveBreakSec = 0;
-      if (isOnBreak && att.currentBreakStart) {
-        const bStartMs = Number(att.currentBreakStart) || new Date(att.currentBreakStart).getTime();
-        if (!isNaN(bStartMs) && now > bStartMs) {
-          liveBreakSec = Math.floor((now - bStartMs) / 1000);
-        }
-      }
-
-      return {
-        liveWorkSec: Math.max(0, liveWorkSec),
-        liveBreakSec: Math.max(0, liveBreakSec),
-        isOnBreak,
-        isActiveShift
-      };
-    }
-
-    function renderEmployeeTrackerUI() {
-      const { att } = getCurrentEmployeeRecord();
-      const m = computeLiveShiftMetrics(att);
-      const panel = document.getElementById("employee-live-tracker-panel");
-      if (!panel) return;
-
-      const currentStatus = (att && att.status) || (m.isOnBreak ? "break" : (m.isActiveShift ? "working" : "off"));
-
-      panel.innerHTML = `
-        <div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm space-y-3">
-          <div class="flex items-center justify-between">
-            <span class="text-xs font-bold text-slate-500">العداد المباشر (ساعات : دقائق : ثواني)</span>
-            <span class="text-[11px] font-bold px-2.5 py-1 rounded-full ${
-              currentStatus === "break"
-                ? "bg-amber-100 text-amber-800"
-                : (currentStatus === "working" ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600")
-            }">
-              ${currentStatus === "break" ? "في استراحة" : (currentStatus === "working" ? "في الوردية" : "خارج الدوام")}
-            </span>
-          </div>
-
-          <div class="text-center py-2 rounded-2xl bg-slate-50 border border-slate-100">
-            <div class="text-3xl font-extrabold font-mono tracking-wider text-slate-900" dir="ltr">
-              ${formatDurationHMS(m.liveWorkSec)}
-            </div>
-            <div class="text-[11px] text-slate-400 mt-1">
-              ما يعادل ${(m.liveWorkSec / 3600).toFixed(4)} ساعة
-            </div>
-            ${currentStatus === "break" ? `
-              <div class="mt-2 inline-block px-3 py-1 rounded-xl bg-amber-50 border border-amber-200 text-xs font-bold font-mono text-amber-800" dir="ltr">
-                Break: ${formatDurationHMS(m.liveBreakSec)}
-              </div>
-            ` : ""}
-          </div>
-
-          <div class="grid grid-cols-3 gap-2">
-            <button
-              type="button"
-              onclick="setShiftAction('start_work')"
-              class="py-3 px-2 rounded-2xl font-extrabold text-xs text-white transition ${
-                currentStatus === "working"
-                  ? "bg-emerald-700 ring-2 ring-emerald-300"
-                  : "bg-emerald-600 hover:bg-emerald-700"
-              }">
-              ${currentStatus === "break" ? "استئناف" : "بدء العمل"}
-            </button>
-
-            <button
-              type="button"
-              onclick="setShiftAction('start_break')"
-              class="py-3 px-2 rounded-2xl font-extrabold text-xs text-white transition ${
-                currentStatus === "break"
-                  ? "bg-amber-600 ring-2 ring-amber-300"
-                  : "bg-amber-500 hover:bg-amber-600"
-              }">
-              بريك
-            </button>
-
-            <button
-              type="button"
-              onclick="setShiftAction('end_work')"
-              class="py-3 px-2 rounded-2xl font-extrabold text-xs text-white transition ${
-                currentStatus === "off"
-                  ? "bg-rose-800 ring-2 ring-rose-300"
-                  : "bg-rose-600 hover:bg-rose-700"
-              }">
-              وقف العمل
-            </button>
-          </div>
-        </div>
-      `;
-    }
-
-    window.setShiftAction = async function(action) {
-      const uid = state.profile && state.profile.uid;
-      if (!uid) return;
-
-      const now = Date.now();
-      const current = state.attendance[uid] || { status: "off", totalSeconds: 0, totalMinutes: 0, history: {} };
-      const prevStatus = current.status || "off";
-      let totalSeconds = Number(current.totalSeconds ?? ((current.totalMinutes || 0) * 60)) || 0;
-
-      if (prevStatus === "working" && current.lastCheckIn) {
-        totalSeconds += Math.max(0, Math.floor((now - Number(current.lastCheckIn)) / 1000));
-      }
-
-      const historyEntryId = `h_${now}_${Math.random().toString(36).slice(2, 6)}`;
-      const nextHistory = {
-        ...(current.history && typeof current.history === "object" ? current.history : {}),
-        [historyEntryId]: { action, ts: now, totalSeconds }
-      };
-
-      let nextPayload = {
-        totalSeconds,
-        totalMinutes: Math.floor(totalSeconds / 60),
-        updatedAt: now,
-        history: nextHistory
-      };
-
-      if (action === "start_work") {
-        nextPayload.status = "working";
-        nextPayload.lastCheckIn = now;
-        nextPayload.currentBreakStart = null;
-        if (!current.checkInTime) nextPayload.checkInTime = now;
-      } else if (action === "start_break") {
-        nextPayload.status = "break";
-        nextPayload.currentBreakStart = now;
-      } else if (action === "end_work") {
-        nextPayload.status = "off";
-        nextPayload.currentBreakStart = null;
-        nextPayload.lastCheckIn = null;
-        nextPayload.checkOutTime = now;
-      }
-
-      state.attendance[uid] = { ...current, ...nextPayload };
-
-      try {
-        if (state.storeId) {
-          await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/attendance/${uid}`), nextPayload));
-        }
-      } catch (err) {
-        console.error("Attendance update error:", err);
-        showToast(err.message, "error");
-      }
-
-      renderEmployeeTrackerUI();
-      renderEmployeeSalaryAndHistory();
     };
 
     setInterval(() => {
-      if (state.profile && state.profile.role !== "owner" && state.activeTab === "shift") {
-        renderEmployeeTrackerUI();
-        refreshEmployeeSalaryCalc();
-      }
+      if (state.profile && state.activeTab === "shift") renderApp();
     }, 1000);
 
     populateCurrencies();
     setLanguage(state.lang);
-    if (state.storeId) {
-      const loginStoreEl = document.getElementById("login-store-id");
-      if (loginStoreEl) loginStoreEl.value = state.storeId;
-    }
+    if (state.storeId) document.getElementById("login-store-id").value = state.storeId;
 
     onAuthStateChanged(auth, async (user) => {
       state.user = user;
@@ -2567,7 +1246,7 @@
           setLoading(true);
           await bootWorkspace(user.uid, state.storeId);
         } catch (err) {
-          console.warn("Session restore skipped:", err.message);
+          console.warn(err.message);
         } finally {
           setLoading(false);
         }
