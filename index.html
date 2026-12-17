@@ -2219,7 +2219,7 @@ window.calcAndShowSalary = function(staffUid) {
     };
   }
 
-  function renderEmployeeTrackerUI() {
+function renderEmployeeTrackerUI() {
   const { att, logs } = getCurrentEmployeeRecord();
   const m = computeLiveShiftMetrics(att, logs);
   const panel = ensureEmployeeDetailsContainer();
@@ -2272,6 +2272,7 @@ window.calcAndShowSalary = function(staffUid) {
           ما يعادل ${(m.liveWorkSec / 3600).toFixed(4)} ساعة
         </div>
       </div>
+
       <div class="grid grid-cols-3 gap-2">
         <button
           type="button"
@@ -2306,8 +2307,11 @@ window.calcAndShowSalary = function(staffUid) {
           وقف العمل
         </button>
       </div>
+    </div>
+  `;
+}
 
-    window.setShiftAction = async function(action) {
+window.setShiftAction = async function(action) {
   const uid = state.profile && state.profile.uid;
   if (!uid) return;
 
@@ -2345,7 +2349,7 @@ window.calcAndShowSalary = function(staffUid) {
 
   try {
     if (window.db && state.storeId) {
-await window.db.ref(`stores/${state.storeId}/attendance/${uid}`).update(nextPayload);
+      await window.db.ref(`stores/${state.storeId}/attendance/${uid}`).update(nextPayload);
     }
   } catch (err) {
     console.error("Attendance update error:", err);
@@ -2356,173 +2360,6 @@ await window.db.ref(`stores/${state.storeId}/attendance/${uid}`).update(nextPayl
   }
 };
 
-  let staffLiveTimerInterval = null;
-
-  function startEmployeeTrackerLoop() {
-    if (staffLiveTimerInterval) clearInterval(staffLiveTimerInterval);
-    renderEmployeeTrackerUI();
-    staffLiveTimerInterval = setInterval(renderEmployeeTrackerUI, 1000);
-  }
-
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", startEmployeeTrackerLoop);
-  } else {
-    startEmployeeTrackerLoop();
-  }
-
-   window.openAssignTaskModal = function() {
-      const members = Object.values(state.members);
-      openModal(t("assignTask"), `
-        <form onsubmit="createTask(event)" class="space-y-3">
-          <div>
-            <label class="block text-xs font-bold text-slate-700 mb-1">Task Title</label>
-            <input type="text" id="task-title" required placeholder="Inventory shelf check..." class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
-          </div>
-          <div>
-            <label class="block text-xs font-bold text-slate-700 mb-1">Assign To</label>
-            <select id="task-assignee" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm">
-              <option value="all">All Staff</option>
-              ${members.map(m => `<option value="${m.uid}">${m.name}</option>`).join("")}
-            </select>
-          </div>
-          <button type="submit" class="w-full py-3 rounded-2xl bg-slate-900 text-white font-bold text-sm">Save Task</button>
-        </form>
-      `);
-    };
-
-    window.createTask = async function(e) {
-      e.preventDefault();
-      const title = document.getElementById("task-title").value.trim();
-      const assignedTo = document.getElementById("task-assignee").value;
-      setLoading(true);
-      try {
-        await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/tasks`), {
-          title,
-          assignedTo,
-          done: false,
-          createdAt: Date.now()
-        }));
-        closeModal();
-        showToast("Task assigned", "success");
-      } catch (err) {
-        showToast(err.message, "error");
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    function renderTasksSection(isOwner) {
-      const myUid = state.profile.uid;
-      const tasks = Object.entries(state.tasks)
-        .map(([id, v]) => ({ id, ...v }))
-        .filter(tk => isOwner || tk.assignedTo === "all" || tk.assignedTo === myUid);
-
-      return `
-        <div class="bg-white rounded-3xl p-4 border border-slate-100 space-y-2.5">
-          <h3 class="font-extrabold text-xs text-slate-800 uppercase tracking-wider">${t("navTasks")} (${tasks.length})</h3>
-          ${tasks.length === 0 ? `<p class="text-xs text-slate-400 py-3 text-center">${t("noData")}</p>` : tasks.map(tk => `
-            <button onclick="toggleTask('${tk.id}', ${!tk.done})" class="w-full p-3 rounded-2xl border ${tk.done ? "bg-slate-50 border-slate-100 opacity-60" : "bg-white border-slate-200"} flex items-center justify-between text-start transition">
-              <div class="flex items-center gap-2.5">
-                <i data-lucide="${tk.done ? "check-circle-2" : "circle"}" class="w-5 h-5 ${tk.done ? "text-emerald-600" : "text-slate-400"}"></i>
-                <span class="text-xs font-bold ${tk.done ? "line-through text-slate-400" : "text-slate-800"}">${tk.title}</span>
-              </div>
-            </button>
-          `).join("")}
-        </div>
-      `;
-    }
-
-    window.toggleTask = async function(taskId, done) {
-      try {
-        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/tasks/${taskId}`), { done }));
-      } catch (err) {
-        showToast(err.message, "error");
-      }
-    };
-    // ==================== STAFF SHIFT & ATTENDANCE PORTAL ====================
-    function formatHMSFromSec(totalSec) {
-      const s = Math.max(0, Math.floor(Number(totalSec) || 0));
-      const h = Math.floor(s / 3600);
-      const m = Math.floor((s % 3600) / 60);
-      const sec = s % 60;
-      return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
-    }
-
-    function formatTimeOnly(val) {
-      if (!val) return "—";
-      const d = new Date(val);
-      if (isNaN(d.getTime())) return String(val);
-      return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-    }
-
-    function getLiveShiftAndBreak(att) {
-      const now = Date.now();
-      const status = (att && att.status) || "off";
-      let workSec = Number((att && (att.totalSeconds ?? (att.totalMinutes || 0) * 60)) || 0);
-      if (status === "working" && att && att.lastCheckIn) {
-        workSec += Math.max(0, Math.floor((now - Number(att.lastCheckIn)) / 1000));
-      }
-
-      let currentBreakSec = 0;
-      if (status === "break" && att && att.currentBreakStart) {
-        currentBreakSec = Math.max(0, Math.floor((now - Number(att.currentBreakStart)) / 1000));
-      }
-
-      return { status, workSec, currentBreakSec };
-    }
-
-    window.handleDeleteAccount = async function() {
-      if (!auth.currentUser) return;
-      setLoading(true);
-      try {
-        const uid = auth.currentUser.uid;
-        if (state.storeId) {
-          await withTimeout(remove(ref(db, `commercial_stores/${state.storeId}/members/${uid}`)));
-        }
-        await deleteUser(auth.currentUser);
-        detachListeners();
-        localStorage.removeItem("almudeer_store_id");
-        state.profile = null;
-        document.getElementById("app-shell").classList.add("hidden");
-        document.getElementById("auth-screen").classList.remove("hidden");
-        showToast("Account deleted", "info");
-      } catch (err) {
-        showToast(err.message, "error");
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    // Initialize UI & Session Restoration
-    populateCurrencies();
-    setLanguage(state.lang);
-    if (state.storeId) {
-      document.getElementById("login-store-id").value = state.storeId;
-    }
-
-    onAuthStateChanged(auth, async (user) => {
-      state.user = user;
-      if (user && state.storeId && !state.profile) {
-        try {
-          setLoading(true);
-          await bootWorkspace(user.uid, state.storeId);
-        } catch (err) {
-          console.warn("Session restore skipped:", err.message);
-        } finally {
-          setLoading(false);
-        }
-      }
-      lucide.createIcons();
-    });
-    (function() {
-  document.addEventListener("submit", function(e) {
-    const form = e.target;
-    if (form && form.querySelector && form.querySelector('input[type="password"]')) {
-      e.preventDefault();
-      console.log("Blocked default form submit on login form");
-    }
-  }, true);
-})();
 
   </script>
 </body>
