@@ -994,30 +994,52 @@
 
     // Login to Existing Store (Owner or Staff)
     window.handleLogin = async function(e) {
-      e.preventDefault();
-      const storeId = document.getElementById("login-store-id").value.trim().toUpperCase();
-      const email = document.getElementById("login-email").value.trim();
-      const password = document.getElementById("login-password").value;
+  if (e && e.preventDefault) e.preventDefault();
 
-      if (!storeId.startsWith("ST-")) {
-        showToast("Store ID must start with ST-", "error");
-        return;
-      }
+  const storeIdEl = document.getElementById("login-store-id");
+  const emailEl = document.getElementById("login-email");
+  const passwordEl = document.getElementById("login-password");
 
-      setLoading(true, state.lang === "ar" ? "جاري التحقق من بيانات المتجر..." : "Authenticating workspace...");
-      try {
-        const cred = await withTimeout(signInWithEmailAndPassword(auth, email, password));
-        const uid = cred.user.uid;
-        localStorage.setItem("almudeer_store_id", storeId);
-        state.storeId = storeId;
-        await bootWorkspace(uid, storeId);
-      } catch (err) {
-        console.error(err);
-        showToast(err.message || "Login failed", "error");
-      } finally {
-        setLoading(false);
-      }
-    };
+  const storeId = (storeIdEl ? storeIdEl.value : "").trim().toUpperCase();
+  const email = (emailEl ? emailEl.value : "").trim();
+  const password = (passwordEl ? passwordEl.value : "").trim();
+
+  if (storeIdEl) storeIdEl.value = storeId;
+
+  if (!storeId || !email || !password) {
+    showToast(
+      state.lang === "ar"
+        ? "يرجى إدخال رمز المتجر والبريد الإلكتروني وكلمة المرور"
+        : "Please enter Store ID, email, and password",
+      "error"
+    );
+    return;
+  }
+
+  if (!storeId.startsWith("ST-")) {
+    showToast(
+      state.lang === "ar"
+        ? "رمز المتجر يجب أن يبدأ بـ ST-"
+        : "Store ID must start with ST-",
+      "error"
+    );
+    return;
+  }
+
+  setLoading(true, state.lang === "ar" ? "جاري الدخول إلى المتجر..." : "Signing in...");
+  try {
+    const cred = await withTimeout(signInWithEmailAndPassword(auth, email, password));
+    const uid = cred.user.uid;
+    localStorage.setItem("almudeer_store_id", storeId);
+    state.storeId = storeId;
+    await bootWorkspace(uid, storeId);
+  } catch (err) {
+    console.error(err);
+    showToast((err && err.message) || "Login failed", "error");
+  } finally {
+    setLoading(false);
+  }
+};
 
     // Clean up active Firebase Realtime listeners
     function detachListeners() {
