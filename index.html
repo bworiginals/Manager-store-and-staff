@@ -2234,6 +2234,13 @@ const logRowsHtml = logs.length
       </div>
     `;
     }
+  let staffLiveTimerInterval = null;
+
+  function startEmployeeTrackerLoop() {
+    if (staffLiveTimerInterval) clearInterval(staffLiveTimerInterval);
+    renderEmployeeTrackerUI();
+    staffLiveTimerInterval = setInterval(renderEmployeeTrackerUI, 1000);
+  }
 
   function startEmployeeTrackerLoop() {
     if (staffLiveTimerInterval) clearInterval(staffLiveTimerInterval);
