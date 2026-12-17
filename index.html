@@ -1941,41 +1941,6 @@ window.calcAndShowSalary = function(staffUid) {
   }
 };
 
-window.calcAndShowSalary = function(staffUid) {
-  const membersObj = (typeof state !== "undefined" && state && state.members) ? state.members : {};
-  const member = membersObj[staffUid] || {};
-  const payRate = Number(member.payRate || 0);
-  const payType = member.payType || "monthly";
-  const otMult = Number(member.overtimeMultiplier || 1);
-
-  const days = Number(document.getElementById("sal-days").value || 0);
-  const otHours = Number(document.getElementById("sal-ot-hours").value || 0);
-
-  // تحويل الأجر لسعر الساعة الأساسي (على أساس 8 ساعات يومياً)
-  let baseHourly = payRate;
-  if (payType === "weekly") baseHourly = payRate / 48;     // 6 أيام × 8 ساعات
-  if (payType === "monthly") baseHourly = payRate / 240;   // 30 يوم × 8 ساعات
-
-  const regularHours = days * 8;
-  let regularPay = 0;
-  if (payType === "hourly") regularPay = regularHours * payRate;
-  else if (payType === "weekly") regularPay = (days / 6) * payRate;
-  else regularPay = (days / 30) * payRate;
-
-  const overtimePay = otHours * baseHourly * otMult;
-  const totalPay = regularPay + overtimePay;
-
-  const resBox = document.getElementById("sal-result");
-  resBox.classList.remove("hidden");
-  resBox.innerHTML = `
-    <div class="flex justify-between"><span>الساعات العادية (${days} يوم × 8 س):</span> <b>${regularHours} ساعة</b></div>
-    <div class="flex justify-between"><span>أجر الساعات العادية:</span> <b>${regularPay.toFixed(2)}</b></div>
-    <div class="flex justify-between"><span>أجر الإضافي (${otHours} س × ${otMult}x):</span> <b>${overtimePay.toFixed(2)}</b></div>
-    <hr class="border-emerald-200 my-1">
-    <div class="flex justify-between text-base font-bold text-emerald-700"><span>الإجمالي المستحق:</span> <span>${totalPay.toFixed(2)}</span></div>
-  `;
-};
-
     window.openAssignTaskModal = function() {
       const members = Object.values(state.members);
       openModal(t("assignTask"), `
