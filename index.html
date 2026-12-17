@@ -1659,6 +1659,7 @@ window.openEditStaffModal = function(staffUid) {
   const currentStatus = member.status || "active";
   const currentPayRate = member.payRate ?? "";
   const currentPayType = member.payType || "monthly";
+  const currentOtMult = String(member.overtimeMultiplier ?? "1.5");
 
   openModal(
     "تعديل بيانات الموظف",
@@ -1688,6 +1689,15 @@ window.openEditStaffModal = function(staffUid) {
           </select>
         </div>
       </div>
+      <div>
+        <label class="block text-xs font-bold text-slate-600 mb-1">سعر الإضافي (Overtime) بعد 8 ساعات</label>
+        <select id="edit-staff-ot-mult" class="w-full px-4 py-3 rounded-2xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+          <option value="1" ${currentOtMult === "1" ? "selected" : ""}>1x (نفس سعر الساعة)</option>
+          <option value="1.25" ${currentOtMult === "1.25" ? "selected" : ""}>1.25x (ساعة وربع)</option>
+          <option value="1.5" ${currentOtMult === "1.5" ? "selected" : ""}>1.5x (ساعة ونصف)</option>
+          <option value="2" ${currentOtMult === "2" ? "selected" : ""}>2x (ضعف الساعة)</option>
+        </select>
+      </div>
       <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">حفظ التعديلات</button>
     </form>`
   );
@@ -1700,6 +1710,7 @@ window.saveStaffEdit = async function(e, staffUid) {
   const rawPayRate = document.getElementById("edit-staff-pay-rate").value;
   const newPayRate = rawPayRate === "" ? 0 : Number(rawPayRate);
   const newPayType = document.getElementById("edit-staff-pay-type").value;
+  const newOtMult = Number(document.getElementById("edit-staff-ot-mult").value) || 1;
   if (!newName) return;
 
   setLoading(true);
@@ -1711,6 +1722,7 @@ window.saveStaffEdit = async function(e, staffUid) {
         status: newStatus,
         payRate: isNaN(newPayRate) ? 0 : newPayRate,
         payType: newPayType,
+        overtimeMultiplier: newOtMult,
         updatedAt: Date.now()
       })
     );
