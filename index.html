@@ -1187,7 +1187,8 @@
       if (state.activeTab === "overview" && isOwner) {
         main.innerHTML = renderOwnerOverview();
       } else if (state.activeTab === "shift" && !isOwner) {
-        main.innerHTML = renderStaffShift();
+       } else if (state.activeTab === "shift" && !isOwner) {
+  main.innerHTML = "";
       } else if (state.activeTab === "tasks" && !isOwner) {
         main.innerHTML = renderTasksSection(false);
       } else if (state.activeTab === "inventory") {
