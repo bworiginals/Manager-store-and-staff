@@ -1978,6 +1978,254 @@ window.calcAndShowSalary = function(staffUid) {
     resBox.innerHTML = `<div class="text-rose-600 font-bold">حدث خطأ أثناء الحساب: ${err.message}</div>`;
   }
 };
+(function() {
+  let staffLiveTimerInterval = null;
+
+  function formatDurationHMS(totalSec) {
+    const s = Math.max(0, Math.floor(Number(totalSec) || 0));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const sec = s % 60;
+    return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+  }
+
+  function formatTimeOnly(val) {
+    if (!val) return "—";
+    const dt = new Date(val);
+    if (isNaN(dt.getTime())) return String(val);
+    return dt.toLocaleTimeString("en-GB", { hour12: false });
+  }
+
+  function formatDateTimeShort(val) {
+    if (!val) return "—";
+    const dt = new Date(val);
+    if (isNaN(dt.getTime())) return String(val);
+    const d = `${dt.getDate()}/${dt.getMonth() + 1}`;
+    const t = dt.toLocaleTimeString("en-GB", { hour12: false });
+    return `${d} ${t}`;
+  }
+
+  function getCurrentEmployeeRecord() {
+    if (typeof state === "undefined" || !state) return { uid: null, att: {}, logs: [] };
+
+    const uid =
+      state.currentUserUid ||
+      state.userUid ||
+      state.uid ||
+      (state.currentUser && (state.currentUser.uid || state.currentUser.id)) ||
+      (state.authUser && (state.authUser.uid || state.authUser.id)) ||
+      null;
+
+    const attRoot = state.attendance || {};
+    let att = {};
+    if (uid && attRoot[uid] && typeof attRoot[uid] === "object") {
+      att = attRoot[uid];
+    } else {
+      const firstKey = Object.keys(attRoot).find((k) => attRoot[k] && typeof attRoot[k] === "object" && ("totalMinutes" in attRoot[k] || "totalSeconds" in attRoot[k] || "status" in attRoot[k] || "shiftStart" in attRoot[k] || "clockIn" in attRoot[k]));
+      if (firstKey) att = attRoot[firstKey];
+    }
+
+    const rawLogs = Array.isArray(state.logs)
+      ? state.logs
+      : (state.logs && typeof state.logs === "object" ? Object.values(state.logs) : []);
+
+    const staffLogs = rawLogs
+      .filter((item) => {
+        if (!item || typeof item !== "object") return false;
+        if (!uid) return true;
+        return item.uid === uid || item.staffUid === uid || item.userId === uid || item.memberId === uid;
+      })
+      .sort((a, b) => {
+        const ta = new Date(a.timestamp || a.createdAt || a.time || a.date || 0).getTime() || 0;
+        const tb = new Date(b.timestamp || b.createdAt || b.time || b.date || 0).getTime() || 0;
+        return tb - ta;
+      });
+
+    return { uid, att, logs: staffLogs };
+  }
+
+  function computeLiveShiftMetrics(att, logs) {
+    const nowMs = Date.now();
+
+    let baseSec = 0;
+    if (att.totalSeconds !== undefined && att.totalSeconds !== null) {
+      baseSec = Number(att.totalSeconds) || 0;
+    } else if (att.seconds !== undefined && att.seconds !== null) {
+      baseSec = Number(att.seconds) || 0;
+    } else if (att.totalMinutes !== undefined && att.totalMinutes !== null) {
+      baseSec = (Number(att.totalMinutes) || 0) * 60;
+    } else if (att.hours !== undefined && att.hours !== null) {
+      baseSec = (Number(att.hours) || 0) * 3600;
+    }
+
+    const shiftStartRaw = att.shiftStart || att.clockIn || att.startedAt || att.startTime || null;
+    const shiftStartMs = shiftStartRaw ? new Date(shiftStartRaw).getTime() : NaN;
+
+    const isOnBreak = Boolean(
+      att.onBreak ||
+      att.isOnBreak ||
+      att.status === "break" ||
+      att.status === "on_break" ||
+      att.state === "break"
+    );
+
+    const isActiveShift = Boolean(
+      att.inShift ||
+      att.isWorking ||
+      att.active ||
+      att.status === "active" ||
+      att.status === "working" ||
+      att.status === "in_shift" ||
+      (!isNaN(shiftStartMs) && !att.shiftEnd && !att.clockOut)
+    );
+
+    let breakSec = Number(att.breakSeconds || att.totalBreakSeconds || ((att.breakMinutes || att.totalBreakMinutes || 0) * 60) || 0);
+    const breakStartRaw = att.breakStart || att.breakStartedAt || null;
+    const breakStartMs = breakStartRaw ? new Date(breakStartRaw).getTime() : NaN;
+
+    if (isOnBreak && !isNaN(breakStartMs) && nowMs > breakStartMs) {
+      breakSec += Math.floor((nowMs - breakStartMs) / 1000);
+    }
+
+    let liveWorkSec = baseSec;
+    if (isActiveShift && !isOnBreak && !isNaN(shiftStartMs) && nowMs > shiftStartMs) {
+      // إذا كان baseSec يمثل وقتاً سابقاً محفوظاً قبل آخر استئناف، نضيف فقط الفرق من آخر نقطة مرجعية
+      const refRaw = att.lastTickAt || att.updatedAt || breakStartRaw || shiftStartRaw;
+      const refMs = refRaw ? new Date(refRaw).getTime() : shiftStartMs;
+      if (!isNaN(refMs) && nowMs > refMs && (att.totalSeconds !== undefined || att.totalMinutes !== undefined || att.hours !== undefined)) {
+        liveWorkSec = baseSec + Math.floor((nowMs - refMs) / 1000);
+      } else if (!baseSec && !isNaN(shiftStartMs)) {
+        liveWorkSec = Math.max(0, Math.floor((nowMs - shiftStartMs) / 1000) - breakSec);
+      }
+    }
+
+    const breakEntries = logs.filter((l) => {
+      const txt = `${l.type || ""} ${l.action || ""} ${l.event || ""} ${l.title || ""} ${l.message || ""}`.toLowerCase();
+      return txt.includes("break") || txt.includes("بريك") || txt.includes("استراح");
+    });
+
+    return {
+      liveWorkSec: Math.max(0, Math.floor(liveWorkSec)),
+      breakSec: Math.max(0, Math.floor(breakSec)),
+      breakCount: Number(att.breakCount || breakEntries.length || 0),
+      isActiveShift,
+      isOnBreak,
+      shiftStartText: formatTimeOnly(shiftStartRaw),
+      shiftEndText: formatTimeOnly(att.shiftEnd || att.clockOut || att.endedAt || null),
+      breakStartText: formatTimeOnly(breakStartRaw)
+    };
+  }
+
+  function ensureEmployeeDetailsContainer() {
+    let box = document.getElementById("employee-live-tracker-panel");
+    if (box) return box;
+
+    const buttons = Array.from(document.querySelectorAll("button"));
+    const shiftBtn = buttons.find((b) => /إنهاء الدوام|بدء استراحة|بدء الدوام|إنهاء استراحة/.test(b.textContent || ""));
+    const parentCard = shiftBtn ? (shiftBtn.closest(".rounded-2xl, .rounded-3xl, .bg-white, section, div") && shiftBtn.parentElement && shiftBtn.parentElement.parentElement) : null;
+
+    box = document.createElement("div");
+    box.id = "employee-live-tracker-panel";
+    box.className = "mt-4 space-y-3 text-right";
+    box.setAttribute("dir", "rtl");
+
+    if (parentCard && parentCard.parentElement) {
+      parentCard.insertAdjacentElement("afterend", box);
+    } else {
+      const mainArea = document.querySelector("main") || document.body;
+      mainArea.appendChild(box);
+    }
+    return box;
+  }
+
+  function renderEmployeeTrackerUI() {
+    const { att, logs } = getCurrentEmployeeRecord();
+    const m = computeLiveShiftMetrics(att, logs);
+    const panel = ensureEmployeeDetailsContainer();
+    if (!panel) return;
+
+    const logRowsHtml = logs.length
+      ? logs.slice(0, 25).map((entry) => {
+          const label = entry.title || entry.action || entry.type || entry.event || entry.message || entry.note || "حركة دوام";
+          const stamp = formatDateTimeShort(entry.timestamp || entry.createdAt || entry.time || entry.date || "");
+          const durSec = entry.durationSeconds ?? (entry.durationMinutes ? Number(entry.durationMinutes) * 60 : null);
+          const durBadge = durSec !== null && !isNaN(Number(durSec))
+            ? `<span class="text-[11px] font-mono bg-slate-100 text-slate-700 px-2 py-0.5 rounded-lg">${formatDurationHMS(durSec)}</span>`
+            : "";
+
+          return `
+            <div class="flex items-center justify-between gap-2 py-2 border-b border-slate-100 last:border-b-0 text-xs">
+              <div class="min-w-0">
+                <div class="font-bold text-slate-800 truncate">${String(label)}</div>
+                <div class="text-[11px] text-slate-400 font-mono" dir="ltr">${stamp}</div>
+              </div>
+              ${durBadge}
+            </div>
+          `;
+        }).join("")
+      : `<div class="text-xs text-slate-400 py-3 text-center">لا توجد حركات مسجلة في السجل حالياً</div>`;
+
+    panel.innerHTML = `
+      <div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm space-y-3">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-bold text-slate-500">العداد المباشر (ساعات : دقائق : ثواني)</span>
+          <span class="text-[11px] font-bold px-2.5 py-1 rounded-full ${
+            m.isOnBreak
+              ? "bg-amber-100 text-amber-800"
+              : (m.isActiveShift ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600")
+          }">
+            ${m.isOnBreak ? "في استراحة" : (m.isActiveShift ? "في الوردية" : "خارج الدوام")}
+          </span>
+        </div>
+
+        <div class="text-center py-2 rounded-2xl bg-slate-50 border border-slate-100">
+          <div class="text-3xl font-extrabold font-mono tracking-wider text-slate-900" dir="ltr">
+            ${formatDurationHMS(m.liveWorkSec)}
+          </div>
+          <div class="text-[11px] text-slate-400 mt-1">
+            ما يعادل ${(m.liveWorkSec / 3600).toFixed(4)} ساعة
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2.5 text-xs">
+          <div class="rounded-2xl bg-indigo-50/60 border border-indigo-100 p-3 space-y-1">
+            <div class="font-bold text-indigo-900">أوقات الدوام</div>
+            <div class="flex justify-between text-slate-700"><span>الدخول:</span><b class="font-mono" dir="ltr">${m.shiftStartText}</b></div>
+            <div class="flex justify-between text-slate-700"><span>الخروج:</span><b class="font-mono" dir="ltr">${m.shiftEndText}</b></div>
+          </div>
+
+          <div class="rounded-2xl bg-amber-50/70 border border-amber-100 p-3 space-y-1">
+            <div class="font-bold text-amber-900">البريكات (${m.breakCount})</div>
+            <div class="flex justify-between text-slate-700"><span>مدة البريك:</span><b class="font-mono" dir="ltr">${formatDurationHMS(m.breakSec)}</b></div>
+            <div class="flex justify-between text-slate-700"><span>بداية بريك:</span><b class="font-mono" dir="ltr">${m.breakStartText}</b></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm">
+        <div class="flex items-center justify-between mb-2">
+          <h3 class="text-sm font-bold text-slate-800">السجل الكامل</h3>
+          <span class="text-[11px] text-slate-400">${logs.length} حركة</span>
+        </div>
+        <div class="max-h-60 overflow-y-auto divide-y divide-slate-100">
+          ${logRowsHtml}
+        </div>
+      </div>
+    `;
+  }
+
+  function startEmployeeTrackerLoop() {
+    if (staffLiveTimerInterval) clearInterval(staffLiveTimerInterval);
+    renderEmployeeTrackerUI();
+    staffLiveTimerInterval = setInterval(renderEmployeeTrackerUI, 1000);
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", startEmployeeTrackerLoop);
+  } else {
+    startEmployeeTrackerLoop();
+  }
+})();
 
     window.openAssignTaskModal = function() {
       const members = Object.values(state.members);
