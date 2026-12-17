@@ -1538,9 +1538,23 @@
                     </div>
                     <p class="text-[11px] text-slate-500 mt-0.5">${m.email} • ${hrs}h</p>
                   </div>
-                  <span class="text-[10px] font-bold px-2 py-1 rounded-lg bg-white border border-slate-200 text-slate-600">${m.role}</span>
-                  ${m.role !== "owner" ? `<button type="button" onclick="openEditStaffModal('${m.uid}')" class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-[11px] font-bold">تعديل</button><button type="button" onclick="deleteStaffMember('${m.uid}')" class="px-2.5 py-1 rounded-lg bg-red-50 text-red-600 text-[11px] font-bold">حذف</button>` : ""}
-                </div>
+              <div class="relative">
+  <button type="button" onclick="toggleStaffMenu(event, '${m.uid}')" class="w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-600 font-bold text-base">
+    ⋮
+  </button>
+  <div id="staff-menu-${m.uid}" class="hidden absolute left-0 mt-1 w-40 bg-white rounded-2xl shadow-lg border border-slate-100 py-1.5 z-50 text-right">
+    <button type="button" onclick="openSalaryModal('${m.uid}')" class="w-full px-4 py-2 text-xs font-bold text-indigo-600 hover:bg-indigo-50 text-right">
+      💰 حساب الراتب
+    </button>
+    <button type="button" onclick="openEditStaffModal('${m.uid}')" class="w-full px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 text-right">
+      ✏️ تعديل
+    </button>
+    <button type="button" onclick="deleteStaffMember('${m.uid}')" class="w-full px-4 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50 text-right">
+      🗑️ حذف
+    </button>
+  </div>
+</div>
+
               `;
             }).join("")}
           </div>
