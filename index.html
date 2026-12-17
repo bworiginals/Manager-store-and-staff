@@ -1657,6 +1657,8 @@ window.openEditStaffModal = function(staffUid) {
   const member = membersObj[staffUid] || {};
   const currentName = member.name || "";
   const currentStatus = member.status || "active";
+  const currentPayRate = member.payRate ?? "";
+  const currentPayType = member.payType || "monthly";
 
   openModal(
     "تعديل بيانات الموظف",
@@ -1672,6 +1674,20 @@ window.openEditStaffModal = function(staffUid) {
           <option value="inactive" ${currentStatus === "inactive" ? "selected" : ""}>معطّل (inactive)</option>
         </select>
       </div>
+      <div class="grid grid-cols-2 gap-3">
+        <div>
+          <label class="block text-xs font-bold text-slate-600 mb-1">قيمة الأجر</label>
+          <input type="number" id="edit-staff-pay-rate" step="0.01" min="0" value="${currentPayRate}" placeholder="مثال: 300" class="w-full px-4 py-3 rounded-2xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+        </div>
+        <div>
+          <label class="block text-xs font-bold text-slate-600 mb-1">نوع الأجر</label>
+          <select id="edit-staff-pay-type" class="w-full px-4 py-3 rounded-2xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+            <option value="hourly" ${currentPayType === "hourly" ? "selected" : ""}>بالساعة</option>
+            <option value="weekly" ${currentPayType === "weekly" ? "selected" : ""}>أسبوعي</option>
+            <option value="monthly" ${currentPayType === "monthly" ? "selected" : ""}>شهري</option>
+          </select>
+        </div>
+      </div>
       <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">حفظ التعديلات</button>
     </form>`
   );
@@ -1681,15 +1697,20 @@ window.saveStaffEdit = async function(e, staffUid) {
   e.preventDefault();
   const newName = document.getElementById("edit-staff-name").value.trim();
   const newStatus = document.getElementById("edit-staff-status").value;
+  const rawPayRate = document.getElementById("edit-staff-pay-rate").value;
+  const newPayRate = rawPayRate === "" ? 0 : Number(rawPayRate);
+  const newPayType = document.getElementById("edit-staff-pay-type").value;
   if (!newName) return;
 
   setLoading(true);
   try {
     const storeId = (typeof state !== "undefined" && state && (state.storeId || state.activeStoreId)) ? (state.storeId || state.activeStoreId) : "ST-YSPFD8";
     await withTimeout(
-      update(ref(db, `commercial_stores/${storeId}/staff/${staffUid}`), {
+      update(ref(db, `commercial_stores/${storeId}/members/${staffUid}`), {
         name: newName,
         status: newStatus,
+        payRate: isNaN(newPayRate) ? 0 : newPayRate,
+        payType: newPayType,
         updatedAt: Date.now()
       })
     );
@@ -1701,6 +1722,7 @@ window.saveStaffEdit = async function(e, staffUid) {
     setLoading(false);
   }
 };
+
 
 window.deleteStaffMember = async function(staffUid) {
   const ok = confirm("هل أنت متأكد من حذف هذا الموظف نهائياً من قاعدة البيانات؟");
