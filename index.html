@@ -1979,141 +1979,131 @@ window.calcAndShowSalary = function(staffUid) {
   }
 };
 (function() {
-  let staffLiveTimerInterval = null;
-
-  function formatDurationHMS(totalSec) {
-    const s = Math.max(0, Math.floor(Number(totalSec) || 0));
+  function fmtHMS(sec) {
+    const s = Math.max(0, Math.floor(Number(sec) || 0));
     const h = Math.floor(s / 3600);
     const m = Math.floor((s % 3600) / 60);
-    const sec = s % 60;
-    return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+    const r = s % 60;
+    return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
   }
 
-  function formatTimeOnly(val) {
-    if (!val) return "—";
-    const dt = new Date(val);
-    if (isNaN(dt.getTime())) return String(val);
-    return dt.toLocaleTimeString("en-GB", { hour12: false });
-  }
+  function findLegacyCounterElements() {
+    const els = Array.from(document.querySelectorAll("div, p, span, b, strong, h1, h2, h3"));
+    const labelEl = els.find(
+      (el) => el.children.length === 0 && /Total Logged Hours/i.test((el.textContent || "").trim())
+    );
+    if (!labelEl) return { valueEl: null, container: null };
 
-  function formatDateTimeShort(val) {
-    if (!val) return "—";
-    const dt = new Date(val);
-    if (isNaN(dt.getTime())) return String(val);
-    const d = `${dt.getDate()}/${dt.getMonth() + 1}`;
-    const t = dt.toLocaleTimeString("en-GB", { hour12: false });
-    return `${d} ${t}`;
-  }
+    const container = labelEl.parentElement || document.body;
+    const candidates = Array.from(container.querySelectorAll("div, p, span, b, strong, h1, h2, h3")).filter(
+      (el) => el !== labelEl && el.children.length === 0
+    );
 
-  function getCurrentEmployeeRecord() {
-    if (typeof state === "undefined" || !state) return { uid: null, att: {}, logs: [] };
-
-    const uid =
-      state.currentUserUid ||
-      state.userUid ||
-      state.uid ||
-      (state.currentUser && (state.currentUser.uid || state.currentUser.id)) ||
-      (state.authUser && (state.authUser.uid || state.authUser.id)) ||
+    const valueEl =
+      candidates.find((el) => /^\s*\d+(\.\d+)?\s*$/.test((el.textContent || "").trim())) ||
+      candidates.find((el) => /\d+\.\d+/.test((el.textContent || "").trim())) ||
       null;
 
-    const attRoot = state.attendance || {};
-    let att = {};
-    if (uid && attRoot[uid] && typeof attRoot[uid] === "object") {
-      att = attRoot[uid];
-    } else {
-      const firstKey = Object.keys(attRoot).find((k) => attRoot[k] && typeof attRoot[k] === "object" && ("totalMinutes" in attRoot[k] || "totalSeconds" in attRoot[k] || "status" in attRoot[k] || "shiftStart" in attRoot[k] || "clockIn" in attRoot[k]));
-      if (firstKey) att = attRoot[firstKey];
-    }
-
-    const rawLogs = Array.isArray(state.logs)
-      ? state.logs
-      : (state.logs && typeof state.logs === "object" ? Object.values(state.logs) : []);
-
-    const staffLogs = rawLogs
-      .filter((item) => {
-        if (!item || typeof item !== "object") return false;
-        if (!uid) return true;
-        return item.uid === uid || item.staffUid === uid || item.userId === uid || item.memberId === uid;
-      })
-      .sort((a, b) => {
-        const ta = new Date(a.timestamp || a.createdAt || a.time || a.date || 0).getTime() || 0;
-        const tb = new Date(b.timestamp || b.createdAt || b.time || b.date || 0).getTime() || 0;
-        return tb - ta;
-      });
-
-    return { uid, att, logs: staffLogs };
+    return { valueEl, container };
   }
 
-  function computeLiveShiftMetrics(att, logs) {
-    const nowMs = Date.now();
+  function getShiftAndBreakSeconds() {
+    const now = Date.now();
+    const s = typeof state !== "undefined" && state ? state : {};
+    const uid =
+      s.currentUserUid ||
+      s.userUid ||
+      s.uid ||
+      (s.currentUser && (s.currentUser.uid || s.currentUser.id)) ||
+      null;
 
-    let baseSec = 0;
-    if (att.totalSeconds !== undefined && att.totalSeconds !== null) {
-      baseSec = Number(att.totalSeconds) || 0;
-    } else if (att.seconds !== undefined && att.seconds !== null) {
-      baseSec = Number(att.seconds) || 0;
-    } else if (att.totalMinutes !== undefined && att.totalMinutes !== null) {
-      baseSec = (Number(att.totalMinutes) || 0) * 60;
-    } else if (att.hours !== undefined && att.hours !== null) {
-      baseSec = (Number(att.hours) || 0) * 3600;
+    const attRoot = s.attendance || {};
+    let rec = uid && attRoot[uid] && typeof attRoot[uid] === "object" ? attRoot[uid] : {};
+    if (!Object.keys(rec).length) {
+      const k = Object.keys(attRoot).find(
+        (key) => attRoot[key] && typeof attRoot[key] === "object" && ("totalMinutes" in attRoot[key] || "totalSeconds" in attRoot[key] || "hours" in attRoot[key])
+      );
+      if (k) rec = attRoot[k];
     }
 
-    const shiftStartRaw = att.shiftStart || att.clockIn || att.startedAt || att.startTime || null;
-    const shiftStartMs = shiftStartRaw ? new Date(shiftStartRaw).getTime() : NaN;
-
-    const isOnBreak = Boolean(
-      att.onBreak ||
-      att.isOnBreak ||
-      att.status === "break" ||
-      att.status === "on_break" ||
-      att.state === "break"
+    const isBreak = Boolean(
+      rec.onBreak ||
+      rec.isOnBreak ||
+      rec.status === "break" ||
+      rec.status === "on_break" ||
+      Array.from(document.querySelectorAll("button")).some((b) => /إنهاء الاستراحة/.test(b.textContent || ""))
     );
 
-    const isActiveShift = Boolean(
-      att.inShift ||
-      att.isWorking ||
-      att.active ||
-      att.status === "active" ||
-      att.status === "working" ||
-      att.status === "in_shift" ||
-      (!isNaN(shiftStartMs) && !att.shiftEnd && !att.clockOut)
+    const isWorking = Boolean(
+      rec.inShift ||
+      rec.isWorking ||
+      rec.active ||
+      rec.status === "active" ||
+      rec.status === "working" ||
+      rec.status === "in_shift" ||
+      Array.from(document.querySelectorAll("button")).some((b) => /إنهاء الدوام|بدء استراحة/.test(b.textContent || ""))
     );
 
-    let breakSec = Number(att.breakSeconds || att.totalBreakSeconds || ((att.breakMinutes || att.totalBreakMinutes || 0) * 60) || 0);
-    const breakStartRaw = att.breakStart || att.breakStartedAt || null;
-    const breakStartMs = breakStartRaw ? new Date(breakStartRaw).getTime() : NaN;
+    let workSec = 0;
+    if (rec.totalSeconds != null) workSec = Number(rec.totalSeconds) || 0;
+    else if (rec.seconds != null) workSec = Number(rec.seconds) || 0;
+    else if (rec.totalMinutes != null) workSec = (Number(rec.totalMinutes) || 0) * 60;
+    else if (rec.hours != null) workSec = (Number(rec.hours) || 0) * 3600;
 
-    if (isOnBreak && !isNaN(breakStartMs) && nowMs > breakStartMs) {
-      breakSec += Math.floor((nowMs - breakStartMs) / 1000);
+    const refRaw = rec.lastTickAt || rec.updatedAt || rec.breakStart || rec.shiftStart || rec.clockIn || null;
+    const refMs = refRaw ? new Date(refRaw).getTime() : NaN;
+    if (isWorking && !isBreak && !isNaN(refMs) && now > refMs && workSec > 0) {
+      workSec += Math.floor((now - refMs) / 1000);
     }
 
-    let liveWorkSec = baseSec;
-    if (isActiveShift && !isOnBreak && !isNaN(shiftStartMs) && nowMs > shiftStartMs) {
-      // إذا كان baseSec يمثل وقتاً سابقاً محفوظاً قبل آخر استئناف، نضيف فقط الفرق من آخر نقطة مرجعية
-      const refRaw = att.lastTickAt || att.updatedAt || breakStartRaw || shiftStartRaw;
-      const refMs = refRaw ? new Date(refRaw).getTime() : shiftStartMs;
-      if (!isNaN(refMs) && nowMs > refMs && (att.totalSeconds !== undefined || att.totalMinutes !== undefined || att.hours !== undefined)) {
-        liveWorkSec = baseSec + Math.floor((nowMs - refMs) / 1000);
-      } else if (!baseSec && !isNaN(shiftStartMs)) {
-        liveWorkSec = Math.max(0, Math.floor((nowMs - shiftStartMs) / 1000) - breakSec);
-      }
+    let breakSec =
+      Number(rec.breakSeconds || rec.totalBreakSeconds || (Number(rec.breakMinutes || rec.totalBreakMinutes || 0) * 60) || 0);
+    const bStartRaw = rec.breakStart || rec.breakStartedAt || null;
+    const bStartMs = bStartRaw ? new Date(bStartRaw).getTime() : NaN;
+    if (isBreak && !isNaN(bStartMs) && now > bStartMs) {
+      breakSec += Math.floor((now - bStartMs) / 1000);
     }
-
-    const breakEntries = logs.filter((l) => {
-      const txt = `${l.type || ""} ${l.action || ""} ${l.event || ""} ${l.title || ""} ${l.message || ""}`.toLowerCase();
-      return txt.includes("break") || txt.includes("بريك") || txt.includes("استراح");
-    });
 
     return {
-      liveWorkSec: Math.max(0, Math.floor(liveWorkSec)),
+      workSec: Math.max(0, Math.floor(workSec)),
       breakSec: Math.max(0, Math.floor(breakSec)),
-      breakCount: Number(att.breakCount || breakEntries.length || 0),
-      isActiveShift,
-      isOnBreak,
-      shiftStartText: formatTimeOnly(shiftStartRaw),
-      shiftEndText: formatTimeOnly(att.shiftEnd || att.clockOut || att.endedAt || null),
-      breakStartText: formatTimeOnly(breakStartRaw)
+      isBreak
     };
+  }
+
+  function tickLegacyCounter() {
+    const { valueEl, container } = findLegacyCounterElements();
+    if (!valueEl || !container) return;
+
+    const { workSec, breakSec, isBreak } = getShiftAndBreakSeconds();
+    valueEl.textContent = fmtHMS(workSec);
+    valueEl.setAttribute("dir", "ltr");
+
+    let breakBox = document.getElementById("native-break-hms-box");
+    if (!breakBox) {
+      breakBox = document.createElement("div");
+      breakBox.id = "native-break-hms-box";
+      breakBox.className = "mt-2 text-xs font-bold font-mono text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-1.5 inline-block";
+      breakBox.setAttribute("dir", "ltr");
+      valueEl.insertAdjacentElement("afterend", breakBox);
+    }
+
+    if (isBreak || breakSec > 0) {
+      breakBox.style.display = "inline-block";
+      breakBox.textContent = `Break: ${fmtHMS(breakSec)}`;
+    } else {
+      breakBox.style.display = "none";
+    }
+  }
+
+  setInterval(tickLegacyCounter, 1000);
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", tickLegacyCounter);
+  } else {
+    tickLegacyCounter();
+  }
+})();
+
   }
 
   function ensureEmployeeDetailsContainer() {
