@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+#<!DOCTYPE html>
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="UTF-8" />
@@ -1570,11 +1570,55 @@
       `);
     };
 
+window.showFieldError = function(inputId, errorId, message) {
+  const input = document.getElementById(inputId);
+  const error = document.getElementById(errorId);
+  if (input) {
+    input.classList.remove("border-slate-200", "focus:ring-indigo-500");
+    input.classList.add("border-red-500", "bg-red-50", "focus:ring-red-500");
+  }
+  if (error) {
+    if (message) error.textContent = message;
+    error.classList.remove("hidden");
+  }
+};
+
+window.clearFieldError = function(inputId, errorId) {
+  const input = document.getElementById(inputId);
+  const error = document.getElementById(errorId);
+  if (input) {
+    input.classList.remove("border-red-500", "bg-red-50", "focus:ring-red-500");
+    input.classList.add("border-slate-200", "focus:ring-indigo-500");
+  }
+  if (error) {
+    error.classList.add("hidden");
+  }
+};
+
     window.createStaffAccount = async function(e) {
       e.preventDefault();
       const name = document.getElementById("staff-name").value.trim();
       const email = document.getElementById("staff-email").value.trim();
       const pass = document.getElementById("staff-pass").value;
+
+const cleanEmail = email.trim();
+const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+let hasError = false;
+
+clearFieldError("staff-email", "staff-email-error");
+clearFieldError("staff-pass", "staff-pass-error");
+
+if (!emailRegex.test(cleanEmail)) {
+  showFieldError("staff-email", "staff-email-error", "البريد الإلكتروني غير صالح (مثال: name@example.com)");
+  hasError = true;
+}
+
+if (pass.length < 6) {
+  showFieldError("staff-pass", "staff-pass-error", `كلمة المرور قصيرة (${pass.length}). أدخل 6 أحرف أو أرقام على الأقل`);
+  hasError = true;
+}
+
+if (hasError) return;
 
       setLoading(true);
       try {
