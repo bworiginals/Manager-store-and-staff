@@ -1709,7 +1709,7 @@ window.deleteStaffMember = async function(staffUid) {
   setLoading(true);
   try {
     const storeId = (typeof state !== "undefined" && state && (state.storeId || state.activeStoreId)) ? (state.storeId || state.activeStoreId) : "ST-YSPFD8";
-    await withTimeout(remove(ref(db, `commercial_stores/${storeId}/staff/${staffUid}`)));
+    await withTimeout(remove(ref(db, `commercial_stores/${storeId}/members/${staffUid}`)));
     showToast("تم حذف الموظف", "success");
   } catch (err) {
     showToast(err.message, "error");
