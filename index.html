@@ -2378,25 +2378,78 @@ const logRowsHtml = logs.length
     };
 
     // ==================== STAFF SHIFT & ATTENDANCE PORTAL ====================
+        function formatHMSFromSec(totalSec) {
+      const s = Math.max(0, Math.floor(Number(totalSec) || 0));
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const sec = s % 60;
+      return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+    }
+
+    function getLiveShiftAndBreak(att) {
+      const now = Date.now();
+      const status = (att && att.status) || "off";
+      let workSec = Number((att && (att.totalSeconds ?? (att.totalMinutes || 0) * 60)) || 0);
+      if (status === "working" && att && att.lastCheckIn) {
+        workSec += Math.max(0, Math.floor((now - Number(att.lastCheckIn)) / 1000));
+      }
+
+      let currentBreakSec = 0;
+      if (status === "break" && att && att.currentBreakStart) {
+        currentBreakSec = Math.max(0, Math.floor((now - Number(att.currentBreakStart)) / 1000));
+      }
+
+      return { status, workSec, currentBreakSec };
+    }
+
     function renderStaffShift() {
       const uid = state.profile.uid;
-      const att = state.attendance[uid] || { status: "off", totalMinutes: 0 };
-      const status = att.status || "off";
-      const hrs = ((att.totalMinutes || 0) / 60).toFixed(2);
+      const att = state.attendance[uid] || { status: "off", totalMinutes: 0, totalSeconds: 0 };
+      const { status, workSec, currentBreakSec } = getLiveShiftAndBreak(att);
+
+      if (state.shiftTimerInterval) clearInterval(state.shiftTimerInterval);
+      state.shiftTimerInterval = setInterval(() => {
+        if (state.activeTab !== "shift") return;
+        const curAtt = state.attendance[uid] || {};
+        const live = getLiveShiftAndBreak(curAtt);
+        const shiftEl = document.getElementById("unified-shift-clock");
+        const breakEl = document.getElementById("unified-break-clock");
+        if (shiftEl) shiftEl.textContent = formatHMSFromSec(live.workSec);
+        if (breakEl) breakEl.textContent = formatHMSFromSec(live.currentBreakSec);
+      }, 1000);
+
+      const badgeClass = status === "working"
+        ? "bg-emerald-50 text-emerald-700"
+        : status === "break"
+        ? "bg-amber-50 text-amber-700"
+        : "bg-slate-100 text-slate-600";
+
+      const statusText = status === "working"
+        ? t("onShift")
+        : status === "break"
+        ? t("onBreak")
+        : t("offShift");
 
       return `
         <div class="bg-white rounded-3xl p-6 border border-slate-100 shadow-sm text-center space-y-5">
-          <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-bold ${status === "working" ? "bg-emerald-50 text-emerald-700" : status === "break" ? "bg-amber-50 text-amber-700" : "bg-slate-100 text-slate-600"}">
+          <div class="inline-flex items-center gap-2 px-3.5 py-1 rounded-full text-xs font-bold ${badgeClass}">
             <span class="w-2 h-2 rounded-full ${status === "working" ? "bg-emerald-500 animate-ping" : status === "break" ? "bg-amber-500" : "bg-slate-400"}"></span>
-            <span>${status === "working" ? t("onShift") : status === "break" ? t("onBreak") : t("offShift")}</span>
+            <span>${statusText}</span>
           </div>
 
-          <div>
-            <p class="text-xs text-slate-400 font-bold">Total Logged Hours</p>
-            <p class="text-4xl font-extrabold font-mono text-slate-900 mt-1">${hrs} <span class="text-base text-slate-400">hrs</span></p>
+          <div class="py-3 px-4 rounded-2xl bg-slate-50 border border-slate-100 space-y-1">
+            <p class="text-xs text-slate-500 font-bold">عداد الدوام (ساعات : دقائق : ثواني)</p>
+            <p id="unified-shift-clock" dir="ltr" class="text-4xl font-extrabold font-mono tracking-wider text-slate-900">${formatHMSFromSec(workSec)}</p>
           </div>
 
-          <div class="grid grid-cols-1 gap-2.5 pt-2">
+          ${status === "break" ? `
+            <div class="py-3 px-4 rounded-2xl bg-amber-50 border border-amber-200 space-y-1">
+              <p class="text-xs text-amber-800 font-bold">وقت البريك الحالي (يبدأ من جديد مع كل بريك)</p>
+              <p id="unified-break-clock" dir="ltr" class="text-2xl font-extrabold font-mono text-amber-700">${formatHMSFromSec(currentBreakSec)}</p>
+            </div>
+          ` : ""}
+
+          <div class="grid grid-cols-1 gap-2.5 pt-1">
             ${status === "off" ? `
               <button onclick="updateShiftStatus('working')" class="w-full py-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm shadow-lg shadow-emerald-600/25 flex items-center justify-center gap-2">
                 <i data-lucide="play" class="w-5 h-5"></i>
@@ -2427,6 +2480,36 @@ const logRowsHtml = logs.length
         </div>
       `;
     }
+
+    window.updateShiftStatus = async function(nextStatus) {
+      const uid = state.profile.uid;
+      const current = state.attendance[uid] || { status: "off", totalMinutes: 0, totalSeconds: 0, lastCheckIn: null, currentBreakStart: null };
+      const now = Date.now();
+
+      let totalSeconds = Number(current.totalSeconds ?? (current.totalMinutes || 0) * 60) || 0;
+      if (current.status === "working" && current.lastCheckIn) {
+        totalSeconds += Math.max(0, Math.floor((now - Number(current.lastCheckIn)) / 1000));
+      }
+
+      setLoading(true);
+      try {
+        await withTimeout(set(ref(db, `commercial_stores/${state.storeId}/attendance/${uid}`), {
+          uid,
+          name: state.profile.name,
+          status: nextStatus,
+          lastCheckIn: nextStatus === "working" ? now : null,
+          currentBreakStart: nextStatus === "break" ? now : null,
+          totalSeconds,
+          totalMinutes: Math.floor(totalSeconds / 60),
+          updatedAt: now
+        }));
+        showToast("Shift updated", "success");
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        setLoading(false);
+      }
+    };
 
     window.updateShiftStatus = async function(nextStatus) {
       const uid = state.profile.uid;
