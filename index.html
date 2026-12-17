@@ -1651,6 +1651,72 @@ if (hasError) return;
       }
     };
 
+window.openEditStaffModal = function(staffUid) {
+  const membersObj = (typeof state !== "undefined" && state && state.members) ? state.members : {};
+  const member = membersObj[staffUid] || {};
+  const currentName = member.name || "";
+  const currentStatus = member.status || "active";
+
+  openModal(
+    "تعديل بيانات الموظف",
+    `<form onsubmit="saveStaffEdit(event, '${staffUid}')" class="space-y-4">
+      <div>
+        <label class="block text-xs font-bold text-slate-600 mb-1">اسم الموظف</label>
+        <input type="text" id="edit-staff-name" value="${String(currentName).replace(/"/g, "&quot;")}" required class="w-full px-4 py-3 rounded-2xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+      </div>
+      <div>
+        <label class="block text-xs font-bold text-slate-600 mb-1">الحالة</label>
+        <select id="edit-staff-status" class="w-full px-4 py-3 rounded-2xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+          <option value="active" ${currentStatus === "active" ? "selected" : ""}>نشط (active)</option>
+          <option value="inactive" ${currentStatus === "inactive" ? "selected" : ""}>معطّل (inactive)</option>
+        </select>
+      </div>
+      <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">حفظ التعديلات</button>
+    </form>`
+  );
+};
+
+window.saveStaffEdit = async function(e, staffUid) {
+  e.preventDefault();
+  const newName = document.getElementById("edit-staff-name").value.trim();
+  const newStatus = document.getElementById("edit-staff-status").value;
+  if (!newName) return;
+
+  setLoading(true);
+  try {
+    const storeId = (typeof state !== "undefined" && state && (state.storeId || state.activeStoreId)) ? (state.storeId || state.activeStoreId) : "ST-YSPFD8";
+    await withTimeout(
+      update(ref(db, `commercial_stores/${storeId}/staff/${staffUid}`), {
+        name: newName,
+        status: newStatus,
+        updatedAt: Date.now()
+      })
+    );
+    closeModal();
+    showToast("تم تحديث بيانات الموظف", "success");
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    setLoading(false);
+  }
+};
+
+window.deleteStaffMember = async function(staffUid) {
+  const ok = confirm("هل أنت متأكد من حذف هذا الموظف نهائياً من قاعدة البيانات؟");
+  if (!ok) return;
+
+  setLoading(true);
+  try {
+    const storeId = (typeof state !== "undefined" && state && (state.storeId || state.activeStoreId)) ? (state.storeId || state.activeStoreId) : "ST-YSPFD8";
+    await withTimeout(remove(ref(db, `commercial_stores/${storeId}/staff/${staffUid}`)));
+    showToast("تم حذف الموظف", "success");
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    setLoading(false);
+  }
+};
+
     window.openAssignTaskModal = function() {
       const members = Object.values(state.members);
       openModal(t("assignTask"), `
