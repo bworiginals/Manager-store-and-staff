@@ -2294,6 +2294,55 @@ const logRowsHtml = logs.length
       </div>
     `;
     }
+    window.setShiftAction = async function(action) {
+  const uid = state.profile && state.profile.uid;
+  if (!uid) return;
+
+  const now = Date.now();
+  const current = state.attendance[uid] || { status: "off", totalSeconds: 0, totalMinutes: 0 };
+  const prevStatus = current.status || "off";
+  let totalSeconds = Number(current.totalSeconds ?? ((current.totalMinutes || 0) * 60)) || 0;
+
+  if (prevStatus === "working" && current.lastCheckIn) {
+    totalSeconds += Math.max(0, Math.floor((now - Number(current.lastCheckIn)) / 1000));
+  }
+
+  let nextPayload = {
+    totalSeconds,
+    totalMinutes: Math.floor(totalSeconds / 60),
+    updatedAt: now
+  };
+
+  if (action === "start_work") {
+    nextPayload.status = "working";
+    nextPayload.lastCheckIn = now;
+    nextPayload.currentBreakStart = null;
+    if (!current.checkInTime) nextPayload.checkInTime = now;
+  } else if (action === "start_break") {
+    nextPayload.status = "break";
+    nextPayload.currentBreakStart = now;
+  } else if (action === "end_work") {
+    nextPayload.status = "off";
+    nextPayload.currentBreakStart = null;
+    nextPayload.lastCheckIn = null;
+    nextPayload.checkOutTime = now;
+  }
+
+  state.attendance[uid] = { ...current, ...nextPayload };
+
+  try {
+    if (window.db && state.storeId) {
+      await window.db.ref(`stores/${state.storeId}/attendance/${uid}`).update(nextPayload);
+    }
+  } catch (err) {
+    console.error("Attendance update error:", err);
+  }
+
+  if (typeof renderEmployeeTrackerUI === "function") {
+    renderEmployeeTrackerUI();
+  }
+};
+
   let staffLiveTimerInterval = null;
 
   function startEmployeeTrackerLoop() {
