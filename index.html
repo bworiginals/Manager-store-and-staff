@@ -2272,57 +2272,40 @@ window.calcAndShowSalary = function(staffUid) {
           ما يعادل ${(m.liveWorkSec / 3600).toFixed(4)} ساعة
         </div>
       </div>
-
-      <div class="grid grid-cols-2 gap-2.5">
+      <div class="grid grid-cols-3 gap-2">
         <button
           type="button"
           onclick="setShiftAction('start_work')"
-          class="py-3 px-4 rounded-2xl font-extrabold text-xs text-white transition ${
+          class="py-3 px-2 rounded-2xl font-extrabold text-xs text-white transition ${
             currentStatus === "working"
               ? "bg-emerald-700 ring-2 ring-emerald-300"
               : "bg-emerald-600 hover:bg-emerald-700"
           }">
-          ${currentStatus === "break" ? "استئناف العمل" : "بدء العمل"}
+          ${currentStatus === "break" ? "استئناف" : "بدء العمل"}
         </button>
 
         <button
           type="button"
           onclick="setShiftAction('start_break')"
-          class="py-3 px-4 rounded-2xl font-extrabold text-xs text-white transition ${
+          class="py-3 px-2 rounded-2xl font-extrabold text-xs text-white transition ${
             currentStatus === "break"
               ? "bg-amber-600 ring-2 ring-amber-300"
               : "bg-amber-500 hover:bg-amber-600"
           }">
           بريك
         </button>
-      </div>
 
-      <div class="grid grid-cols-2 gap-2.5 text-xs">
-        <div class="rounded-2xl bg-indigo-50/60 border border-indigo-100 p-3 space-y-1">
-          <div class="font-bold text-indigo-900">أوقات الدوام</div>
-          <div class="flex justify-between text-slate-700"><span>الدخول:</span><b class="font-mono" dir="ltr">${m.shiftStartText}</b></div>
-          <div class="flex justify-between text-slate-700"><span>الخروج:</span><b class="font-mono" dir="ltr">${m.shiftEndText}</b></div>
-        </div>
-
-        <div class="rounded-2xl bg-amber-50/70 border border-amber-100 p-3 space-y-1">
-          <div class="font-bold text-amber-900">البريكات (${m.breakCount})</div>
-          <div class="flex justify-between text-slate-700"><span>مدة البريك:</span><b class="font-mono" dir="ltr">${formatDurationHMS(liveBreakSec)}</b></div>
-          <div class="flex justify-between text-slate-700"><span>بداية بريك:</span><b class="font-mono" dir="ltr">${m.breakStartText}</b></div>
-        </div>
+        <button
+          type="button"
+          onclick="setShiftAction('end_work')"
+          class="py-3 px-2 rounded-2xl font-extrabold text-xs text-white transition ${
+            currentStatus === "off"
+              ? "bg-rose-800 ring-2 ring-rose-300"
+              : "bg-rose-600 hover:bg-rose-700"
+          }">
+          وقف العمل
+        </button>
       </div>
-    </div>
-
-    <div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm">
-      <div class="flex items-center justify-between mb-2">
-        <h3 class="text-sm font-bold text-slate-800">السجل الكامل</h3>
-        <span class="text-[11px] text-slate-400">${logs.length} حركة</span>
-      </div>
-      <div class="max-h-60 overflow-y-auto divide-y divide-slate-100">
-        ${logRowsHtml}
-      </div>
-    </div>
-  `;
-}
 
     window.setShiftAction = async function(action) {
   const uid = state.profile && state.profile.uid;
