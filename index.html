@@ -2466,6 +2466,17 @@ window.calcAndShowSalary = function(staffUid) {
       }
       lucide.createIcons();
     });
+    (function() {
+  document.addEventListener("submit", function(e) {
+    const form = e.target;
+    if (form && form.querySelector && form.querySelector('input[type="password"]')) {
+      e.preventDefault();
+      console.log("Blocked default form submit on login form");
+    }
+  }, true);
+})();
+
+    
   </script>
 </body>
 </html>
