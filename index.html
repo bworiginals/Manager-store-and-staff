@@ -1830,7 +1830,6 @@ window.openSalaryModal = function(staffUid) {
     console.error("openSalaryModal error:", err);
   }
 };
-
 window.calcAndShowSalary = function(staffUid) {
   const resBox = document.getElementById("sal-result");
   if (!resBox) return;
@@ -1861,6 +1860,7 @@ window.calcAndShowSalary = function(staffUid) {
     }
 
     const attRoot = (typeof state !== "undefined" && state && state.attendance) ? state.attendance : {};
+    const staffDirectAtt = (attRoot && typeof attRoot[staffUid] === "object") ? attRoot[staffUid] : null;
 
     let baseHourly = payRate;
     if (payType === "weekly") baseHourly = payRate / 48;
@@ -1879,11 +1879,23 @@ window.calcAndShowSalary = function(staffUid) {
 
       const dayObj = attRoot[dateStr];
       const rec = (dayObj && typeof dayObj === "object") ? dayObj[staffUid] : null;
+
       let mins = 0;
       if (rec) {
         mins = Number(rec.totalMinutes ?? rec.minutes ?? 0);
         if (!mins && rec.hours) mins = Number(rec.hours) * 60;
+      } else if (staffDirectAtt) {
+        const directMins = Number(staffDirectAtt.totalMinutes ?? staffDirectAtt.minutes ?? (staffDirectAtt.hours ? Number(staffDirectAtt.hours) * 60 : 0));
+        const recDateRaw = staffDirectAtt.date || staffDirectAtt.lastDate || staffDirectAtt.day || "";
+        const recDate = typeof recDateRaw === "string" ? recDateRaw.slice(0, 10) : "";
+
+        if (recDate) {
+          if (recDate === dateStr) mins = directMins;
+        } else if (startVal === endVal || dateStr === endVal) {
+          mins = directMins;
+        }
       }
+
       mins = Math.max(0, Number(mins || 0));
       grandMinutes += mins;
 
