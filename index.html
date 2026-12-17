@@ -2143,6 +2143,17 @@ window.calcAndShowSalary = function(staffUid) {
     const m = computeLiveShiftMetrics(att, logs);
     const panel = ensureEmployeeDetailsContainer();
     if (!panel) return;
+    // إخفاء بطاقة العداد القديمة (Total Logged Hours) حتى لا يتكرر العداد
+    const allEls = Array.from(document.querySelectorAll("div, section, p, span"));
+    const legacyLabel = allEls.find((el) =>
+      el.children.length === 0 && /Total Logged Hours/i.test((el.textContent || "").trim())
+    );
+    if (legacyLabel) {
+      const legacyCard = legacyLabel.closest(".rounded-2xl, .rounded-3xl, .bg-white, section");
+      if (legacyCard && legacyCard !== panel && !panel.contains(legacyCard)) {
+        legacyCard.style.display = "none";
+      }
+    }
 
     const logRowsHtml = logs.length
       ? logs.slice(0, 25).map((entry) => {
