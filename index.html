@@ -22,6 +22,17 @@
   <script src="https://unpkg.com/lucide@latest"></script>
 
   <script>
+  window.addEventListener("error", function(ev) {
+  let b = document.getElementById("global-js-err-banner");
+  if (!b) {
+    b = document.createElement("div");
+    b.id = "global-js-err-banner";
+    b.style.cssText = "position:fixed;top:8px;left:8px;right:8px;z-index:99999;background:#fee2e2;color:#991b1b;border:1px solid #fca5a5;padding:10px;border-radius:12px;font-size:12px;font-weight:bold;direction:ltr;text-align:left;";
+    document.body.appendChild(b);
+  }
+  b.textContent = "JS Error: " + (ev.message || "") + " @ line " + (ev.lineno || "?");
+});
+
     tailwind.config = {
       theme: {
         extend: {
