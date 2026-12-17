@@ -1783,165 +1783,163 @@ document.addEventListener("click", () => {
 });
 
 // نافذة حساب الراتب من تاريخ إلى تاريخ مع حد 8 ساعات وإضافي
-const ARABIC_DAYS = ["الاحد", "الاثنين", "الثلاثاء", "الاربعاء", "الخميس", "الجمعة", "السبت"];
-
-function formatHoursColon(totalMins) {
-  const safeMins = Math.max(0, Math.round(Number(totalMins || 0)));
-  const h = Math.floor(safeMins / 60);
-  const m = safeMins % 60;
-  return `${h}:${String(m).padStart(2, "0")}h`;
-}
-
-function formatShortDateDM(dateStr) {
-  const parts = dateStr.split("-").map(Number);
-  if (parts.length !== 3) return dateStr;
-  return `${parts[2]}/${parts[1]}`;
-}
-
-function getArabicDayName(dateStr) {
-  const parts = dateStr.split("-").map(Number);
-  if (parts.length !== 3) return "";
-  const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
-  return ARABIC_DAYS[dt.getUTCDay()] || "";
-}
-
-function enumerateDateRange(startStr, endStr) {
-  if (!startStr || !endStr) return [];
-  const sParts = startStr.split("-").map(Number);
-  const eParts = endStr.split("-").map(Number);
-  if (sParts.length !== 3 || eParts.length !== 3) return [];
-
-  let cur = Date.UTC(sParts[0], sParts[1] - 1, sParts[2]);
-  const end = Date.UTC(eParts[0], eParts[1] - 1, eParts[2]);
-  if (isNaN(cur) || isNaN(end) || end < cur) return [];
-
-  const dates = [];
-  while (cur <= end) {
-    const d = new Date(cur);
-    const yyyy = d.getUTCFullYear();
-    const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
-    const dd = String(d.getUTCDate()).padStart(2, "0");
-    dates.push(`${yyyy}-${mm}-${dd}`);
-    cur += 86400000;
-  }
-  return dates;
-}
-
-function getDayMinutesForStaff(staffUid, dateStr) {
-  const attRoot = (typeof state !== "undefined" && state && state.attendance) ? state.attendance : {};
-  const dayObj = attRoot[dateStr];
-  if (!dayObj || typeof dayObj !== "object") return 0;
-
-  const rec = dayObj[staffUid];
-  if (!rec) return 0;
-
-  let mins = Number(rec.totalMinutes ?? rec.minutes ?? 0);
-  if (!mins && rec.hours) mins = Number(rec.hours) * 60;
-  return Math.max(0, Number(mins || 0));
-}
-
 window.openSalaryModal = function(staffUid) {
-  const membersObj = (typeof state !== "undefined" && state && state.members) ? state.members : {};
-  const member = membersObj[staffUid] || {};
-  const name = member.name || "موظف";
+  try {
+    const membersObj = (typeof state !== "undefined" && state && state.members) ? state.members : {};
+    const member = membersObj[staffUid] || {};
+    const name = member.name || "موظف";
 
-  const today = new Date().toISOString().split("T")[0];
-  const firstDay = today.slice(0, 8) + "01";
+    const now = new Date();
+    const yyyy = now.getFullYear();
+    const mm = String(now.getMonth() + 1).padStart(2, "0");
+    const dd = String(now.getDate()).padStart(2, "0");
+    const today = `${yyyy}-${mm}-${dd}`;
+    const firstDay = `${yyyy}-${mm}-01`;
 
-  openModal(
-    `حساب راتب: ${name}`,
-    `<div class="space-y-4">
-      <div class="grid grid-cols-2 gap-3">
-        <div>
-          <label class="block text-xs font-bold text-slate-600 mb-1">من تاريخ</label>
-          <input type="date" id="sal-start" value="${firstDay}" onchange="calcAndShowSalary('${staffUid}')" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm">
+    const bodyHtml = `
+      <div class="space-y-4">
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-bold text-slate-600 mb-1">من تاريخ</label>
+            <input type="date" id="sal-start" value="${firstDay}" onchange="calcAndShowSalary('${staffUid}')" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm">
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-600 mb-1">إلى تاريخ</label>
+            <input type="date" id="sal-end" value="${today}" onchange="calcAndShowSalary('${staffUid}')" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm">
+          </div>
         </div>
-        <div>
-          <label class="block text-xs font-bold text-slate-600 mb-1">إلى تاريخ</label>
-          <input type="date" id="sal-end" value="${today}" onchange="calcAndShowSalary('${staffUid}')" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm">
-        </div>
+
+        <button type="button" onclick="calcAndShowSalary('${staffUid}')" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">
+          احسب المستحق
+        </button>
+
+        <div id="sal-result" class="rounded-2xl bg-slate-50 border border-slate-200 p-4 space-y-2 text-xs sm:text-sm text-slate-800 font-mono"></div>
       </div>
+    `;
 
-      <button type="button" onclick="calcAndShowSalary('${staffUid}')" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">
-        احسب المستحق
-      </button>
+    if (typeof openModal === "function") {
+      openModal(`حساب راتب: ${name}`, bodyHtml);
+    }
 
-      <div id="sal-result" class="rounded-2xl bg-slate-50 border border-slate-200 p-4 space-y-2 text-xs sm:text-sm text-slate-800 font-mono"></div>
-    </div>`
-  );
-
-  calcAndShowSalary(staffUid);
+    setTimeout(() => {
+      if (typeof window.calcAndShowSalary === "function") {
+        window.calcAndShowSalary(staffUid);
+      }
+    }, 30);
+  } catch (err) {
+    console.error("openSalaryModal error:", err);
+  }
 };
 
 window.calcAndShowSalary = function(staffUid) {
-  const membersObj = (typeof state !== "undefined" && state && state.members) ? state.members : {};
-  const member = membersObj[staffUid] || {};
-  const payRate = Number(member.payRate || 0);
-  const payType = member.payType || "monthly";
-  const otMult = Number(member.overtimeMultiplier || 1);
-
-  const startVal = document.getElementById("sal-start")?.value || "";
-  const endVal = document.getElementById("sal-end")?.value || "";
-  const dates = enumerateDateRange(startVal, endVal);
-
-  let baseHourly = payRate;
-  if (payType === "weekly") baseHourly = payRate / 48;
-  if (payType === "monthly") baseHourly = payRate / 240;
-
-  let grandTotal = 0;
-  let grandMinutes = 0;
-
-  const linesHtml = dates.map((dateStr) => {
-    const mins = getDayMinutesForStaff(staffUid, dateStr);
-    grandMinutes += mins;
-
-    const regMins = Math.min(mins, 480);
-    const otMins = Math.max(0, mins - 480);
-
-    let regPay = 0;
-    if (payType === "hourly") {
-      regPay = (regMins / 60) * payRate;
-    } else if (payType === "weekly") {
-      regPay = (regMins / 480) * (payRate / 6);
-    } else {
-      regPay = (regMins / 480) * (payRate / 30);
-    }
-
-    const otPay = (otMins / 60) * baseHourly * otMult;
-    const dayPay = regPay + otPay;
-    grandTotal += dayPay;
-
-    const dayName = getArabicDayName(dateStr);
-    const shortDate = formatShortDateDM(dateStr);
-    const timeStr = formatHoursColon(mins);
-    const payNum = Number.isInteger(Number(dayPay.toFixed(2)))
-      ? String(Number(dayPay.toFixed(2)))
-      : dayPay.toFixed(2);
-
-    return `<div class="flex items-center justify-between py-0.5 border-b border-slate-100 last:border-b-0">
-      <span>${dayName} ${shortDate} ${timeStr}</span>
-      <b>= ${payNum} JD</b>
-    </div>`;
-  }).join("");
-
-  const totalFormatted = Number.isInteger(Number(grandTotal.toFixed(2)))
-    ? String(Number(grandTotal.toFixed(2)))
-    : grandTotal.toFixed(2);
-
   const resBox = document.getElementById("sal-result");
   if (!resBox) return;
 
-  resBox.innerHTML = `
-    <div class="max-h-64 overflow-y-auto space-y-1">
-      ${linesHtml}
-    </div>
-    <div class="pt-2 border-t border-slate-200 flex items-center justify-between text-sm font-bold text-emerald-700">
-      <span>المجموع (${formatHoursColon(grandMinutes)})</span>
-      <span>= ${totalFormatted} JD</span>
-    </div>
-  `;
-};
+  try {
+    const arabicDays = ["الاحد", "الاثنين", "الثلاثاء", "الاربعاء", "الخميس", "الجمعة", "السبت"];
+    const membersObj = (typeof state !== "undefined" && state && state.members) ? state.members : {};
+    const member = membersObj[staffUid] || {};
+    const payRate = Number(member.payRate || 0);
+    const payType = member.payType || "monthly";
+    const otMult = Number(member.overtimeMultiplier || 1);
 
+    const startVal = (document.getElementById("sal-start") && document.getElementById("sal-start").value) || "";
+    const endVal = (document.getElementById("sal-end") && document.getElementById("sal-end").value) || "";
+
+    const sParts = startVal.split("-").map(Number);
+    const eParts = endVal.split("-").map(Number);
+    if (sParts.length !== 3 || eParts.length !== 3) {
+      resBox.innerHTML = `<div class="text-rose-600 font-bold">يرجى اختيار تاريخ بداية ونهاية صحيح</div>`;
+      return;
+    }
+
+    let cur = Date.UTC(sParts[0], sParts[1] - 1, sParts[2]);
+    const end = Date.UTC(eParts[0], eParts[1] - 1, eParts[2]);
+    if (isNaN(cur) || isNaN(end) || end < cur) {
+      resBox.innerHTML = `<div class="text-rose-600 font-bold">تاريخ النهاية يجب أن يكون بعد أو مساوياً لتاريخ البداية</div>`;
+      return;
+    }
+
+    const attRoot = (typeof state !== "undefined" && state && state.attendance) ? state.attendance : {};
+
+    let baseHourly = payRate;
+    if (payType === "weekly") baseHourly = payRate / 48;
+    if (payType === "monthly") baseHourly = payRate / 240;
+
+    let grandTotal = 0;
+    let grandMinutes = 0;
+    const rows = [];
+
+    while (cur <= end) {
+      const d = new Date(cur);
+      const yyyy = d.getUTCFullYear();
+      const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
+      const dd = String(d.getUTCDate()).padStart(2, "0");
+      const dateStr = `${yyyy}-${mm}-${dd}`;
+
+      const dayObj = attRoot[dateStr];
+      const rec = (dayObj && typeof dayObj === "object") ? dayObj[staffUid] : null;
+      let mins = 0;
+      if (rec) {
+        mins = Number(rec.totalMinutes ?? rec.minutes ?? 0);
+        if (!mins && rec.hours) mins = Number(rec.hours) * 60;
+      }
+      mins = Math.max(0, Number(mins || 0));
+      grandMinutes += mins;
+
+      const regMins = Math.min(mins, 480);
+      const otMins = Math.max(0, mins - 480);
+
+      let regPay = 0;
+      if (payType === "hourly") {
+        regPay = (regMins / 60) * payRate;
+      } else if (payType === "weekly") {
+        regPay = (regMins / 480) * (payRate / 6);
+      } else {
+        regPay = (regMins / 480) * (payRate / 30);
+      }
+
+      const otPay = (otMins / 60) * baseHourly * otMult;
+      const dayPay = regPay + otPay;
+      grandTotal += dayPay;
+
+      const dayName = arabicDays[d.getUTCDay()] || "";
+      const shortDate = `${d.getUTCDate()}/${d.getUTCMonth() + 1}`;
+      const safeMins = Math.round(mins);
+      const timeStr = `${Math.floor(safeMins / 60)}:${String(safeMins % 60).padStart(2, "0")}h`;
+
+      const roundedDay = Number(dayPay.toFixed(2));
+      const payNum = Number.isInteger(roundedDay) ? String(roundedDay) : roundedDay.toFixed(2);
+
+      rows.push(`
+        <div class="flex items-center justify-between py-0.5 border-b border-slate-100 last:border-b-0">
+          <span>${dayName} ${shortDate} ${timeStr}</span>
+          <b>= ${payNum} JD</b>
+        </div>
+      `);
+
+      cur += 86400000;
+    }
+
+    const totalMinsSafe = Math.round(grandMinutes);
+    const totalTimeStr = `${Math.floor(totalMinsSafe / 60)}:${String(totalMinsSafe % 60).padStart(2, "0")}h`;
+    const roundedTotal = Number(grandTotal.toFixed(2));
+    const totalFormatted = Number.isInteger(roundedTotal) ? String(roundedTotal) : roundedTotal.toFixed(2);
+
+    resBox.innerHTML = `
+      <div class="max-h-64 overflow-y-auto space-y-1">
+        ${rows.join("")}
+      </div>
+      <div class="pt-2 border-t border-slate-200 flex items-center justify-between text-sm font-bold text-emerald-700">
+        <span>المجموع (${totalTimeStr})</span>
+        <span>= ${totalFormatted} JD</span>
+      </div>
+    `;
+  } catch (err) {
+    console.error("calcAndShowSalary error:", err);
+    resBox.innerHTML = `<div class="text-rose-600 font-bold">حدث خطأ أثناء الحساب: ${err.message}</div>`;
+  }
+};
 
 window.calcAndShowSalary = function(staffUid) {
   const membersObj = (typeof state !== "undefined" && state && state.members) ? state.members : {};
