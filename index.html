@@ -2158,6 +2158,65 @@ window.calcAndShowSalary = function(staffUid) {
     }
     return box;
   }
+  function formatDurationHMS(sec) {
+    const s = Math.max(0, Math.floor(Number(sec) || 0));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const r = s % 60;
+    return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+  }
+
+  function formatDateTimeShort(val) {
+    if (!val) return "—";
+    const d = new Date(val);
+    if (isNaN(d.getTime())) return String(val);
+    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  }
+
+  function getCurrentEmployeeRecord() {
+    const s = typeof state !== "undefined" && state ? state : {};
+    const uid = (s.profile && s.profile.uid) || (s.user && s.user.uid) || s.uid || null;
+    const attRoot = s.attendance && typeof s.attendance === "object" ? s.attendance : {};
+    let att = uid && attRoot[uid] && typeof attRoot[uid] === "object" ? attRoot[uid] : {};
+    if (!Object.keys(att).length) {
+      const firstKey = Object.keys(attRoot).find(k => attRoot[k] && typeof attRoot[k] === "object");
+      if (firstKey) att = attRoot[firstKey];
+    }
+    const rawLogs = s.logs && typeof s.logs === "object" ? Object.values(s.logs) : [];
+    return { att, logs: rawLogs };
+  }
+
+  function computeLiveShiftMetrics(att = {}, logs = []) {
+    const now = Date.now();
+    const status = att.status || "off";
+    const isOnBreak = status === "break" || Boolean(att.onBreak);
+    const isActiveShift = status === "working" || Boolean(att.inShift);
+
+    let liveWorkSec = 0;
+    if (att.totalSeconds != null) liveWorkSec = Number(att.totalSeconds) || 0;
+    else if (att.totalMinutes != null) liveWorkSec = (Number(att.totalMinutes) || 0) * 60;
+
+    if (isActiveShift && !isOnBreak && att.lastCheckIn) {
+      const startMs = new Date(att.lastCheckIn).getTime();
+      if (!isNaN(startMs) && now > startMs) {
+        liveWorkSec += Math.floor((now - startMs) / 1000);
+      }
+    }
+
+    const breakSec = Number(att.breakSeconds || (Number(att.breakMinutes || 0) * 60) || 0);
+    const breakCount = Number(att.breakCount || 0);
+
+    return {
+      liveWorkSec: Math.max(0, liveWorkSec),
+      breakSec: Math.max(0, breakSec),
+      breakCount,
+      isOnBreak,
+      isActiveShift,
+      shiftStartText: att.lastCheckIn ? formatDateTimeShort(att.lastCheckIn) : "—",
+      shiftEndText: !isActiveShift && att.updatedAt ? formatDateTimeShort(att.updatedAt) : "—",
+      breakStartText: isOnBreak && att.updatedAt ? formatDateTimeShort(att.updatedAt) : "—"
+    };
+  }
 
   function renderEmployeeTrackerUI() {
     const { att, logs } = getCurrentEmployeeRecord();
