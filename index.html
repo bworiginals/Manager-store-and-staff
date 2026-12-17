@@ -2376,30 +2376,13 @@ const logRowsHtml = logs.length
         showToast(err.message, "error");
       }
     };
-
     // ==================== STAFF SHIFT & ATTENDANCE PORTAL ====================
-        function formatHMSFromSec(totalSec) {
+    function formatHMSFromSec(totalSec) {
       const s = Math.max(0, Math.floor(Number(totalSec) || 0));
       const h = Math.floor(s / 3600);
       const m = Math.floor((s % 3600) / 60);
       const sec = s % 60;
       return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
-    }
-
-    function getLiveShiftAndBreak(att) {
-      const now = Date.now();
-      const status = (att && att.status) || "off";
-      let workSec = Number((att && (att.totalSeconds ?? (att.totalMinutes || 0) * 60)) || 0);
-      if (status === "working" && att && att.lastCheckIn) {
-        workSec += Math.max(0, Math.floor((now - Number(att.lastCheckIn)) / 1000));
-      }
-
-      let currentBreakSec = 0;
-      if (status === "break" && att && att.currentBreakStart) {
-        currentBreakSec = Math.max(0, Math.floor((now - Number(att.currentBreakStart)) / 1000));
-      }
-
-      return { status, workSec, currentBreakSec };
     }
 
     function formatTimeOnly(val) {
@@ -2430,7 +2413,6 @@ const logRowsHtml = logs.length
       const att = state.attendance[uid] || { status: "off", totalMinutes: 0, totalSeconds: 0 };
       const { status, workSec, currentBreakSec } = getLiveShiftAndBreak(att);
 
-      // تحديث العداد كل ثانية
       if (state.shiftTimerInterval) clearInterval(state.shiftTimerInterval);
       state.shiftTimerInterval = setInterval(() => {
         if (state.activeTab !== "shift") return;
@@ -2454,7 +2436,6 @@ const logRowsHtml = logs.length
         ? t("onBreak")
         : t("offShift");
 
-      // تجهيز السجل الكامل
       const logsList = Object.values(state.logs || {}).sort((a, b) => (b.ts || 0) - (a.ts || 0));
       const logsHtml = logsList.length === 0
         ? `<div class="text-xs text-slate-400 py-4 text-center">${t("noData")}</div>`
@@ -2478,7 +2459,6 @@ const logRowsHtml = logs.length
 
       return `
         <div class="space-y-4">
-          <!-- كرت العداد الواحد + أزرار الوردية والبريك -->
           <div class="bg-white rounded-3xl p-5 border border-slate-100 shadow-sm text-center space-y-4">
             <div class="inline-flex items-center gap-2 px-3.5 py-1 rounded-full text-xs font-bold ${badgeClass}">
               <span class="w-2 h-2 rounded-full ${status === "working" ? "bg-emerald-500 animate-ping" : status === "break" ? "bg-amber-500" : "bg-slate-400"}"></span>
@@ -2527,7 +2507,6 @@ const logRowsHtml = logs.length
             </div>
           </div>
 
-          <!-- كرت السجل الكامل -->
           <div class="bg-white rounded-3xl p-4 border border-slate-100 shadow-sm">
             <div class="flex items-center justify-between mb-2">
               <h3 class="text-sm font-bold text-slate-800">السجل الكامل</h3>
@@ -2540,61 +2519,6 @@ const logRowsHtml = logs.length
         </div>
       `;
     }
-
-    // ==================== SETTINGS & LEGAL SECTION ====================
-    function renderSettingsSection(isOwner) {
-      return `
-        <div class="bg-white rounded-3xl p-5 border border-slate-100 space-y-4">
-          <div class="flex items-center gap-3">
-            <div class="w-12 h-12 rounded-2xl bg-indigo-600 text-white font-extrabold text-xl flex items-center justify-center">
-              ${t("iconChar")}
-            </div>
-            <div>
-              <h3 class="font-extrabold text-sm text-slate-900">${state.profile.name}</h3>
-              <p class="text-xs text-slate-500">${state.profile.email}</p>
-            </div>
-          </div>
-
-          <div class="p-3.5 rounded-2xl bg-slate-50 flex items-center justify-between">
-            <div>
-              <span class="block text-[11px] text-slate-400 font-bold">Store ID</span>
-              <span class="font-mono font-extrabold text-sm text-slate-900">${state.storeId}</span>
-            </div>
-            <button onclick="copyStoreId()" class="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold text-indigo-600">Copy</button>
-          </div>
-
-          ${isOwner ? `
-            <div class="p-4 rounded-2xl bg-indigo-50/70 border border-indigo-100 space-y-1">
-              <p class="text-xs font-extrabold text-indigo-900">SaaS Subscription Plan</p>
-              <p class="text-[11px] text-indigo-700">14-Day Free Trial • Multi-Staff & Unlimited SKUs</p>
-            </div>
-          ` : ""}
-
-          <div class="space-y-2 pt-2 border-t border-slate-100">
-            <button onclick="openLegalModal('privacy')" class="w-full py-3 px-4 rounded-2xl bg-slate-50 hover:bg-slate-100 text-start text-xs font-bold text-slate-700 flex items-center justify-between">
-              <span>${t("privacyPolicy")}</span>
-              <i data-lucide="chevron-right" class="w-4 h-4"></i>
-            </button>
-            <button onclick="openLegalModal('terms')" class="w-full py-3 px-4 rounded-2xl bg-slate-50 hover:bg-slate-100 text-start text-xs font-bold text-slate-700 flex items-center justify-between">
-              <span>${t("termsOfUse")}</span>
-              <i data-lucide="chevron-right" class="w-4 h-4"></i>
-            </button>
-            <button onclick="handleDeleteAccount()" class="w-full py-3 px-4 rounded-2xl bg-rose-50 hover:bg-rose-100 text-start text-xs font-bold text-rose-600 flex items-center justify-between">
-              <span>${t("deleteAccount")}</span>
-              <i data-lucide="trash-2" class="w-4 h-4"></i>
-            </button>
-          </div>
-        </div>
-      `;
-    }
-
-    window.openLegalModal = function(type) {
-      const title = type === "privacy" ? t("privacyPolicy") : t("termsOfUse");
-      const content = type === "privacy"
-        ? `<p class="text-xs text-slate-600 leading-relaxed"><strong>${t("appName")}</strong> isolates each store workspace strictly under its unique Store ID. We only collect account email, store inventory, attendance timestamps, and operational tasks required to run your business. You may permanently delete your account and personal records at any time from Settings.</p>`
-        : `<p class="text-xs text-slate-600 leading-relaxed">By using <strong>${t("appName")}</strong>, store owners are responsible for managing staff access roles and maintaining accurate inventory records. Subscriptions renew automatically unless canceled at least 24 hours before the end of the billing period.</p>`;
-      openModal(title, content);
-    };
 
     window.handleDeleteAccount = async function() {
       if (!auth.currentUser) return;
