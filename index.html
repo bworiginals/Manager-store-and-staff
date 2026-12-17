@@ -2220,80 +2220,110 @@ window.calcAndShowSalary = function(staffUid) {
   }
 
   function renderEmployeeTrackerUI() {
-    const { att, logs } = getCurrentEmployeeRecord();
-    const m = computeLiveShiftMetrics(att, logs);
-    const panel = ensureEmployeeDetailsContainer();
-    if (!panel) return;
+  const { att, logs } = getCurrentEmployeeRecord();
+  const m = computeLiveShiftMetrics(att, logs);
+  const panel = ensureEmployeeDetailsContainer();
+  if (!panel) return;
 
-const logRowsHtml = logs.length
-      ? logs.slice(0, 25).map((entry) => {
-          const label = entry.title || entry.action || entry.type || entry.event || entry.message || entry.note || "حركة دوام";
-          const stamp = formatDateTimeShort(entry.timestamp || entry.createdAt || entry.time || entry.date || "");
-          const durSec = entry.durationSeconds ?? (entry.durationMinutes ? Number(entry.durationMinutes) * 60 : null);
-          const durBadge = durSec !== null && !isNaN(Number(durSec))
-            ? `<span class="text-[11px] font-mono bg-slate-100 text-slate-700 px-2 py-0.5 rounded-lg">${formatDurationHMS(durSec)}</span>`
-            : "";
+  const currentStatus = (att && att.status) || (m.isOnBreak ? "break" : (m.isActiveShift ? "working" : "off"));
+  const liveBreakSec = (currentStatus === "break" && att && att.currentBreakStart)
+    ? Math.max(0, Math.floor((Date.now() - Number(att.currentBreakStart)) / 1000))
+    : 0;
 
-          return `
-            <div class="flex items-center justify-between gap-2 py-2 border-b border-slate-100 last:border-b-0 text-xs">
-              <div class="min-w-0">
-                <div class="font-bold text-slate-800 truncate">${String(label)}</div>
-                <div class="text-[11px] text-slate-400 font-mono" dir="ltr">${stamp}</div>
-              </div>
-              ${durBadge}
+  const logRowsHtml = logs.length
+    ? logs.slice(0, 25).map((entry) => {
+        const label = entry.title || entry.action || entry.type || entry.event || entry.message || entry.note || "حركة دوام";
+        const stamp = formatDateTimeShort(entry.timestamp || entry.createdAt || entry.time || entry.date || "");
+        const durSec = entry.durationSeconds ?? (entry.durationMinutes ? Number(entry.durationMinutes) * 60 : null);
+        const durBadge = durSec !== null && !isNaN(Number(durSec))
+          ? `<span class="text-[11px] font-mono bg-slate-100 text-slate-700 px-2 py-0.5 rounded-lg">${formatDurationHMS(durSec)}</span>`
+          : "";
+
+        return `
+          <div class="flex items-center justify-between gap-2 py-2 border-b border-slate-100 last:border-b-0 text-xs">
+            <div class="min-w-0">
+              <div class="font-bold text-slate-800 truncate">${String(label)}</div>
+              <div class="text-[11px] text-slate-400 font-mono" dir="ltr">${stamp}</div>
             </div>
-          `;
-        }).join("")
-      : `<div class="text-xs text-slate-400 py-3 text-center">لا توجد حركات مسجلة في السجل حالياً</div>`;
+            ${durBadge}
+          </div>
+        `;
+      }).join("")
+    : `<div class="text-xs text-slate-400 py-3 text-center">لا توجد حركات مسجلة في السجل حالياً</div>`;
 
-    panel.innerHTML = `
-      <div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm space-y-3">
-        <div class="flex items-center justify-between">
-          <span class="text-xs font-bold text-slate-500">العداد المباشر (ساعات : دقائق : ثواني)</span>
-          <span class="text-[11px] font-bold px-2.5 py-1 rounded-full ${
-            m.isOnBreak
-              ? "bg-amber-100 text-amber-800"
-              : (m.isActiveShift ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600")
+  panel.innerHTML = `
+    <div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm space-y-3">
+      <div class="flex items-center justify-between">
+        <span class="text-xs font-bold text-slate-500">العداد المباشر (ساعات : دقائق : ثواني)</span>
+        <span class="text-[11px] font-bold px-2.5 py-1 rounded-full ${
+          currentStatus === "break"
+            ? "bg-amber-100 text-amber-800"
+            : (currentStatus === "working" ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600")
+        }">
+          ${currentStatus === "break" ? "في استراحة" : (currentStatus === "working" ? "في الوردية" : "خارج الدوام")}
+        </span>
+      </div>
+
+      <div class="text-center py-2 rounded-2xl bg-slate-50 border border-slate-100">
+        <div class="text-3xl font-extrabold font-mono tracking-wider text-slate-900" dir="ltr">
+          ${formatDurationHMS(m.liveWorkSec)}
+        </div>
+        <div class="text-[11px] text-slate-400 mt-1">
+          ما يعادل ${(m.liveWorkSec / 3600).toFixed(4)} ساعة
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2.5">
+        <button
+          type="button"
+          onclick="setShiftAction('start_work')"
+          class="py-3 px-4 rounded-2xl font-extrabold text-xs text-white transition ${
+            currentStatus === "working"
+              ? "bg-emerald-700 ring-2 ring-emerald-300"
+              : "bg-emerald-600 hover:bg-emerald-700"
           }">
-            ${m.isOnBreak ? "في استراحة" : (m.isActiveShift ? "في الوردية" : "خارج الدوام")}
-          </span>
-        </div>
+          ${currentStatus === "break" ? "استئناف العمل" : "بدء العمل"}
+        </button>
 
-        <div class="text-center py-2 rounded-2xl bg-slate-50 border border-slate-100">
-          <div class="text-3xl font-extrabold font-mono tracking-wider text-slate-900" dir="ltr">
-            ${formatDurationHMS(m.liveWorkSec)}
-          </div>
-          <div class="text-[11px] text-slate-400 mt-1">
-            ما يعادل ${(m.liveWorkSec / 3600).toFixed(4)} ساعة
-          </div>
-        </div>
-
-        <div class="grid grid-cols-2 gap-2.5 text-xs">
-          <div class="rounded-2xl bg-indigo-50/60 border border-indigo-100 p-3 space-y-1">
-            <div class="font-bold text-indigo-900">أوقات الدوام</div>
-            <div class="flex justify-between text-slate-700"><span>الدخول:</span><b class="font-mono" dir="ltr">${m.shiftStartText}</b></div>
-            <div class="flex justify-between text-slate-700"><span>الخروج:</span><b class="font-mono" dir="ltr">${m.shiftEndText}</b></div>
-          </div>
-
-          <div class="rounded-2xl bg-amber-50/70 border border-amber-100 p-3 space-y-1">
-            <div class="font-bold text-amber-900">البريكات (${m.breakCount})</div>
-            <div class="flex justify-between text-slate-700"><span>مدة البريك:</span><b class="font-mono" dir="ltr">${formatDurationHMS(m.breakSec)}</b></div>
-            <div class="flex justify-between text-slate-700"><span>بداية بريك:</span><b class="font-mono" dir="ltr">${m.breakStartText}</b></div>
-          </div>
-        </div>
+        <button
+          type="button"
+          onclick="setShiftAction('start_break')"
+          class="py-3 px-4 rounded-2xl font-extrabold text-xs text-white transition ${
+            currentStatus === "break"
+              ? "bg-amber-600 ring-2 ring-amber-300"
+              : "bg-amber-500 hover:bg-amber-600"
+          }">
+          بريك
+        </button>
       </div>
 
-      <div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm">
-        <div class="flex items-center justify-between mb-2">
-          <h3 class="text-sm font-bold text-slate-800">السجل الكامل</h3>
-          <span class="text-[11px] text-slate-400">${logs.length} حركة</span>
+      <div class="grid grid-cols-2 gap-2.5 text-xs">
+        <div class="rounded-2xl bg-indigo-50/60 border border-indigo-100 p-3 space-y-1">
+          <div class="font-bold text-indigo-900">أوقات الدوام</div>
+          <div class="flex justify-between text-slate-700"><span>الدخول:</span><b class="font-mono" dir="ltr">${m.shiftStartText}</b></div>
+          <div class="flex justify-between text-slate-700"><span>الخروج:</span><b class="font-mono" dir="ltr">${m.shiftEndText}</b></div>
         </div>
-        <div class="max-h-60 overflow-y-auto divide-y divide-slate-100">
-          ${logRowsHtml}
+
+        <div class="rounded-2xl bg-amber-50/70 border border-amber-100 p-3 space-y-1">
+          <div class="font-bold text-amber-900">البريكات (${m.breakCount})</div>
+          <div class="flex justify-between text-slate-700"><span>مدة البريك:</span><b class="font-mono" dir="ltr">${formatDurationHMS(liveBreakSec)}</b></div>
+          <div class="flex justify-between text-slate-700"><span>بداية بريك:</span><b class="font-mono" dir="ltr">${m.breakStartText}</b></div>
         </div>
       </div>
-    `;
-    }
+    </div>
+
+    <div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm">
+      <div class="flex items-center justify-between mb-2">
+        <h3 class="text-sm font-bold text-slate-800">السجل الكامل</h3>
+        <span class="text-[11px] text-slate-400">${logs.length} حركة</span>
+      </div>
+      <div class="max-h-60 overflow-y-auto divide-y divide-slate-100">
+        ${logRowsHtml}
+      </div>
+    </div>
+  `;
+}
+
     window.setShiftAction = async function(action) {
   const uid = state.profile && state.profile.uid;
   if (!uid) return;
