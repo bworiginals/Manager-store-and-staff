@@ -2165,8 +2165,6 @@ window.calcAndShowSalary = function(staffUid) {
     const panel = ensureEmployeeDetailsContainer();
     if (!panel) return;
 
-    }
-
 const logRowsHtml = logs.length
       ? logs.slice(0, 25).map((entry) => {
           const label = entry.title || entry.action || entry.type || entry.event || entry.message || entry.note || "حركة دوام";
