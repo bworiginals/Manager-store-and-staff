@@ -793,7 +793,10 @@
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), ms);
       return Promise.race([
-        promise.finally(() => clearTimeout(timer)),
+        promise.promise.then(
+  (res) => { clearTimeout(timer); return res; },
+  (err) => { clearTimeout(timer); throw err; }
+),
         new Promise((_, reject) => {
           controller.signal.addEventListener("abort", () => {
             reject(new Error(t("timeoutError")));
