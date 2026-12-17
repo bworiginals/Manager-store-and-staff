@@ -2248,7 +2248,7 @@ const logRowsHtml = logs.length
     startEmployeeTrackerLoop();
   }
 
-window.openAssignTaskModal = function() {
+   window.openAssignTaskModal = function() {
       const members = Object.values(state.members);
       openModal(t("assignTask"), `
         <form onsubmit="createTask(event)" class="space-y-3">
