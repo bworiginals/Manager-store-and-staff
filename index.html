@@ -1862,12 +1862,41 @@ window.calcAndShowSalary = function(staffUid) {
     const attRoot = (typeof state !== "undefined" && state && state.attendance) ? state.attendance : {};
     const staffDirectAtt = (attRoot && typeof attRoot[staffUid] === "object") ? attRoot[staffUid] : null;
 
+    function extractSeconds(rec) {
+      if (!rec || typeof rec !== "object") return 0;
+      if (rec.totalSeconds !== undefined && rec.totalSeconds !== null) {
+        return Math.max(0, Number(rec.totalSeconds) || 0);
+      }
+      if (rec.seconds !== undefined && rec.seconds !== null) {
+        return Math.max(0, Number(rec.seconds) || 0);
+      }
+      if (rec.totalMinutes !== undefined && rec.totalMinutes !== null) {
+        return Math.max(0, (Number(rec.totalMinutes) || 0) * 60);
+      }
+      if (rec.minutes !== undefined && rec.minutes !== null) {
+        return Math.max(0, (Number(rec.minutes) || 0) * 60);
+      }
+      if (rec.hours !== undefined && rec.hours !== null) {
+        return Math.max(0, (Number(rec.hours) || 0) * 3600);
+      }
+      return 0;
+    }
+
+    function formatHMS(totalSec) {
+      const s = Math.max(0, Math.floor(Number(totalSec) || 0));
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const sec = s % 60;
+      return `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}h`;
+    }
+
     let baseHourly = payRate;
     if (payType === "weekly") baseHourly = payRate / 48;
     if (payType === "monthly") baseHourly = payRate / 240;
 
+    const regularCapSeconds = 8 * 3600; // 28800 ثانية = 8 ساعات
     let grandTotal = 0;
-    let grandMinutes = 0;
+    let grandSeconds = 0;
     const rows = [];
 
     while (cur <= end) {
@@ -1880,51 +1909,49 @@ window.calcAndShowSalary = function(staffUid) {
       const dayObj = attRoot[dateStr];
       const rec = (dayObj && typeof dayObj === "object") ? dayObj[staffUid] : null;
 
-      let mins = 0;
+      let daySec = 0;
       if (rec) {
-        mins = Number(rec.totalMinutes ?? rec.minutes ?? 0);
-        if (!mins && rec.hours) mins = Number(rec.hours) * 60;
+        daySec = extractSeconds(rec);
       } else if (staffDirectAtt) {
-        const directMins = Number(staffDirectAtt.totalMinutes ?? staffDirectAtt.minutes ?? (staffDirectAtt.hours ? Number(staffDirectAtt.hours) * 60 : 0));
+        const directSec = extractSeconds(staffDirectAtt);
         const recDateRaw = staffDirectAtt.date || staffDirectAtt.lastDate || staffDirectAtt.day || "";
         const recDate = typeof recDateRaw === "string" ? recDateRaw.slice(0, 10) : "";
 
         if (recDate) {
-          if (recDate === dateStr) mins = directMins;
+          if (recDate === dateStr) daySec = directSec;
         } else if (startVal === endVal || dateStr === endVal) {
-          mins = directMins;
+          daySec = directSec;
         }
       }
 
-      mins = Math.max(0, Number(mins || 0));
-      grandMinutes += mins;
+      daySec = Math.max(0, Number(daySec || 0));
+      grandSeconds += daySec;
 
-      const regMins = Math.min(mins, 480);
-      const otMins = Math.max(0, mins - 480);
+      const regSec = Math.min(daySec, regularCapSeconds);
+      const otSec = Math.max(0, daySec - regularCapSeconds);
 
       let regPay = 0;
       if (payType === "hourly") {
-        regPay = (regMins / 60) * payRate;
+        regPay = (regSec / 3600) * payRate;
       } else if (payType === "weekly") {
-        regPay = (regMins / 480) * (payRate / 6);
+        regPay = (regSec / regularCapSeconds) * (payRate / 6);
       } else {
-        regPay = (regMins / 480) * (payRate / 30);
+        regPay = (regSec / regularCapSeconds) * (payRate / 30);
       }
 
-      const otPay = (otMins / 60) * baseHourly * otMult;
+      const otPay = (otSec / 3600) * baseHourly * otMult;
       const dayPay = regPay + otPay;
       grandTotal += dayPay;
 
       const dayName = arabicDays[d.getUTCDay()] || "";
       const shortDate = `${d.getUTCDate()}/${d.getUTCMonth() + 1}`;
-      const safeMins = Math.round(mins);
-      const timeStr = `${Math.floor(safeMins / 60)}:${String(safeMins % 60).padStart(2, "0")}h`;
+      const timeStr = formatHMS(daySec);
 
       const roundedDay = Number(dayPay.toFixed(2));
       const payNum = Number.isInteger(roundedDay) ? String(roundedDay) : roundedDay.toFixed(2);
 
       rows.push(`
-        <div class="flex items-center justify-between py-0.5 border-b border-slate-100 last:border-b-0">
+        <div dir="ltr" class="flex items-center justify-between py-0.5 border-b border-slate-100 last:border-b-0">
           <span>${dayName} ${shortDate} ${timeStr}</span>
           <b>= ${payNum} JD</b>
         </div>
@@ -1933,8 +1960,7 @@ window.calcAndShowSalary = function(staffUid) {
       cur += 86400000;
     }
 
-    const totalMinsSafe = Math.round(grandMinutes);
-    const totalTimeStr = `${Math.floor(totalMinsSafe / 60)}:${String(totalMinsSafe % 60).padStart(2, "0")}h`;
+    const totalTimeStr = formatHMS(grandSeconds);
     const roundedTotal = Number(grandTotal.toFixed(2));
     const totalFormatted = Number.isInteger(roundedTotal) ? String(roundedTotal) : roundedTotal.toFixed(2);
 
@@ -1942,7 +1968,7 @@ window.calcAndShowSalary = function(staffUid) {
       <div class="max-h-64 overflow-y-auto space-y-1">
         ${rows.join("")}
       </div>
-      <div class="pt-2 border-t border-slate-200 flex items-center justify-between text-sm font-bold text-emerald-700">
+      <div dir="ltr" class="pt-2 border-t border-slate-200 flex items-center justify-between text-sm font-bold text-emerald-700">
         <span>المجموع (${totalTimeStr})</span>
         <span>= ${totalFormatted} JD</span>
       </div>
