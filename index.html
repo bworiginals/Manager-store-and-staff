@@ -2501,58 +2501,6 @@ window.openAssignTaskModal = function() {
     }
   }, true);
 })();
-(function() {
-  function showDirectLoginStatus(msg, isError) {
-    let box = document.getElementById("direct-login-status-box");
-    if (!box) {
-      box = document.createElement("div");
-      box.id = "direct-login-status-box";
-      box.className = "mt-3 text-center text-xs font-bold rounded-xl p-2.5 border";
-      const loginBtn = Array.from(document.querySelectorAll("button")).find(
-        (b) => (b.textContent || "").includes("دخول إلى المتجر") || (b.textContent || "").toLowerCase().includes("login")
-      );
-      if (loginBtn) {
-        loginBtn.insertAdjacentElement("afterend", box);
-      } else {
-        document.body.appendChild(box);
-      }
-    }
-    box.style.display = "block";
-    box.className = isError
-      ? "mt-3 text-center text-xs font-bold rounded-xl p-2.5 border bg-rose-50 text-rose-700 border-rose-200"
-      : "mt-3 text-center text-xs font-bold rounded-xl p-2.5 border bg-indigo-50 text-indigo-700 border-indigo-200";
-    box.textContent = msg;
-  }
-  }
-
-  // ربط مباشر للزر حتى نضمن تشغيل الدخول حتى لو type="button" لم يستدعِ onsubmit
-  document.addEventListener("click", function(e) {
-    const btn = e.target && e.target.closest ? e.target.closest("button") : null;
-    if (!btn) return;
-    const txt = (btn.textContent || "").trim();
-    if (!txt.includes("دخول إلى المتجر")) return;
-
-    if (typeof window.handleLogin === "function") {
-      showDirectLoginStatus("جاري محاولة تسجيل الدخول...", false);
-      Promise.resolve(window.handleLogin(e)).catch((err) => {
-        showDirectLoginStatus("خطأ أثناء الدخول: " + (err && err.message ? err.message : err), true);
-      });
-    } else {
-      showDirectLoginStatus("دالة window.handleLogin غير معرّفة!", true);
-    }
-  }, true);
-
-  // تغليف showToast إذا كانت موجودة حتى يظهر أي خطأ في الصندوق المباشر أيضاً
-  const origShowToast = window.showToast;
-  if (typeof origShowToast === "function") {
-    window.showToast = function(msg, type) {
-      if (type === "error" || /error|fail|خطأ|غير صحيح|يجب/i.test(String(msg || ""))) {
-        showDirectLoginStatus(String(msg), true);
-      }
-      return origShowToast.apply(this, arguments);
-    };
-  }
-})();
 
   </script>
 </body>
