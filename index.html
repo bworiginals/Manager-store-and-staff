@@ -265,7 +265,7 @@
 
     <!-- Bottom Navigation Bar -->
     <nav id="bottom-nav" class="fixed bottom-0 inset-x-0 z-30 glass-card border-t border-slate-200/80 px-2 pt-1.5" style="padding-bottom: calc(var(--sab) + 0.4rem);">
-      <div id="bottom-nav-items" class="max-w-3xl mx-auto grid grid-cols-5 gap-1">
+      <div id="bottom-nav-items" class="max-w-3xl mx-auto flex items-center justify-around gap-1">
         <!-- Nav buttons rendered dynamically based on role -->
       </div>
     </nav>
@@ -294,7 +294,6 @@
       off
     } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
-    // Official Production Firebase Config
     const firebaseConfig = {
       apiKey: "AIzaSyBdgAFyg62l6fvpKYmn4UV6LI59NIg1hrs",
       authDomain: "manager-store-and-staf.firebaseapp.com",
@@ -980,6 +979,7 @@
           email,
           role: "owner",
           status: "active",
+          canAccessInventory: true,
           createdAt: now
         }));
 
@@ -1075,6 +1075,19 @@
       state.meta = metaSnap.val() || { storeName: storeId, currency: "USD", plan: "trial" };
       state.activeTab = state.profile.role === "owner" ? "overview" : "shift";
 
+      // Listen to own member profile so permission/salary updates apply live
+      const selfRef = ref(db, `commercial_stores/${storeId}/members/${uid}`);
+      onValue(selfRef, snap => {
+        if (snap.exists()) {
+          state.profile = snap.val();
+          if (state.profile.role !== "owner" && state.activeTab === "inventory" && !hasInventoryAccess()) {
+            state.activeTab = "shift";
+          }
+          renderApp();
+        }
+      });
+      state.listeners.push(selfRef);
+
       const invRef = ref(db, `commercial_stores/${storeId}/inventory`);
       onValue(invRef, snap => {
         state.inventory = snap.val() || {};
@@ -1124,6 +1137,12 @@
       renderApp();
     }
 
+    function hasInventoryAccess() {
+      if (!state.profile) return false;
+      if (state.profile.role === "owner") return true;
+      return Boolean(state.profile.canAccessInventory);
+    }
+
     window.handleLogout = async function() {
       detachListeners();
       await signOut(auth);
@@ -1140,6 +1159,15 @@
     };
 
     window.switchTab = function(tab) {
+      if (tab === "inventory" && state.profile?.role !== "owner" && !hasInventoryAccess()) {
+        showToast(
+          state.lang === "ar"
+            ? "صلاحية الدخول للمخزون غير مفعّلة لحسابك"
+            : "Inventory access is not enabled for your account",
+          "error"
+        );
+        return;
+      }
       state.activeTab = tab;
       renderApp();
     };
@@ -1147,6 +1175,7 @@
     function renderApp() {
       if (!state.profile || !state.meta) return;
       const isOwner = state.profile.role === "owner";
+      const canInv = hasInventoryAccess();
 
       document.getElementById("header-store-name").textContent = state.meta.storeName;
       document.getElementById("header-store-id").textContent = state.storeId;
@@ -1163,7 +1192,7 @@
         : [
             { id: "shift", icon: "clock", label: t("navShift") },
             { id: "tasks", icon: "check-square", label: t("navTasks") },
-            { id: "inventory", icon: "package-search", label: t("navInventory") },
+            ...(canInv ? [{ id: "inventory", icon: "package-search", label: t("navInventory") }] : []),
             { id: "logs", icon: "history", label: t("navLogs") },
             { id: "settings", icon: "user", label: t("navSettings") }
           ];
@@ -1172,7 +1201,7 @@
       navContainer.innerHTML = navItems.map(item => {
         const active = state.activeTab === item.id;
         return `
-          <button type="button" onclick="switchTab('${item.id}')" class="flex flex-col items-center justify-center py-1.5 rounded-xl transition ${active ? "text-indigo-600 bg-indigo-50/80 font-bold" : "text-slate-500 hover:text-slate-800"}">
+          <button type="button" onclick="switchTab('${item.id}')" class="flex-1 flex flex-col items-center justify-center py-1.5 rounded-xl transition ${active ? "text-indigo-600 bg-indigo-50/80 font-bold" : "text-slate-500 hover:text-slate-800"}">
             <i data-lucide="${item.icon}" class="w-5 h-5 mb-0.5"></i>
             <span class="text-[10px] truncate max-w-full">${item.label}</span>
           </button>
@@ -1183,14 +1212,28 @@
       if (state.activeTab === "overview" && isOwner) {
         main.innerHTML = renderOwnerOverview();
       } else if (state.activeTab === "shift" && !isOwner) {
-        main.innerHTML = `<div id="employee-live-tracker-panel"></div>`;
+        main.innerHTML = `
+          <div id="employee-live-tracker-panel"></div>
+          <div id="employee-salary-summary-panel"></div>
+          <div id="employee-shift-history-panel"></div>
+        `;
         if (typeof renderEmployeeTrackerUI === "function") {
           renderEmployeeTrackerUI();
         }
+        renderEmployeeSalaryAndHistory();
       } else if (state.activeTab === "tasks" && !isOwner) {
         main.innerHTML = renderTasksSection(false);
       } else if (state.activeTab === "inventory") {
-        main.innerHTML = renderInventorySection(isOwner);
+        if (!canInv) {
+          main.innerHTML = `
+            <div class="bg-white rounded-3xl p-8 text-center border border-slate-100 space-y-2">
+              <p class="text-sm font-extrabold text-rose-600">${state.lang === "ar" ? "غير مصرح بالدخول إلى المخزون" : "Inventory Access Restricted"}</p>
+              <p class="text-xs text-slate-500">${state.lang === "ar" ? "اطلب من مدير المتجر تفعيل صلاحية المخزون لحسابك." : "Ask your store manager to enable inventory access."}</p>
+            </div>
+          `;
+        } else {
+          main.innerHTML = renderInventorySection(isOwner);
+        }
       } else if (state.activeTab === "logs") {
         main.innerHTML = renderLogsSection();
       } else if (state.activeTab === "staff" && isOwner) {
@@ -1201,6 +1244,214 @@
 
       lucide.createIcons();
     }
+
+    function computePayForRange(member, attRoot, staffUid, startStr, endStr) {
+      const arabicDays = ["الاحد", "الاثنين", "الثلاثاء", "الاربعاء", "الخميس", "الجمعة", "السبت"];
+      const payRate = Number((member && member.payRate) || 0);
+      const payType = (member && member.payType) || "monthly";
+      const otMult = Number((member && member.overtimeMultiplier) || 1);
+
+      const sParts = (startStr || "").split("-").map(Number);
+      const eParts = (endStr || "").split("-").map(Number);
+      if (sParts.length !== 3 || eParts.length !== 3) {
+        return { error: "يرجى اختيار تاريخ بداية ونهاية صحيح" };
+      }
+
+      let cur = Date.UTC(sParts[0], sParts[1] - 1, sParts[2]);
+      const end = Date.UTC(eParts[0], eParts[1] - 1, eParts[2]);
+      if (isNaN(cur) || isNaN(end) || end < cur) {
+        return { error: "تاريخ النهاية يجب أن يكون بعد أو مساوياً لتاريخ البداية" };
+      }
+
+      const staffDirectAtt = (attRoot && typeof attRoot[staffUid] === "object") ? attRoot[staffUid] : null;
+
+      function extractSeconds(rec) {
+        if (!rec || typeof rec !== "object") return 0;
+        if (rec.totalSeconds !== undefined && rec.totalSeconds !== null) return Math.max(0, Number(rec.totalSeconds) || 0);
+        if (rec.seconds !== undefined && rec.seconds !== null) return Math.max(0, Number(rec.seconds) || 0);
+        if (rec.totalMinutes !== undefined && rec.totalMinutes !== null) return Math.max(0, (Number(rec.totalMinutes) || 0) * 60);
+        if (rec.minutes !== undefined && rec.minutes !== null) return Math.max(0, (Number(rec.minutes) || 0) * 60);
+        if (rec.hours !== undefined && rec.hours !== null) return Math.max(0, (Number(rec.hours) || 0) * 3600);
+        return 0;
+      }
+
+      let baseHourly = payRate;
+      if (payType === "weekly") baseHourly = payRate / 48;
+      if (payType === "monthly") baseHourly = payRate / 240;
+
+      const regularCapSeconds = 8 * 3600;
+      let grandTotal = 0;
+      let grandSeconds = 0;
+      const days = [];
+
+      while (cur <= end) {
+        const d = new Date(cur);
+        const yyyy = d.getUTCFullYear();
+        const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
+        const dd = String(d.getUTCDate()).padStart(2, "0");
+        const dateStr = `${yyyy}-${mm}-${dd}`;
+
+        const dayObj = attRoot[dateStr];
+        const rec = (dayObj && typeof dayObj === "object") ? dayObj[staffUid] : null;
+
+        let daySec = 0;
+        if (rec) {
+          daySec = extractSeconds(rec);
+        } else if (staffDirectAtt) {
+          const directSec = extractSeconds(staffDirectAtt);
+          const recDateRaw = staffDirectAtt.date || staffDirectAtt.lastDate || staffDirectAtt.day || "";
+          const recDate = typeof recDateRaw === "string" ? recDateRaw.slice(0, 10) : "";
+
+          if (recDate) {
+            if (recDate === dateStr) daySec = directSec;
+          } else if (startStr === endStr || dateStr === endStr) {
+            daySec = directSec;
+          }
+        }
+
+        daySec = Math.max(0, Number(daySec || 0));
+        grandSeconds += daySec;
+
+        const regSec = Math.min(daySec, regularCapSeconds);
+        const otSec = Math.max(0, daySec - regularCapSeconds);
+
+        let regPay = 0;
+        if (payType === "hourly") {
+          regPay = (regSec / 3600) * payRate;
+        } else if (payType === "weekly") {
+          regPay = (regSec / regularCapSeconds) * (payRate / 6);
+        } else {
+          regPay = (regSec / regularCapSeconds) * (payRate / 30);
+        }
+
+        const otPay = (otSec / 3600) * baseHourly * otMult;
+        const dayPay = regPay + otPay;
+        grandTotal += dayPay;
+
+        days.push({
+          dayName: arabicDays[d.getUTCDay()] || "",
+          shortDate: `${d.getUTCDate()}/${d.getUTCMonth() + 1}`,
+          daySec,
+          dayPay
+        });
+
+        cur += 86400000;
+      }
+
+      return { grandTotal, grandSeconds, days, payRate, payType, otMult };
+    }
+
+    function renderEmployeeSalaryAndHistory() {
+      const salPanel = document.getElementById("employee-salary-summary-panel");
+      const histPanel = document.getElementById("employee-shift-history-panel");
+      if (!salPanel || !histPanel) return;
+
+      const uid = state.profile && state.profile.uid;
+      if (!uid) return;
+
+      const now = new Date();
+      const yyyy = now.getFullYear();
+      const mm = String(now.getMonth() + 1).padStart(2, "0");
+      const dd = String(now.getDate()).padStart(2, "0");
+      const today = `${yyyy}-${mm}-${dd}`;
+      const firstDay = `${yyyy}-${mm}-01`;
+
+      const payTypeLabels = {
+        hourly: state.lang === "ar" ? "بالساعة" : "Hourly",
+        weekly: state.lang === "ar" ? "أسبوعي" : "Weekly",
+        monthly: state.lang === "ar" ? "شهري" : "Monthly"
+      };
+
+      const member = state.profile || {};
+      const payTypeLabel = payTypeLabels[member.payType || "monthly"] || (member.payType || "monthly");
+      const payRateVal = Number(member.payRate || 0);
+
+      salPanel.innerHTML = `
+        <div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="text-xs font-extrabold text-slate-800">${state.lang === "ar" ? "راتبي والمستحق" : "My Salary & Earnings"}</h3>
+            <span class="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700">
+              ${payTypeLabel}: ${formatMoney(payRateVal)}
+            </span>
+          </div>
+
+          <div class="grid grid-cols-2 gap-2.5">
+            <div>
+              <label class="block text-[11px] font-bold text-slate-500 mb-1">${state.lang === "ar" ? "من تاريخ" : "From"}</label>
+              <input type="date" id="emp-sal-start" value="${firstDay}" onchange="refreshEmployeeSalaryCalc()" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs" />
+            </div>
+            <div>
+              <label class="block text-[11px] font-bold text-slate-500 mb-1">${state.lang === "ar" ? "إلى تاريخ" : "To"}</label>
+              <input type="date" id="emp-sal-end" value="${today}" onchange="refreshEmployeeSalaryCalc()" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs" />
+            </div>
+          </div>
+
+          <div id="emp-sal-box" class="rounded-2xl bg-slate-50 border border-slate-100 p-3 text-xs font-mono text-slate-800"></div>
+        </div>
+      `;
+
+      const att = (state.attendance && state.attendance[uid]) || {};
+      const historyObj = (att && att.history && typeof att.history === "object") ? att.history : {};
+      const historyList = Object.values(historyObj).sort((a, b) => (b.ts || 0) - (a.ts || 0));
+
+      const actionLabels = {
+        start_work: state.lang === "ar" ? "بدء / استئناف العمل" : "Clock In / Resume",
+        start_break: state.lang === "ar" ? "بدء استراحة" : "Start Break",
+        end_work: state.lang === "ar" ? "وقف العمل" : "Clock Out"
+      };
+
+      histPanel.innerHTML = `
+        <div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm space-y-2.5">
+          <h3 class="text-xs font-extrabold text-slate-800">${state.lang === "ar" ? "سجل دوامي" : "My Shift History"} (${historyList.length})</h3>
+          ${historyList.length === 0 ? `
+            <p class="text-xs text-slate-400 text-center py-3">${t("noData")}</p>
+          ` : `
+            <div class="max-h-60 overflow-y-auto space-y-1.5">
+              ${historyList.map(h => {
+                const dt = h.ts ? new Date(h.ts) : null;
+                const timeStr = dt && !isNaN(dt.getTime()) ? dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—";
+                const dateStr = dt && !isNaN(dt.getTime()) ? `${dt.getDate()}/${dt.getMonth() + 1}` : "";
+                return `
+                  <div class="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 border border-slate-100 text-xs">
+                    <span class="font-bold text-slate-800">${actionLabels[h.action] || h.action || "حركة"}</span>
+                    <span class="font-mono text-[11px] text-slate-500" dir="ltr">${dateStr} • ${timeStr}</span>
+                  </div>
+                `;
+              }).join("")}
+            </div>
+          `}
+        </div>
+      `;
+
+      window.refreshEmployeeSalaryCalc();
+    }
+
+    window.refreshEmployeeSalaryCalc = function() {
+      const box = document.getElementById("emp-sal-box");
+      if (!box) return;
+      const uid = state.profile && state.profile.uid;
+      if (!uid) return;
+
+      const sVal = (document.getElementById("emp-sal-start") && document.getElementById("emp-sal-start").value) || "";
+      const eVal = (document.getElementById("emp-sal-end") && document.getElementById("emp-sal-end").value) || "";
+      const calc = computePayForRange(state.profile, state.attendance || {}, uid, sVal, eVal);
+
+      if (calc.error) {
+        box.innerHTML = `<div class="text-rose-600 font-bold">${calc.error}</div>`;
+        return;
+      }
+
+      const totalHMS = formatDurationHMS(calc.grandSeconds);
+      const roundedTotal = Number(calc.grandTotal.toFixed(2));
+      const totalFormatted = Number.isInteger(roundedTotal) ? String(roundedTotal) : roundedTotal.toFixed(2);
+
+      box.innerHTML = `
+        <div class="flex items-center justify-between">
+          <span>${state.lang === "ar" ? "إجمالي الوقت:" : "Total Time:"} <b dir="ltr">${totalHMS}</b></span>
+          <span class="text-sm font-extrabold text-emerald-700" dir="ltr">${totalFormatted} ${state.meta?.currency || ""}</span>
+        </div>
+      `;
+    };
 
     function renderOwnerOverview() {
       const items = Object.values(state.inventory);
@@ -1620,13 +1871,18 @@
                 ? `<span class="px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 text-[10px] font-bold">${t("onBreak")}</span>`
                 : `<span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 text-[10px] font-bold">${t("offShift")}</span>`;
 
+              const invBadge = m.role === "owner" || m.canAccessInventory
+                ? `<span class="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[10px] font-bold">${state.lang === "ar" ? "مخزون ✓" : "Stock ✓"}</span>`
+                : `<span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-400 text-[10px] font-bold">${state.lang === "ar" ? "مخزون ✕" : "Stock ✕"}</span>`;
+
               const hrs = (totalSec / 3600).toFixed(2);
               return `
                 <div class="w-full px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-between gap-2">
                   <div class="min-w-0 flex-1">
-                    <div class="flex items-center gap-2">
+                    <div class="flex items-center gap-1.5 flex-wrap">
                       <span class="font-bold text-xs text-slate-900 truncate">${m.name}</span>
                       ${statusBadge}
+                      ${invBadge}
                     </div>
                     <p class="text-[11px] text-slate-500 mt-0.5 truncate">${m.email} • ${hrs}h</p>
                   </div>
@@ -1660,7 +1916,6 @@
       `;
     }
 
-    // تعديل ساعات الدوام للموظف من الإدارة
     window.openEditAttendanceModal = function(uid) {
       const member = (state.members && state.members[uid]) || {};
       const att = (state.attendance && state.attendance[uid]) || {};
@@ -1760,6 +2015,11 @@
             <p id="staff-pass-error" class="hidden text-xs text-red-600 font-medium mt-1">كلمة المرور يجب أن تكون 6 أحرف أو أرقام على الأقل</p>
           </div>
 
+          <label class="flex items-center justify-between p-3 rounded-2xl bg-slate-50 border border-slate-200 cursor-pointer">
+            <span class="text-xs font-bold text-slate-700">${state.lang === "ar" ? "السماح بالدخول إلى المخزون" : "Allow Inventory Access"}</span>
+            <input type="checkbox" id="staff-can-inv" class="w-4 h-4 accent-indigo-600" />
+          </label>
+
           <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">Create Staff Account</button>
         </form>
       `);
@@ -1795,6 +2055,7 @@
       const name = document.getElementById("staff-name").value.trim();
       const email = document.getElementById("staff-email").value.trim();
       const pass = document.getElementById("staff-pass").value;
+      const canAccessInventory = Boolean(document.getElementById("staff-can-inv")?.checked);
 
       const cleanEmail = email.trim();
       const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -1827,6 +2088,7 @@
           email,
           role: "staff",
           status: "active",
+          canAccessInventory,
           createdAt: Date.now()
         }));
 
@@ -1847,6 +2109,7 @@
       const currentPayRate = member.payRate ?? "";
       const currentPayType = member.payType || "monthly";
       const currentOtMult = String(member.overtimeMultiplier ?? "1.5");
+      const canAccessInventory = Boolean(member.canAccessInventory);
 
       openModal(
         "تعديل بيانات الموظف",
@@ -1862,6 +2125,10 @@
               <option value="inactive" ${currentStatus === "inactive" ? "selected" : ""}>معطّل (inactive)</option>
             </select>
           </div>
+          <label class="flex items-center justify-between p-3 rounded-2xl bg-slate-50 border border-slate-200 cursor-pointer">
+            <span class="text-xs font-bold text-slate-700">${state.lang === "ar" ? "صلاحية الدخول للمخزون" : "Inventory Access Permission"}</span>
+            <input type="checkbox" id="edit-staff-can-inv" ${canAccessInventory ? "checked" : ""} class="w-4 h-4 accent-indigo-600">
+          </label>
           <div class="grid grid-cols-2 gap-3">
             <div>
               <label class="block text-xs font-bold text-slate-600 mb-1">قيمة الأجر</label>
@@ -1894,6 +2161,7 @@
       e.preventDefault();
       const newName = document.getElementById("edit-staff-name").value.trim();
       const newStatus = document.getElementById("edit-staff-status").value;
+      const canAccessInventory = Boolean(document.getElementById("edit-staff-can-inv")?.checked);
       const rawPayRate = document.getElementById("edit-staff-pay-rate").value;
       const newPayRate = rawPayRate === "" ? 0 : Number(rawPayRate);
       const newPayType = document.getElementById("edit-staff-pay-type").value;
@@ -1907,6 +2175,7 @@
           update(ref(db, `commercial_stores/${storeId}/members/${staffUid}`), {
             name: newName,
             status: newStatus,
+            canAccessInventory,
             payRate: isNaN(newPayRate) ? 0 : newPayRate,
             payType: newPayType,
             overtimeMultiplier: newOtMult,
@@ -2000,41 +2269,15 @@
       if (!resBox) return;
 
       try {
-        const arabicDays = ["الاحد", "الاثنين", "الثلاثاء", "الاربعاء", "الخميس", "الجمعة", "السبت"];
         const membersObj = (state && state.members) ? state.members : {};
         const member = membersObj[staffUid] || {};
-        const payRate = Number(member.payRate || 0);
-        const payType = member.payType || "monthly";
-        const otMult = Number(member.overtimeMultiplier || 1);
-
         const startVal = (document.getElementById("sal-start") && document.getElementById("sal-start").value) || "";
         const endVal = (document.getElementById("sal-end") && document.getElementById("sal-end").value) || "";
 
-        const sParts = startVal.split("-").map(Number);
-        const eParts = endVal.split("-").map(Number);
-        if (sParts.length !== 3 || eParts.length !== 3) {
-          resBox.innerHTML = `<div class="text-rose-600 font-bold">يرجى اختيار تاريخ بداية ونهاية صحيح</div>`;
+        const calc = computePayForRange(member, state.attendance || {}, staffUid, startVal, endVal);
+        if (calc.error) {
+          resBox.innerHTML = `<div class="text-rose-600 font-bold">${calc.error}</div>`;
           return;
-        }
-
-        let cur = Date.UTC(sParts[0], sParts[1] - 1, sParts[2]);
-        const end = Date.UTC(eParts[0], eParts[1] - 1, eParts[2]);
-        if (isNaN(cur) || isNaN(end) || end < cur) {
-          resBox.innerHTML = `<div class="text-rose-600 font-bold">تاريخ النهاية يجب أن يكون بعد أو مساوياً لتاريخ البداية</div>`;
-          return;
-        }
-
-        const attRoot = (state && state.attendance) ? state.attendance : {};
-        const staffDirectAtt = (attRoot && typeof attRoot[staffUid] === "object") ? attRoot[staffUid] : null;
-
-        function extractSeconds(rec) {
-          if (!rec || typeof rec !== "object") return 0;
-          if (rec.totalSeconds !== undefined && rec.totalSeconds !== null) return Math.max(0, Number(rec.totalSeconds) || 0);
-          if (rec.seconds !== undefined && rec.seconds !== null) return Math.max(0, Number(rec.seconds) || 0);
-          if (rec.totalMinutes !== undefined && rec.totalMinutes !== null) return Math.max(0, (Number(rec.totalMinutes) || 0) * 60);
-          if (rec.minutes !== undefined && rec.minutes !== null) return Math.max(0, (Number(rec.minutes) || 0) * 60);
-          if (rec.hours !== undefined && rec.hours !== null) return Math.max(0, (Number(rec.hours) || 0) * 3600);
-          return 0;
         }
 
         function formatHMS(totalSec) {
@@ -2045,78 +2288,19 @@
           return `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}h`;
         }
 
-        let baseHourly = payRate;
-        if (payType === "weekly") baseHourly = payRate / 48;
-        if (payType === "monthly") baseHourly = payRate / 240;
-
-        const regularCapSeconds = 8 * 3600;
-        let grandTotal = 0;
-        let grandSeconds = 0;
-        const rows = [];
-
-        while (cur <= end) {
-          const d = new Date(cur);
-          const yyyy = d.getUTCFullYear();
-          const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
-          const dd = String(d.getUTCDate()).padStart(2, "0");
-          const dateStr = `${yyyy}-${mm}-${dd}`;
-
-          const dayObj = attRoot[dateStr];
-          const rec = (dayObj && typeof dayObj === "object") ? dayObj[staffUid] : null;
-
-          let daySec = 0;
-          if (rec) {
-            daySec = extractSeconds(rec);
-          } else if (staffDirectAtt) {
-            const directSec = extractSeconds(staffDirectAtt);
-            const recDateRaw = staffDirectAtt.date || staffDirectAtt.lastDate || staffDirectAtt.day || "";
-            const recDate = typeof recDateRaw === "string" ? recDateRaw.slice(0, 10) : "";
-
-            if (recDate) {
-              if (recDate === dateStr) daySec = directSec;
-            } else if (startVal === endVal || dateStr === endVal) {
-              daySec = directSec;
-            }
-          }
-
-          daySec = Math.max(0, Number(daySec || 0));
-          grandSeconds += daySec;
-
-          const regSec = Math.min(daySec, regularCapSeconds);
-          const otSec = Math.max(0, daySec - regularCapSeconds);
-
-          let regPay = 0;
-          if (payType === "hourly") {
-            regPay = (regSec / 3600) * payRate;
-          } else if (payType === "weekly") {
-            regPay = (regSec / regularCapSeconds) * (payRate / 6);
-          } else {
-            regPay = (regSec / regularCapSeconds) * (payRate / 30);
-          }
-
-          const otPay = (otSec / 3600) * baseHourly * otMult;
-          const dayPay = regPay + otPay;
-          grandTotal += dayPay;
-
-          const dayName = arabicDays[d.getUTCDay()] || "";
-          const shortDate = `${d.getUTCDate()}/${d.getUTCMonth() + 1}`;
-          const timeStr = formatHMS(daySec);
-
-          const roundedDay = Number(dayPay.toFixed(2));
+        const rows = calc.days.map(r => {
+          const roundedDay = Number(r.dayPay.toFixed(2));
           const payNum = Number.isInteger(roundedDay) ? String(roundedDay) : roundedDay.toFixed(2);
-
-          rows.push(`
+          return `
             <div dir="ltr" class="flex items-center justify-between py-0.5 border-b border-slate-100 last:border-b-0">
-              <span>${dayName} ${shortDate} ${timeStr}</span>
-              <b>= ${payNum} JD</b>
+              <span>${r.dayName} ${r.shortDate} ${formatHMS(r.daySec)}</span>
+              <b>= ${payNum} ${state.meta?.currency || ""}</b>
             </div>
-          `);
+          `;
+        });
 
-          cur += 86400000;
-        }
-
-        const totalTimeStr = formatHMS(grandSeconds);
-        const roundedTotal = Number(grandTotal.toFixed(2));
+        const totalTimeStr = formatHMS(calc.grandSeconds);
+        const roundedTotal = Number(calc.grandTotal.toFixed(2));
         const totalFormatted = Number.isInteger(roundedTotal) ? String(roundedTotal) : roundedTotal.toFixed(2);
 
         resBox.innerHTML = `
@@ -2125,7 +2309,7 @@
           </div>
           <div dir="ltr" class="pt-2 border-t border-slate-200 flex items-center justify-between text-sm font-bold text-emerald-700">
             <span>المجموع (${totalTimeStr})</span>
-            <span>= ${totalFormatted} JD</span>
+            <span>= ${totalFormatted} ${state.meta?.currency || ""}</span>
           </div>
         `;
       } catch (err) {
@@ -2142,6 +2326,9 @@
             <p><span class="font-bold">${state.lang === "ar" ? "الاسم:" : "Name:"}</span> ${state.profile?.name || "—"}</p>
             <p><span class="font-bold">${state.lang === "ar" ? "البريد:" : "Email:"}</span> ${state.profile?.email || "—"}</p>
             <p><span class="font-bold">Store ID:</span> <span class="font-mono">${state.storeId}</span></p>
+            ${!isOwner ? `
+              <p><span class="font-bold">${state.lang === "ar" ? "صلاحية المخزون:" : "Inventory Access:"}</span> ${hasInventoryAccess() ? (state.lang === "ar" ? "مفعّلة" : "Enabled") : (state.lang === "ar" ? "غير مفعّلة" : "Disabled")}</p>
+            ` : ""}
           </div>
 
           <div class="pt-2 border-t border-slate-100 space-y-2">
@@ -2186,13 +2373,6 @@
       const m = Math.floor((s % 3600) / 60);
       const r = s % 60;
       return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
-    }
-
-    function formatDateTimeShort(val) {
-      if (!val) return "—";
-      const d = new Date(val);
-      if (isNaN(d.getTime())) return String(val);
-      return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
     }
 
     function getCurrentEmployeeRecord() {
@@ -2315,7 +2495,7 @@
       if (!uid) return;
 
       const now = Date.now();
-      const current = state.attendance[uid] || { status: "off", totalSeconds: 0, totalMinutes: 0 };
+      const current = state.attendance[uid] || { status: "off", totalSeconds: 0, totalMinutes: 0, history: {} };
       const prevStatus = current.status || "off";
       let totalSeconds = Number(current.totalSeconds ?? ((current.totalMinutes || 0) * 60)) || 0;
 
@@ -2323,10 +2503,17 @@
         totalSeconds += Math.max(0, Math.floor((now - Number(current.lastCheckIn)) / 1000));
       }
 
+      const historyEntryId = `h_${now}_${Math.random().toString(36).slice(2, 6)}`;
+      const nextHistory = {
+        ...(current.history && typeof current.history === "object" ? current.history : {}),
+        [historyEntryId]: { action, ts: now, totalSeconds }
+      };
+
       let nextPayload = {
         totalSeconds,
         totalMinutes: Math.floor(totalSeconds / 60),
-        updatedAt: now
+        updatedAt: now,
+        history: nextHistory
       };
 
       if (action === "start_work") {
@@ -2356,11 +2543,13 @@
       }
 
       renderEmployeeTrackerUI();
+      renderEmployeeSalaryAndHistory();
     };
 
     setInterval(() => {
       if (state.profile && state.profile.role !== "owner" && state.activeTab === "shift") {
         renderEmployeeTrackerUI();
+        refreshEmployeeSalaryCalc();
       }
     }, 1000);
 
