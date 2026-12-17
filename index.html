@@ -2242,12 +2242,6 @@ const logRowsHtml = logs.length
     staffLiveTimerInterval = setInterval(renderEmployeeTrackerUI, 1000);
   }
 
-  function startEmployeeTrackerLoop() {
-    if (staffLiveTimerInterval) clearInterval(staffLiveTimerInterval);
-    renderEmployeeTrackerUI();
-    staffLiveTimerInterval = setInterval(renderEmployeeTrackerUI, 1000);
-  }
-
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", startEmployeeTrackerLoop);
   } else {
