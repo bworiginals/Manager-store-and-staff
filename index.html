@@ -854,12 +854,17 @@
 
       openModal(`Daily Timesheet ${memberName ? "— " + memberName : ""}`, `
         <div class="space-y-4">
-          <div class="flex items-center justify-between bg-slate-50 rounded-2xl p-3 border border-slate-100">
-            <div>
-              <p class="text-xs font-extrabold text-slate-900">${memberName || state.profile?.name || ""}</p>
-              <p class="text-[11px] text-slate-500">${memberJobTitle ? memberJobTitle + " • " : ""}${canEdit ? "إدارة وتعديل أوقات الدوام" : "عرض فقط"}</p>
+          <div class="flex items-center justify-between gap-2 bg-slate-50 rounded-2xl p-3 border border-slate-100">
+            <div class="min-w-0">
+              <p class="text-xs font-extrabold text-slate-900 truncate">${memberName || state.profile?.name || ""}</p>
+              <p class="text-[11px] text-slate-500 truncate">${memberJobTitle ? memberJobTitle + " • " : ""}${canEdit ? "إدارة وتعديل أوقات الدوام" : "عرض فقط"}</p>
             </div>
-            ${canEdit ? `<button type="button" onclick="openAddEntryModal('${uid}', '${safeName}')" class="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold">+ إضافة حركة</button>` : ""}
+            ${canEdit ? `
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button type="button" onclick="openExportSingleStaffPayrollModal('${uid}', '${safeName}')" class="px-2.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">CSV</button>
+                <button type="button" onclick="openAddEntryModal('${uid}', '${safeName}')" class="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold">+ إضافة حركة</button>
+              </div>
+            ` : ""}
           </div>
 
           <div class="grid grid-cols-2 gap-2.5 text-xs font-mono">
@@ -1955,10 +1960,51 @@
       return `"${s.replace(/"/g, '""')}"`;
     }
 
+    window.togglePayrollSelectAll = function(checked) {
+      document.querySelectorAll(".payroll-staff-cb").forEach(cb => {
+        cb.checked = Boolean(checked);
+      });
+      updatePayrollSelectedCount();
+    };
+
+    window.updatePayrollSelectedCount = function() {
+      const all = document.querySelectorAll(".payroll-staff-cb");
+      const selected = document.querySelectorAll(".payroll-staff-cb:checked");
+      const countEl = document.getElementById("payroll-selected-count");
+      const allBtn = document.getElementById("payroll-select-all-btn");
+      if (countEl) countEl.textContent = `${selected.length} / ${all.length}`;
+      if (allBtn) {
+        const allChecked = all.length > 0 && selected.length === all.length;
+        allBtn.textContent = allChecked ? "إلغاء تحديد الكل" : "تحديد الكل";
+        allBtn.dataset.checked = allChecked ? "1" : "0";
+      }
+    };
+
     window.openExportPayrollModal = function() {
       if (!isOwner()) return;
       const { start, end } = getDefaultPayrollRange();
-      openModal("تصدير رواتب جميع الموظفين (CSV)", `
+      const members = Object.values(state.members || {});
+
+      const staffListHtml = members.length === 0
+        ? `<p class="text-center text-slate-400 py-4">${t("noData")}</p>`
+        : members.map(m => {
+            const jobText = m.jobTitle ? ` • ${m.jobTitle}` : "";
+            const roleText = m.role === "owner" ? t("ownerRole") : t("staffRole");
+            return `
+              <label class="flex items-center justify-between gap-2.5 p-2.5 rounded-xl bg-white border border-slate-200 cursor-pointer hover:border-indigo-300 transition">
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <input type="checkbox" value="${m.uid}" checked onchange="updatePayrollSelectedCount()" class="payroll-staff-cb w-4 h-4 accent-emerald-600 rounded shrink-0" />
+                  <div class="min-w-0">
+                    <p class="font-bold text-slate-900 truncate">${m.name || m.uid}</p>
+                    <p class="text-[10px] text-slate-500 truncate">${roleText}${jobText}</p>
+                  </div>
+                </div>
+                <span class="text-[10px] font-mono text-slate-500 shrink-0">${Number(m.payRate || 0).toFixed(2)} (${m.payType || "monthly"})</span>
+              </label>
+            `;
+          }).join("");
+
+      openModal("تصدير رواتب الموظفين (CSV)", `
         <form onsubmit="exportAllStaffPayrollCSV(event)" class="space-y-3.5 text-xs">
           <div class="grid grid-cols-2 gap-2.5">
             <div>
@@ -1967,7 +2013,7 @@
             </div>
             <div>
               <label class="block font-bold text-slate-700 mb-1">إلى تاريخ</label>
-              <input type="date" id="payroll-end" value="${end}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" />
+              <input type="date" id="payroll-end" value="${end}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" />
             </div>
           </div>
 
@@ -1981,18 +2027,39 @@
             </select>
           </div>
 
-          <div class="p-3 rounded-2xl bg-slate-50 border border-slate-100 text-[11px] text-slate-600">
-            سيتم تضمين جميع الموظفين المسجلين في المتجر مع نوع الأجر، الساعات، الإضافي، والراتب المستحق بعملة <b>${state.meta?.currency || "USD"}</b>.
+          <div class="space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-bold text-slate-700">الموظفون المطلوب تصديرهم (<span id="payroll-selected-count" class="font-mono text-emerald-700">${members.length} / ${members.length}</span>)</span>
+              <button
+                type="button"
+                id="payroll-select-all-btn"
+                data-checked="1"
+                onclick="togglePayrollSelectAll(this.dataset.checked !== '1')"
+                class="px-3 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-bold text-[11px] hover:bg-indigo-100 transition"
+              >
+                إلغاء تحديد الكل
+              </button>
+            </div>
+            <div class="max-h-52 overflow-y-auto space-y-1.5 p-2 rounded-2xl bg-slate-50 border border-slate-100">
+              ${staffListHtml}
+            </div>
           </div>
 
           <button type="submit" class="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm">تنزيل ملف الرواتب CSV</button>
         </form>
       `);
+      updatePayrollSelectedCount();
     };
 
     window.exportAllStaffPayrollCSV = async function(e) {
       e.preventDefault();
       if (!isOwner()) return;
+
+      const selectedUids = Array.from(document.querySelectorAll(".payroll-staff-cb:checked")).map(cb => cb.value);
+      if (selectedUids.length === 0) {
+        showToast("اختر موظفاً واحداً على الأقل للتصدير", "error");
+        return;
+      }
 
       const startStr = document.getElementById("payroll-start")?.value;
       const endStr = document.getElementById("payroll-end")?.value;
@@ -2006,7 +2073,7 @@
       }
 
       const currency = state.meta?.currency || "USD";
-      const members = Object.values(state.members || {});
+      const members = selectedUids.map(uid => state.members?.[uid]).filter(Boolean);
       const headers = [
         "Store ID",
         "Store Name",
@@ -2081,7 +2148,116 @@
       } catch (_) {}
 
       closeModal();
-      showToast("تم تنزيل ملف رواتب جميع الموظفين", "success");
+      showToast(`تم تنزيل ملف رواتب (${members.length}) موظف`, "success");
+    };
+
+    window.openExportSingleStaffPayrollModal = function(uid, memberName = "") {
+      if (!isOwner()) return;
+      const member = state.members?.[uid];
+      if (!member) return;
+      const displayName = memberName || member.name || uid;
+      const safeName = displayName.replace(/'/g, "\\'");
+      const { start, end } = getDefaultPayrollRange();
+
+      openModal(`تصدير راتب — ${displayName}`, `
+        <form onsubmit="exportSingleStaffPayrollCSV(event, '${uid}', '${safeName}')" class="space-y-3.5 text-xs">
+          <div class="grid grid-cols-2 gap-2.5">
+            <div>
+              <label class="block font-bold text-slate-700 mb-1">من تاريخ</label>
+              <input type="date" id="single-payroll-start" value="${start}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" />
+            </div>
+            <div>
+              <label class="block font-bold text-slate-700 mb-1">إلى تاريخ</label>
+              <input type="date" id="single-payroll-end" value="${end}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" />
+            </div>
+          </div>
+
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">معامل الإضافي (للموظفين بالساعة)</label>
+            <select id="single-payroll-ot-mult" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-bold">
+              <option value="1">1x</option>
+              <option value="1.25">1.25x</option>
+              <option value="1.5" selected>1.5x</option>
+              <option value="2">2x</option>
+            </select>
+          </div>
+
+          <button type="submit" class="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm">تنزيل راتب ${displayName} (CSV)</button>
+        </form>
+      `);
+    };
+
+    window.exportSingleStaffPayrollCSV = async function(e, uid, memberName = "") {
+      e.preventDefault();
+      if (!isOwner()) return;
+
+      const member = state.members?.[uid];
+      if (!member) return;
+
+      const startStr = document.getElementById("single-payroll-start")?.value;
+      const endStr = document.getElementById("single-payroll-end")?.value;
+      const overtimeMult = Number(document.getElementById("single-payroll-ot-mult")?.value || 1.5);
+
+      const startMs = new Date(`${startStr}T00:00:00`).getTime();
+      const endMs = new Date(`${endStr}T23:59:59.999`).getTime();
+      if (isNaN(startMs) || isNaN(endMs) || endMs < startMs) {
+        showToast("تأكد من صحة الفترة الزمنية", "error");
+        return;
+      }
+
+      const currency = state.meta?.currency || "USD";
+      const att = state.attendance?.[uid] || {};
+      const calc = calcMemberPayrollForRange(member, att, startMs, endMs, overtimeMult);
+
+      const headers = [
+        "Store ID", "Store Name", "From", "To", "Staff Name", "Role", "Job Title",
+        "Pay Type", "Pay Rate", "Worked Hours", "Regular Hours", "Overtime Hours",
+        "Base Pay", "Overtime Pay", "Total Pay", "Currency"
+      ];
+      const row = [
+        state.storeId,
+        state.meta?.storeName || "",
+        startStr,
+        endStr,
+        member.name || memberName || "",
+        member.role || "staff",
+        member.jobTitle || "",
+        member.payType || "monthly",
+        Number(member.payRate || 0).toFixed(2),
+        calc.workedHours,
+        calc.regularHours,
+        calc.overtimeHours,
+        calc.basePay,
+        calc.overtimePay,
+        calc.totalPay,
+        currency
+      ].map(escapeCsvCell).join(",");
+
+      const csvContent = "\uFEFF" + [headers.map(escapeCsvCell).join(","), row].join("\n");
+      const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+
+      const safeSlug = String(member.name || uid).replace(/[^\w\u0600-\u06FF-]+/g, "_");
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `payroll_${state.storeId}_${safeSlug}_${startStr}_to_${endStr}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+
+      try {
+        await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), {
+          type: "payroll_export_single",
+          itemName: member.name || memberName || uid,
+          user: state.profile?.name || "",
+          note: `تصدير راتب فردي (${startStr} → ${endStr}) • ${calc.totalPay} ${currency}`,
+          ts: Date.now()
+        }));
+      } catch (_) {}
+
+      closeModal();
+      showToast(`تم تنزيل راتب ${member.name || memberName}`, "success");
     };
 
     function renderStaffAndTasksOwner() {
@@ -2109,6 +2285,7 @@
               const jobBadge = m.jobTitle
                 ? `<span class="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[10px] font-bold">${m.jobTitle}</span>`
                 : "";
+              const safeName = (m.name || "").replace(/'/g, "\\'");
               return `
                 <div class="p-3 rounded-2xl bg-slate-50 border border-slate-100 flex items-center justify-between gap-2">
                   <div class="min-w-0">
@@ -2119,7 +2296,8 @@
                     <p class="text-[11px] text-slate-500 font-mono">In: ${formatTimeAMPM(sum.firstIn)} • Worked: ${formatHM(sum.workedSec)}</p>
                   </div>
                   <div class="flex items-center gap-1.5 shrink-0">
-                    <button type="button" onclick="openTimesheetModal('${m.uid}', '${(m.name || "").replace(/'/g, "\\'")}')" class="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-[11px] font-bold">Timesheet</button>
+                    <button type="button" onclick="openTimesheetModal('${m.uid}', '${safeName}')" class="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-[11px] font-bold">Timesheet</button>
+                    <button type="button" onclick="openExportSingleStaffPayrollModal('${m.uid}', '${safeName}')" class="px-2.5 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold">CSV</button>
                     <button type="button" onclick="openEditStaffModal('${m.uid}')" class="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 text-[11px] font-bold">تعديل</button>
                   </div>
                 </div>
