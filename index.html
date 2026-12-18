@@ -65,6 +65,7 @@
       padding-bottom: calc(var(--sab) + 4.5rem);
       -webkit-tap-highlight-color: transparent;
       overscroll-behavior-y: none;
+      overflow-x: hidden;
     }
     .font-ar { font-family: 'Cairo', sans-serif; }
     .font-en { font-family: 'Inter', sans-serif; }
@@ -91,7 +92,7 @@
 
   <!-- Side Drawer Backdrop & Panel -->
   <div id="drawer-backdrop" onclick="closeDrawer()" class="fixed inset-0 z-40 bg-slate-900/50 backdrop-blur-xs hidden transition-opacity"></div>
-  <aside id="side-drawer" class="fixed top-0 bottom-0 end-0 z-50 w-72 max-w-[82vw] bg-white shadow-2xl border-s border-slate-100 translate-x-full rtl:translate-x-full ltr:-translate-x-full transition-transform duration-200 flex flex-col" style="padding-top: var(--sat); padding-bottom: var(--sab);">
+  <aside id="side-drawer" class="fixed top-0 bottom-0 end-0 z-50 w-72 max-w-[82vw] bg-white shadow-2xl border-s border-slate-100 flex flex-col" style="padding-top: var(--sat); padding-bottom: var(--sab); transform: translateX(100%); transition: transform 0.2s ease;">
     <div class="p-4 border-b border-slate-100 flex items-center justify-between">
       <div class="min-w-0">
         <p id="drawer-store-name" class="text-sm font-extrabold text-slate-900 truncate">متجري</p>
@@ -435,14 +436,15 @@
       document.getElementById("drawer-user-info").textContent = `${state.profile?.name || ""} • ${state.profile?.role === "owner" ? t("ownerRole") : t("staffRole")}`;
       document.getElementById("drawer-backdrop").classList.remove("hidden");
       const drawer = document.getElementById("side-drawer");
-      drawer.classList.remove("translate-x-full", "rtl:translate-x-full", "ltr:-translate-x-full");
+      drawer.style.transform = "translateX(0)";
       lucide.createIcons();
     };
 
     window.closeDrawer = function() {
       document.getElementById("drawer-backdrop").classList.add("hidden");
       const drawer = document.getElementById("side-drawer");
-      drawer.classList.add("translate-x-full", "rtl:translate-x-full", "ltr:-translate-x-full");
+      const isRtl = document.documentElement.dir === "rtl";
+      drawer.style.transform = isRtl ? "translateX(100%)" : "translateX(-100%)";
     };
 
     window.openModal = function(title, htmlContent) {
@@ -476,6 +478,11 @@
       document.documentElement.dir = isAr ? "rtl" : "ltr";
       document.body.classList.toggle("font-ar", isAr);
       document.body.classList.toggle("font-en", !isAr);
+
+      const drawer = document.getElementById("side-drawer");
+      if (drawer && document.getElementById("drawer-backdrop").classList.contains("hidden")) {
+        drawer.style.transform = isAr ? "translateX(100%)" : "translateX(-100%)";
+      }
 
       const appName = t("appName");
       const iconChar = t("iconChar");
