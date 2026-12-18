@@ -365,7 +365,7 @@
         jobTitleLabel: "المسمى الوظيفي", jobTitlePlaceholder: "مثال: مدير، مسؤول، كاشير...",
         navOverview: "الرئيسية", navInventory: "المخزون", navLogs: "الحركات",
         navSubscriptions: "الاشتراكات", logoutBtn: "تسجيل الخروج",
-        navStaff: "الموظفون", navSettings: "الإعدادات", navShift: "دوامي", navTasks: "مهامي",
+        navTimesheets: "التايم شيت", navStaff: "الموظفون", navSettings: "الإعدادات", navShift: "دوامي", navTasks: "مهامي",
         staffTasksHeading: "مهام الموظفين", assignedToPrefix: "مهمة مسندة لـ",
         totalSkus: "إجمالي الأصناف", stockValue: "قيمة المخزون", activeStaff: "على رأس العمل",
         pendingTasks: "مهام غير منجزة", addItem: "إضافة صنف جديد",
@@ -391,7 +391,7 @@
         jobTitleLabel: "Job Title", jobTitlePlaceholder: "e.g. Manager, Supervisor, Cashier...",
         navOverview: "Home", navInventory: "Stock", navLogs: "Logs",
         navSubscriptions: "Subscriptions", logoutBtn: "Logout",
-        navStaff: "Staff", navSettings: "Settings", navShift: "My Shift", navTasks: "Tasks",
+        navTimesheets: "Timesheets", navStaff: "Staff", navSettings: "Settings", navShift: "My Shift", navTasks: "Tasks",
         staffTasksHeading: "Staff Tasks", assignedToPrefix: "Assigned to",
         totalSkus: "Total SKUs", stockValue: "Stock Value", activeStaff: "Active Staff",
         pendingTasks: "Pending Tasks", addItem: "Add Product",
@@ -834,7 +834,7 @@
         if (snap.exists()) {
           state.profile = snap.val();
           if (state.profile.role !== "owner") {
-            if (state.activeTab === "logs" || state.activeTab === "subscriptions") state.activeTab = "shift";
+            if (state.activeTab === "logs" || state.activeTab === "subscriptions" || state.activeTab === "timesheets") state.activeTab = "shift";
             if (state.activeTab === "inventory" && !hasInventoryAccess()) state.activeTab = "shift";
           }
           renderApp();
@@ -887,7 +887,7 @@
     };
 
     window.switchTab = function(tab) {
-      if ((tab === "logs" || tab === "subscriptions") && !isOwner()) {
+      if ((tab === "logs" || tab === "subscriptions" || tab === "timesheets") && !isOwner()) {
         showToast("هذا القسم مخصص لمدير المتجر فقط", "error");
         return;
       }
@@ -2866,8 +2866,6 @@
       const staffLimit = getStaffLimitByPlan(state.meta || {});
       const staffCount = getStaffCount();
       return `
-        ${renderTimesheetsBoardOwner()}
-
         <div class="bg-white rounded-3xl p-4 border border-slate-100 space-y-3">
           <div class="flex items-center justify-between gap-2 flex-wrap">
             <div>
@@ -2912,6 +2910,12 @@
             }).join("")}
           </div>
         </div>
+      `;
+    }
+
+    function renderTimesheetsTabOwner() {
+      return `
+        ${renderTimesheetsBoardOwner()}
         <div id="owner-leave-host">${renderOwnerLeaveRequestsSection()}</div>
         <div id="tasks-host">${renderTasksSection(true)}</div>
       `;
@@ -3089,6 +3093,7 @@
         ? [
             { id: "overview", icon: "layout-dashboard", label: t("navOverview") },
             { id: "inventory", icon: "package", label: t("navInventory") },
+            { id: "timesheets", icon: "clock", label: t("navTimesheets") },
             { id: "staff", icon: "users", label: t("navStaff") },
             { id: "settings", icon: "settings", label: t("navSettings") }
           ]
@@ -3111,6 +3116,7 @@
       else if (state.activeTab === "inventory") main.innerHTML = renderInventorySection(ownerMode);
       else if (state.activeTab === "logs" && ownerMode) main.innerHTML = renderLogsSection();
       else if (state.activeTab === "subscriptions" && ownerMode) main.innerHTML = renderSubscriptionsSection();
+      else if (state.activeTab === "timesheets" && ownerMode) main.innerHTML = renderTimesheetsTabOwner();
       else if (state.activeTab === "staff" && ownerMode) main.innerHTML = renderStaffAndTasksOwner();
       else if (state.activeTab === "settings") main.innerHTML = renderSettingsSection(ownerMode);
       else main.innerHTML = ownerMode ? renderOwnerOverview() : renderEmployeeShiftTab();
