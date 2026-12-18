@@ -344,9 +344,11 @@
         currencyLabel: "العملة", createStoreBtn: "إنشاء متجر وبدء التجربة (14 يوم)",
         privacyPolicy: "سياسة الخصوصية", termsOfUse: "شروط الاستخدام",
         ownerRole: "مدير المتجر", staffRole: "موظف",
+        jobTitleLabel: "المسمى الوظيفي", jobTitlePlaceholder: "مثال: مدير، مسؤول، كاشير...",
         navOverview: "الرئيسية", navInventory: "المخزون", navLogs: "الحركات",
         navSubscriptions: "الاشتراكات", logoutBtn: "تسجيل الخروج",
         navStaff: "الموظفون", navSettings: "الإعدادات", navShift: "دوامي", navTasks: "مهامي",
+        staffTasksHeading: "مهام الموظفين", assignedToPrefix: "مهمة مسندة لـ",
         totalSkus: "إجمالي الأصناف", stockValue: "قيمة المخزون", activeStaff: "على رأس العمل",
         pendingTasks: "مهام غير منجزة", addItem: "إضافة صنف جديد",
         searchPlaceholder: "بحث بالاسم أو الباركود...", stockIn: "إدخال (+)", stockOut: "صرف / بيع (-)",
@@ -354,7 +356,7 @@
         onShift: "في الوردية", onBreak: "في استراحة", offShift: "خارج الدوام",
         trialActive: "الفترة التجريبية نشطة", deleteAccount: "حذف الحساب نهائياً",
         timeoutError: "انتهت مهلة الاتصال بالخادم (8 ثوانٍ).", copiedStoreId: "تم نسخ رمز المتجر!",
-        noData: "لا توجد بيانات حالياً", markDone: "تم الإنجاز", undoDone: "إعادة فتح",
+        noData: "لا توجد بيانات حالياً", markDone: "تأكيد الإنجاز", undoDone: "إعادة فتح",
         assignedToAll: "جميع الموظفين", completedByLabel: "أنجزها",
         notDoneBadge: "غير منجزة", doneBadge: "منجزة", editTask: "تعديل", deleteTask: "حذف"
       },
@@ -368,9 +370,11 @@
         ownerNameLabel: "Manager Name", currencyLabel: "Currency",
         createStoreBtn: "Create Store & Start 14-Day Trial", privacyPolicy: "Privacy Policy",
         termsOfUse: "Terms of Use", ownerRole: "Owner", staffRole: "Staff",
+        jobTitleLabel: "Job Title", jobTitlePlaceholder: "e.g. Manager, Supervisor, Cashier...",
         navOverview: "Home", navInventory: "Stock", navLogs: "Logs",
         navSubscriptions: "Subscriptions", logoutBtn: "Logout",
         navStaff: "Staff", navSettings: "Settings", navShift: "My Shift", navTasks: "Tasks",
+        staffTasksHeading: "Staff Tasks", assignedToPrefix: "Assigned to",
         totalSkus: "Total SKUs", stockValue: "Stock Value", activeStaff: "Active Staff",
         pendingTasks: "Pending Tasks", addItem: "Add Product",
         searchPlaceholder: "Search name or SKU...", stockIn: "Stock In (+)", stockOut: "Stock Out (-)",
@@ -378,7 +382,7 @@
         onShift: "On Shift", onBreak: "On Break", offShift: "Off Shift",
         trialActive: "Free Trial Active", deleteAccount: "Delete Account Permanently",
         timeoutError: "Connection timed out (8s).", copiedStoreId: "Store ID copied!", noData: "No records yet",
-        markDone: "Mark Done", undoDone: "Reopen",
+        markDone: "Confirm Done", undoDone: "Reopen",
         assignedToAll: "All Staff", completedByLabel: "Completed by",
         notDoneBadge: "Not Done", doneBadge: "Done", editTask: "Edit", deleteTask: "Delete"
       }
@@ -455,8 +459,9 @@
       const drawer = document.getElementById("side-drawer");
       if (!backdrop || !drawer) return;
 
+      const jobTitle = state.profile?.jobTitle ? ` • ${state.profile.jobTitle}` : "";
       document.getElementById("drawer-store-name").textContent = state.meta?.storeName || state.storeId;
-      document.getElementById("drawer-user-info").textContent = `${state.profile?.name || ""} • ${state.profile?.role === "owner" ? t("ownerRole") : t("staffRole")}`;
+      document.getElementById("drawer-user-info").textContent = `${state.profile?.name || ""} • ${state.profile?.role === "owner" ? t("ownerRole") : t("staffRole")}${jobTitle}`;
 
       backdrop.classList.remove("hidden");
       drawer.classList.remove("hidden");
@@ -571,7 +576,7 @@
         const storeId = generateStoreId();
         const now = Date.now();
         await withTimeout(set(ref(db, `commercial_stores/${storeId}/members/${uid}`), {
-          uid, name: ownerName, email, role: "owner", status: "active", canAccessInventory: true, createdAt: now
+          uid, name: ownerName, jobTitle: t("ownerRole"), email, role: "owner", status: "active", canAccessInventory: true, createdAt: now
         }));
         await withTimeout(set(ref(db, `commercial_stores/${storeId}/meta`), {
           storeId, storeName, currency, ownerUid: uid, plan: "trial", trialEndsAt: now + 14 * 86400000, createdAt: now
@@ -794,6 +799,7 @@
 
     window.openTimesheetModal = function(uid, memberName = "") {
       const canEdit = isOwner();
+      const memberJobTitle = state.members?.[uid]?.jobTitle || "";
       const sum = computeTimesheetSummary(state.attendance[uid] || {});
       const list = [...sum.entries].reverse();
       const safeName = (memberName || "").replace(/'/g, "\\'");
@@ -803,7 +809,7 @@
           <div class="flex items-center justify-between bg-slate-50 rounded-2xl p-3 border border-slate-100">
             <div>
               <p class="text-xs font-extrabold text-slate-900">${memberName || state.profile?.name || ""}</p>
-              <p class="text-[11px] text-slate-500">${canEdit ? "إدارة وتعديل أوقات الدوام" : "عرض فقط"}</p>
+              <p class="text-[11px] text-slate-500">${memberJobTitle ? memberJobTitle + " • " : ""}${canEdit ? "إدارة وتعديل أوقات الدوام" : "عرض فقط"}</p>
             </div>
             ${canEdit ? `<button type="button" onclick="openAddEntryModal('${uid}', '${safeName}')" class="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold">+ إضافة حركة</button>` : ""}
           </div>
@@ -1009,7 +1015,7 @@
                 <i data-lucide="crown" class="w-3.5 h-3.5"></i>${t("trialActive")}
               </span>
               <h2 class="text-lg font-extrabold mt-2">${state.meta.storeName}</h2>
-              <p class="text-xs text-slate-300 mt-0.5">${state.profile.name} • ${state.meta.currency}</p>
+              <p class="text-xs text-slate-300 mt-0.5">${state.profile.name}${state.profile.jobTitle ? " • " + state.profile.jobTitle : ""} • ${state.meta.currency}</p>
             </div>
             <button type="button" onclick="copyStoreId()" class="bg-white/10 hover:bg-white/20 px-3 py-2 rounded-2xl text-right transition">
               <span class="block text-[10px] text-slate-300">Store ID</span>
@@ -1090,7 +1096,7 @@
               : st === "break"
               ? `<span class="px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 font-bold">${t("onBreak")}</span>`
               : `<span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 font-bold">${t("offShift")}</span>`;
-            return `<div class="flex items-center justify-between p-3 rounded-2xl bg-slate-50 border border-slate-100"><span class="font-bold text-slate-900">${m.name}</span>${badge}</div>`;
+            return `<div class="flex items-center justify-between p-3 rounded-2xl bg-slate-50 border border-slate-100"><div><span class="font-bold text-slate-900">${m.name}</span>${m.jobTitle ? `<span class="ms-2 px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[10px] font-bold">${m.jobTitle}</span>` : ""}</div>${badge}</div>`;
           }).join("") || `<p class="text-center text-slate-400 py-3">${t("noData")}</p>`}
           <button type="button" onclick="closeModal(); switchTab('staff');" class="w-full py-3 rounded-2xl bg-slate-900 text-white font-bold">إدارة الموظفين</button>
         </div>
@@ -1102,18 +1108,18 @@
       openModal(`${t("pendingTasks")} (${tasks.length})`, `
         <div class="space-y-2 text-xs">
           ${tasks.map(tk => {
-            const assignee = tk.assignedTo && tk.assignedTo !== "all" ? (state.members[tk.assignedTo]?.name || "") : t("assignedToAll");
+            const memberName = tk.assignedTo && tk.assignedTo !== "all" ? (state.members[tk.assignedTo]?.name || "موظف") : t("assignedToAll");
             return `
               <div class="p-3 rounded-2xl bg-slate-50 border border-amber-200/70 flex items-center justify-between gap-2">
                 <div class="min-w-0">
                   <span class="font-bold text-slate-800 block truncate">${tk.title}</span>
                   <span class="inline-block mt-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">${t("notDoneBadge")}</span>
-                  <span class="text-[10px] text-slate-500 ms-1">${assignee}</span>
+                  <span class="text-[10px] text-slate-500 ms-1">${t("assignedToPrefix")} ${memberName}</span>
                 </div>
                 <div class="flex items-center gap-1.5 shrink-0">
-                  <button type="button" onclick="toggleTask('${tk.id}', true); openPendingTasksModal();" class="px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white text-[11px] font-bold">${t("markDone")} ✓</button>
-                  <button type="button" onclick="closeModal(); openEditTaskModal('${tk.id}');" class="px-2 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 text-[11px] font-bold">${t("editTask")}</button>
-                  <button type="button" onclick="deleteTask('${tk.id}').then(() => openPendingTasksModal());" class="px-2 py-1.5 rounded-xl bg-rose-50 text-rose-600 text-[11px] font-bold">${t("deleteTask")}</button>
+                  <button type="button" onclick="toggleTask('${tk.id}', true); openPendingTasksModal();" class="px-2.5 py-1.5 rounded-xl bg-white border border-emerald-600 text-emerald-700 hover:bg-emerald-50 text-[11px] font-bold">${t("markDone")}</button>
+                  <button type="button" onclick="closeModal(); openEditTaskModal('${tk.id}');" class="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 text-[11px] font-bold">${t("editTask")}</button>
+                  <button type="button" onclick="deleteTask('${tk.id}').then(() => openPendingTasksModal());" class="px-2.5 py-1.5 rounded-xl bg-rose-50 text-rose-600 text-[11px] font-bold">${t("deleteTask")}</button>
                 </div>
               </div>
             `;
@@ -1131,7 +1137,7 @@
       return `
         <div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm space-y-3">
           <div class="flex items-center justify-between">
-            <span class="text-xs font-extrabold text-slate-800">Daily Timesheet</span>
+            <span class="text-xs font-extrabold text-slate-800">Daily Timesheet${state.profile?.jobTitle ? " • " + state.profile.jobTitle : ""}</span>
             <span class="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600">${sum.status === "working" ? t("onShift") : sum.status === "break" ? t("onBreak") : t("offShift")}</span>
           </div>
           <div class="text-center py-2 rounded-2xl bg-slate-50 border border-slate-100">
@@ -1286,20 +1292,22 @@
         .filter(tk => ownerMode || !tk.assignedTo || tk.assignedTo === "all" || tk.assignedTo === myUid)
         .sort((a, b) => Number(a.done) - Number(b.done) || (b.createdAt || 0) - (a.createdAt || 0));
       const openCount = tasks.filter(tk => !tk.done).length;
+      const headingLabel = ownerMode ? t("staffTasksHeading") : t("navTasks");
 
       return `
         <div class="bg-white rounded-3xl p-4 border border-slate-100 space-y-2.5">
           <div class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-2">
-              <h3 class="font-extrabold text-xs">${t("navTasks")} (${tasks.length})</h3>
+              <h3 class="font-extrabold text-xs">${headingLabel} (${tasks.length})</h3>
               <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">${openCount} ${t("notDoneBadge")}</span>
             </div>
             ${ownerMode ? `<button type="button" onclick="openAssignTaskModal()" class="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold">+ ${t("assignTask")}</button>` : ""}
           </div>
           ${tasks.length === 0 ? `<p class="text-xs text-slate-400 text-center py-4">${t("noData")}</p>` : tasks.map(tk => {
-            const assigneeLabel = tk.assignedTo && tk.assignedTo !== "all"
+            const memberName = tk.assignedTo && tk.assignedTo !== "all"
               ? (state.members?.[tk.assignedTo]?.name || (tk.assignedTo === myUid ? state.profile?.name : "موظف"))
               : t("assignedToAll");
+            const assigneeLabel = `${t("assignedToPrefix")} ${memberName}`;
             const statusBadge = tk.done
               ? `<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">${t("doneBadge")}</span>`
               : `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">${t("notDoneBadge")}</span>`;
@@ -1321,9 +1329,9 @@
                   <button
                     type="button"
                     onclick="toggleTask('${tk.id}', ${!tk.done})"
-                    class="px-3.5 py-2 rounded-xl text-xs font-extrabold shrink-0 transition ${tk.done ? "bg-white border border-slate-200 text-slate-600 hover:bg-slate-100" : "bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm"}"
+                    class="px-3.5 py-2 rounded-xl text-xs font-extrabold shrink-0 transition ${tk.done ? "bg-white border border-slate-200 text-slate-600 hover:bg-slate-100" : "bg-white border border-emerald-600 text-emerald-700 hover:bg-emerald-50"}"
                   >
-                    ${tk.done ? t("undoDone") : `${t("markDone")} ✓`}
+                    ${tk.done ? t("undoDone") : t("markDone")}
                   </button>
                 </div>
                 ${ownerMode ? `
@@ -1342,7 +1350,7 @@
     window.openAssignTaskModal = function() {
       const staffOptions = Object.values(state.members || {})
         .filter(m => m.role !== "owner")
-        .map(m => `<option value="${m.uid}">${m.name}</option>`)
+        .map(m => `<option value="${m.uid}">${m.name}${m.jobTitle ? " (" + m.jobTitle + ")" : ""}</option>`)
         .join("");
 
       openModal(t("assignTask"), `
@@ -1384,7 +1392,7 @@
       if (!tk) return;
       const staffOptions = Object.values(state.members || {})
         .filter(m => m.role !== "owner")
-        .map(m => `<option value="${m.uid}" ${tk.assignedTo === m.uid ? "selected" : ""}>${m.name}</option>`)
+        .map(m => `<option value="${m.uid}" ${tk.assignedTo === m.uid ? "selected" : ""}>${m.name}${m.jobTitle ? " (" + m.jobTitle + ")" : ""}</option>`)
         .join("");
       const escapedTitle = (tk.title || "").replace(/"/g, "&quot;");
 
@@ -1500,10 +1508,16 @@
           <div class="space-y-2">
             ${members.map(m => {
               const sum = computeTimesheetSummary(state.attendance[m.uid] || {});
+              const jobBadge = m.jobTitle
+                ? `<span class="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[10px] font-bold">${m.jobTitle}</span>`
+                : "";
               return `
                 <div class="p-3 rounded-2xl bg-slate-50 border border-slate-100 flex items-center justify-between gap-2">
                   <div class="min-w-0">
-                    <p class="font-bold text-xs text-slate-900 truncate">${m.name}</p>
+                    <div class="flex items-center gap-1.5 flex-wrap">
+                      <p class="font-bold text-xs text-slate-900 truncate">${m.name}</p>
+                      ${jobBadge}
+                    </div>
                     <p class="text-[11px] text-slate-500 font-mono">In: ${formatTimeAMPM(sum.firstIn)} • Worked: ${formatHM(sum.workedSec)}</p>
                   </div>
                   <div class="flex items-center gap-1.5 shrink-0">
@@ -1523,6 +1537,7 @@
       return `
         <div class="bg-white rounded-3xl p-4 border border-slate-100 space-y-2 text-xs">
           <p><b>Name:</b> ${state.profile?.name}</p>
+          ${state.profile?.jobTitle ? `<p><b>${t("jobTitleLabel")}:</b> ${state.profile.jobTitle}</p>` : ""}
           <p><b>Store ID:</b> <span class="font-mono">${state.storeId}</span></p>
           ${!ownerMode ? `<button type="button" onclick="handleDeleteAccount()" class="w-full py-3 rounded-2xl bg-rose-600 text-white font-bold mt-2">${t("deleteAccount")}</button>` : ""}
         </div>
@@ -1545,6 +1560,17 @@
       openModal(t("addStaff"), `
         <form onsubmit="createStaffAccount(event)" class="space-y-3">
           <input type="text" id="staff-name" required placeholder="الاسم" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">${t("jobTitleLabel")}</label>
+            <input type="text" id="staff-job-title" list="job-title-suggestions" placeholder="${t("jobTitlePlaceholder")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+          </div>
+          <datalist id="job-title-suggestions">
+            <option value="مدير"></option>
+            <option value="مسؤول"></option>
+            <option value="مشرف طابق"></option>
+            <option value="كاشير"></option>
+            <option value="مسؤول مخزون"></option>
+          </datalist>
           <input type="email" id="staff-email" required placeholder="email@store.com" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
           <input type="password" id="staff-pass" required minlength="6" placeholder="كلمة المرور" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
           <label class="flex items-center justify-between p-3 rounded-xl bg-slate-50 text-xs font-bold">
@@ -1559,6 +1585,7 @@
     window.createStaffAccount = async function(e) {
       e.preventDefault();
       const name = document.getElementById("staff-name").value.trim();
+      const jobTitle = document.getElementById("staff-job-title")?.value.trim() || t("staffRole");
       const email = document.getElementById("staff-email").value.trim();
       const pass = document.getElementById("staff-pass").value;
       const canAccessInventory = Boolean(document.getElementById("staff-can-inv")?.checked);
@@ -1567,7 +1594,7 @@
         const cred = await withTimeout(createUserWithEmailAndPassword(secondaryAuth, email, pass));
         await signOut(secondaryAuth);
         await withTimeout(set(ref(db, `commercial_stores/${state.storeId}/members/${cred.user.uid}`), {
-          uid: cred.user.uid, name, email, role: "staff", status: "active", canAccessInventory, createdAt: Date.now()
+          uid: cred.user.uid, name, jobTitle, email, role: "staff", status: "active", canAccessInventory, createdAt: Date.now()
         }));
         closeModal();
         showToast("تمت إضافة الموظف", "success");
@@ -1576,9 +1603,22 @@
 
     window.openEditStaffModal = function(staffUid) {
       const m = state.members[staffUid] || {};
+      const escapedName = (m.name || "").replace(/"/g, "&quot;");
+      const escapedJob = (m.jobTitle || "").replace(/"/g, "&quot;");
       openModal("تعديل بيانات الموظف", `
         <form onsubmit="saveStaffEdit(event, '${staffUid}')" class="space-y-3">
-          <input type="text" id="edit-staff-name" value="${m.name || ""}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+          <input type="text" id="edit-staff-name" value="${escapedName}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">${t("jobTitleLabel")}</label>
+            <input type="text" id="edit-staff-job-title" list="job-title-suggestions" value="${escapedJob}" placeholder="${t("jobTitlePlaceholder")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+          </div>
+          <datalist id="job-title-suggestions">
+            <option value="مدير"></option>
+            <option value="مسؤول"></option>
+            <option value="مشرف طابق"></option>
+            <option value="كاشير"></option>
+            <option value="مسؤول مخزون"></option>
+          </datalist>
           <label class="flex items-center justify-between p-3 rounded-xl bg-slate-50 text-xs font-bold">
             <span>صلاحية الدخول للمخزون</span>
             <input type="checkbox" id="edit-staff-can-inv" ${m.canAccessInventory ? "checked" : ""} class="w-4 h-4 accent-indigo-600" />
@@ -1598,8 +1638,10 @@
       e.preventDefault();
       setLoading(true);
       try {
+        const jobTitle = document.getElementById("edit-staff-job-title")?.value.trim() || "";
         await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${staffUid}`), {
           name: document.getElementById("edit-staff-name").value.trim(),
+          jobTitle,
           canAccessInventory: Boolean(document.getElementById("edit-staff-can-inv")?.checked),
           payRate: Number(document.getElementById("edit-staff-pay").value || 0),
           payType: document.getElementById("edit-staff-pay-type").value
