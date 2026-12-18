@@ -373,7 +373,7 @@
         lowStock: "مخزون منخفض", inStock: "متوفر", addStaff: "إضافة موظف", assignTask: "إسناد مهمة",
         onShift: "في الوردية", onBreak: "في استراحة", offShift: "خارج الدوام",
         trialActive: "الفترة التجريبية نشطة", deleteAccount: "حذف الحساب نهائياً",
-        timeoutError: "انتهت مهلة الاتصال بالخادم (8 ثوانٍ).", copiedStoreId: "تم نسخ رمز المتجر!",
+        timeoutError: "انتهت مهلة الاتصال بالخادم (25 ثانية).", copiedStoreId: "تم نسخ رمز المتجر!",
         noData: "لا توجد بيانات حالياً", markDone: "تأكيد الإنجاز", undoDone: "إعادة فتح",
         assignedToAll: "جميع الموظفين", completedByLabel: "أنجزها",
         notDoneBadge: "غير منجزة", doneBadge: "منجزة", editTask: "تعديل", deleteTask: "حذف"
@@ -399,7 +399,7 @@
         lowStock: "Low Stock", inStock: "In Stock", addStaff: "Add Staff Member", assignTask: "Assign Task",
         onShift: "On Shift", onBreak: "On Break", offShift: "Off Shift",
         trialActive: "Free Trial Active", deleteAccount: "Delete Account Permanently",
-        timeoutError: "Connection timed out (8s).", copiedStoreId: "Store ID copied!", noData: "No records yet",
+        timeoutError: "Connection timed out (25s).", copiedStoreId: "Store ID copied!", noData: "No records yet",
         markDone: "Confirm Done", undoDone: "Reopen",
         assignedToAll: "All Staff", completedByLabel: "Completed by",
         notDoneBadge: "Not Done", doneBadge: "Done", editTask: "Edit", deleteTask: "Delete"
@@ -450,7 +450,7 @@
       return Object.values(state.members || {}).filter(m => m.role !== "owner").length;
     }
 
-    function withTimeout(promise, ms = 8000) {
+    function withTimeout(promise, ms = 25000) {
       return Promise.race([
         promise,
         new Promise((_, reject) => setTimeout(() => reject(new Error(t("timeoutError"))), ms))
@@ -786,7 +786,12 @@
 
     async function bootWorkspace(uid, storeId) {
       detachListeners();
-      const memberSnap = await withTimeout(get(ref(db, `commercial_stores/${storeId}/members/${uid}`)));
+      let memberSnap;
+      try {
+        memberSnap = await withTimeout(get(ref(db, `commercial_stores/${storeId}/members/${uid}`)));
+      } catch (_) {
+        memberSnap = await withTimeout(get(ref(db, `commercial_stores/${storeId}/members/${uid}`)), 30000);
+      }
       if (!memberSnap.exists()) {
         await signOut(auth);
         throw new Error("هذا الحساب غير مسجل في هذا المتجر");
