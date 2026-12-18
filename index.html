@@ -1884,18 +1884,224 @@
       } catch (err) { showToast(err.message, "error"); }
     };
 
+    function getDefaultPayrollRange() {
+      const now = new Date();
+      const end = now.toISOString().slice(0, 10);
+      const startDate = new Date(now.getFullYear(), now.getMonth(), 1);
+      const start = startDate.toISOString().slice(0, 10);
+      return { start, end };
+    }
+
+    function calcMemberPayrollForRange(member, att = {}, startMs, endMs, overtimeMult = 1.5) {
+      const entries = Object.values(att.entries || {}).filter(e => {
+        const ts = Number(e?.ts || 0);
+        return ts >= startMs && ts <= endMs;
+      });
+
+      let workedSec = 0;
+      if (entries.length > 0) {
+        const sorted = [...entries].sort((a, b) => Number(a.ts) - Number(b.ts));
+        let workStart = null;
+        for (const e of sorted) {
+          const ts = Number(e.ts || 0);
+          if (e.type === "in") {
+            workStart = ts;
+          } else if ((e.type === "break" || e.type === "out") && workStart !== null) {
+            workedSec += Math.max(0, Math.floor((ts - workStart) / 1000));
+            workStart = null;
+          }
+        }
+        if (workStart !== null) {
+          workedSec += Math.max(0, Math.floor((Math.min(Date.now(), endMs) - workStart) / 1000));
+        }
+      } else {
+        workedSec = Number(att.totalSeconds || 0);
+      }
+
+      const workedHours = workedSec / 3600;
+      const daysCount = Math.max(1, Math.round((endMs - startMs) / 86400000) + 1);
+      const standardHours = daysCount * 8;
+      const regularHours = Math.min(workedHours, standardHours);
+      const overtimeHours = Math.max(0, workedHours - standardHours);
+
+      const payRate = Number(member.payRate || 0);
+      const payType = member.payType || "monthly";
+
+      let basePay = 0;
+      let overtimePay = 0;
+
+      if (payType === "hourly") {
+        basePay = regularHours * payRate;
+        overtimePay = overtimeHours * payRate * overtimeMult;
+      } else if (payType === "weekly") {
+        basePay = payRate * (daysCount / 7);
+      } else {
+        basePay = payRate * (daysCount / 30);
+      }
+
+      const totalPay = basePay + overtimePay;
+      return {
+        workedHours: workedHours.toFixed(2),
+        regularHours: regularHours.toFixed(2),
+        overtimeHours: overtimeHours.toFixed(2),
+        basePay: basePay.toFixed(2),
+        overtimePay: overtimePay.toFixed(2),
+        totalPay: totalPay.toFixed(2)
+      };
+    }
+
+    function escapeCsvCell(v) {
+      const s = String(v ?? "");
+      return `"${s.replace(/"/g, '""')}"`;
+    }
+
+    window.openExportPayrollModal = function() {
+      if (!isOwner()) return;
+      const { start, end } = getDefaultPayrollRange();
+      openModal("تصدير رواتب جميع الموظفين (CSV)", `
+        <form onsubmit="exportAllStaffPayrollCSV(event)" class="space-y-3.5 text-xs">
+          <div class="grid grid-cols-2 gap-2.5">
+            <div>
+              <label class="block font-bold text-slate-700 mb-1">من تاريخ</label>
+              <input type="date" id="payroll-start" value="${start}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" />
+            </div>
+            <div>
+              <label class="block font-bold text-slate-700 mb-1">إلى تاريخ</label>
+              <input type="date" id="payroll-end" value="${end}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" />
+            </div>
+          </div>
+
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">معامل الإضافي (للموظفين بالساعة)</label>
+            <select id="payroll-ot-mult" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-bold">
+              <option value="1">1x</option>
+              <option value="1.25">1.25x</option>
+              <option value="1.5" selected>1.5x</option>
+              <option value="2">2x</option>
+            </select>
+          </div>
+
+          <div class="p-3 rounded-2xl bg-slate-50 border border-slate-100 text-[11px] text-slate-600">
+            سيتم تضمين جميع الموظفين المسجلين في المتجر مع نوع الأجر، الساعات، الإضافي، والراتب المستحق بعملة <b>${state.meta?.currency || "USD"}</b>.
+          </div>
+
+          <button type="submit" class="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm">تنزيل ملف الرواتب CSV</button>
+        </form>
+      `);
+    };
+
+    window.exportAllStaffPayrollCSV = async function(e) {
+      e.preventDefault();
+      if (!isOwner()) return;
+
+      const startStr = document.getElementById("payroll-start")?.value;
+      const endStr = document.getElementById("payroll-end")?.value;
+      const overtimeMult = Number(document.getElementById("payroll-ot-mult")?.value || 1.5);
+
+      const startMs = new Date(`${startStr}T00:00:00`).getTime();
+      const endMs = new Date(`${endStr}T23:59:59.999`).getTime();
+      if (isNaN(startMs) || isNaN(endMs) || endMs < startMs) {
+        showToast("تأكد من صحة الفترة الزمنية", "error");
+        return;
+      }
+
+      const currency = state.meta?.currency || "USD";
+      const members = Object.values(state.members || {});
+      const headers = [
+        "Store ID",
+        "Store Name",
+        "From",
+        "To",
+        "Staff Name",
+        "Role",
+        "Job Title",
+        "Pay Type",
+        "Pay Rate",
+        "Worked Hours",
+        "Regular Hours",
+        "Overtime Hours",
+        "Base Pay",
+        "Overtime Pay",
+        "Total Pay",
+        "Currency"
+      ];
+
+      let grandTotal = 0;
+      const rows = members.map(m => {
+        const att = state.attendance?.[m.uid] || {};
+        const calc = calcMemberPayrollForRange(m, att, startMs, endMs, overtimeMult);
+        grandTotal += Number(calc.totalPay || 0);
+
+        return [
+          state.storeId,
+          state.meta?.storeName || "",
+          startStr,
+          endStr,
+          m.name || "",
+          m.role || "staff",
+          m.jobTitle || "",
+          m.payType || "monthly",
+          Number(m.payRate || 0).toFixed(2),
+          calc.workedHours,
+          calc.regularHours,
+          calc.overtimeHours,
+          calc.basePay,
+          calc.overtimePay,
+          calc.totalPay,
+          currency
+        ].map(escapeCsvCell).join(",");
+      });
+
+      const summaryRow = [
+        "", "", "", "", "TOTAL", "", "", "", "", "", "", "", "", "",
+        grandTotal.toFixed(2),
+        currency
+      ].map(escapeCsvCell).join(",");
+
+      const csvContent = "\uFEFF" + [headers.map(escapeCsvCell).join(","), ...rows, summaryRow].join("\n");
+      const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `payroll_${state.storeId}_${startStr}_to_${endStr}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+
+      try {
+        await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), {
+          type: "payroll_export",
+          itemName: `رواتب ${members.length} موظف`,
+          user: state.profile?.name || "",
+          note: `تصدير CSV (${startStr} → ${endStr}) • الإجمالي: ${grandTotal.toFixed(2)} ${currency}`,
+          ts: Date.now()
+        }));
+      } catch (_) {}
+
+      closeModal();
+      showToast("تم تنزيل ملف رواتب جميع الموظفين", "success");
+    };
+
     function renderStaffAndTasksOwner() {
       const members = Object.values(state.members || {});
       const staffLimit = getStaffLimitByPlan(state.meta || {});
       const staffCount = getStaffCount();
       return `
         <div class="bg-white rounded-3xl p-4 border border-slate-100 space-y-3">
-          <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
             <div>
               <h3 class="font-extrabold text-xs text-slate-800">${t("navStaff")} (${members.length})</h3>
               <p class="text-[10px] text-slate-500">حد الموظفين: ${staffLimit >= 9999 ? "غير محدود" : `${staffCount} / ${staffLimit}`}</p>
             </div>
-            <button type="button" onclick="openAddStaffModal()" class="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-bold">+ ${t("addStaff")}</button>
+            <div class="flex items-center gap-1.5">
+              <button type="button" onclick="openExportPayrollModal()" class="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold flex items-center gap-1">
+                <i data-lucide="download" class="w-3.5 h-3.5"></i>
+                <span>تصدير الرواتب</span>
+              </button>
+              <button type="button" onclick="openAddStaffModal()" class="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-bold">+ ${t("addStaff")}</button>
+            </div>
           </div>
           <div class="space-y-2">
             ${members.map(m => {
