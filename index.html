@@ -112,6 +112,10 @@
         <i data-lucide="credit-card" class="w-4 h-4"></i>
         <span data-i18n="navSubscriptions">الاشتراكات</span>
       </button>
+      <button type="button" onclick="closeDrawer(); openMyInfoModal();" class="w-full flex items-center gap-3 px-3.5 py-3 rounded-2xl text-xs font-bold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 transition">
+        <i data-lucide="user-cog" class="w-4 h-4"></i>
+        <span>معلوماتي</span>
+      </button>
     </div>
 
     <div class="p-3 border-t border-slate-100">
@@ -286,7 +290,11 @@
       signInWithEmailAndPassword,
       signOut,
       onAuthStateChanged,
-      deleteUser
+      deleteUser,
+      updateEmail,
+      updatePassword,
+      EmailAuthProvider,
+      reauthenticateWithCredential
     } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
     import {
       getDatabase,
@@ -546,6 +554,131 @@
         isPrivacy ? t("privacyPolicy") : t("termsOfUse"),
         `<p class="text-xs leading-6 text-slate-600">${isPrivacy ? "البيانات محفوظة لكل متجر بشكل مستقل عبر Firebase." : "يرجى استخدام النظام بمسؤولية."}</p>`
       );
+    };
+
+    // ==================== MY INFO (PERMISSIONS: OWNER VS STAFF) ====================
+    window.openMyInfoModal = function() {
+      const ownerMode = isOwner();
+      const curr = state.meta?.currency || "JOD";
+      const displayEmail = auth.currentUser?.email || state.profile?.email || "";
+
+      openModal("معلوماتي", `
+        <form onsubmit="saveMyInfo(event)" class="space-y-3 text-xs">
+          ${ownerMode ? `
+            <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
+              <p class="font-extrabold text-slate-800">بيانات الشركة / المتجر (للمدير فقط)</p>
+              <div>
+                <label class="block font-bold mb-1">اسم الشركة / المتجر</label>
+                <input type="text" id="my-store-name" value="${(state.meta?.storeName || "").replace(/"/g, "&quot;")}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" />
+              </div>
+              <div>
+                <label class="block font-bold mb-1">العملة</label>
+                <select id="my-store-currency" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold">
+                  ${CURRENCIES.map(c => `<option value="${c.code}" ${curr === c.code ? "selected" : ""}>${c.name}</option>`).join("")}
+                </select>
+              </div>
+            </div>
+          ` : `
+            <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2 text-[11px]">
+              <p class="font-extrabold text-slate-700">معلومات الحساب (للقراءة فقط)</p>
+              <div class="flex justify-between"><span class="text-slate-500">الشركة / المتجر:</span><b class="text-slate-900">${state.meta?.storeName || state.storeId}</b></div>
+              <div class="flex justify-between"><span class="text-slate-500">العملة:</span><b class="text-slate-900 font-mono">${curr}</b></div>
+              <div class="flex justify-between"><span class="text-slate-500">الاسم:</span><b class="text-slate-900">${state.profile?.name || ""}</b></div>
+              <div class="flex justify-between"><span class="text-slate-500">${t("jobTitleLabel")}:</span><b class="text-indigo-700">${state.profile?.jobTitle || t("staffRole")}</b></div>
+            </div>
+          `}
+
+          <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
+            <p class="font-extrabold text-slate-800">${ownerMode ? "بياناتي الشخصية" : "بيانات الدخول"}</p>
+            ${ownerMode ? `
+              <div class="grid grid-cols-2 gap-2">
+                <div>
+                  <label class="block font-bold mb-1">الاسم</label>
+                  <input type="text" id="my-name" value="${(state.profile?.name || "").replace(/"/g, "&quot;")}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" />
+                </div>
+                <div>
+                  <label class="block font-bold mb-1">${t("jobTitleLabel")}</label>
+                  <input type="text" id="my-job-title" value="${(state.profile?.jobTitle || "").replace(/"/g, "&quot;")}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" />
+                </div>
+              </div>
+            ` : ""}
+            <div>
+              <label class="block font-bold mb-1">البريد الإلكتروني</label>
+              <input type="email" id="my-email" value="${displayEmail.replace(/"/g, "&quot;")}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" dir="ltr" />
+            </div>
+          </div>
+
+          <div class="p-3 rounded-2xl bg-amber-50/60 border border-amber-200 space-y-2.5">
+            <p class="font-extrabold text-amber-900">تغيير كلمة السر (اختياري)</p>
+            <div>
+              <label class="block font-bold mb-1">كلمة السر الحالية (مطلوبة عند تغيير البريد أو كلمة السر)</label>
+              <input type="password" id="my-current-pass" placeholder="••••••••" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" />
+            </div>
+            <div>
+              <label class="block font-bold mb-1">كلمة السر الجديدة (6 أحرف+)</label>
+              <input type="password" id="my-new-pass" minlength="6" placeholder="اتركه فارغاً إذا لا تريد تغييره" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" />
+            </div>
+          </div>
+
+          <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm">حفظ التعديلات</button>
+        </form>
+      `);
+    };
+
+    window.saveMyInfo = async function(e) {
+      e.preventDefault();
+      const user = auth.currentUser;
+      const uid = state.profile?.uid;
+      if (!user || !uid) return;
+
+      const ownerMode = isOwner();
+      const newEmail = document.getElementById("my-email").value.trim();
+      const currentPass = document.getElementById("my-current-pass").value;
+      const newPass = document.getElementById("my-new-pass").value;
+
+      const emailChanged = newEmail && newEmail !== (user.email || "");
+      const passChanged = Boolean(newPass);
+
+      if ((emailChanged || passChanged) && !currentPass) {
+        return showToast("أدخل كلمة السر الحالية لتغيير البريد أو كلمة السر", "error");
+      }
+
+      setLoading(true, "جاري حفظ المعلومات...");
+      try {
+        if (emailChanged || passChanged) {
+          const cred = EmailAuthProvider.credential(user.email, currentPass);
+          await withTimeout(reauthenticateWithCredential(user, cred));
+          if (emailChanged) await withTimeout(updateEmail(user, newEmail));
+          if (passChanged) await withTimeout(updatePassword(user, newPass));
+        }
+
+        const memberUpdates = { email: newEmail };
+
+        if (ownerMode) {
+          const newStoreName = document.getElementById("my-store-name").value.trim();
+          const newCurrency = document.getElementById("my-store-currency").value;
+          const newName = document.getElementById("my-name").value.trim();
+          const newJobTitle = document.getElementById("my-job-title").value.trim();
+
+          await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), {
+            storeName: newStoreName,
+            currency: newCurrency,
+            updatedAt: Date.now()
+          }));
+
+          memberUpdates.name = newName;
+          memberUpdates.jobTitle = newJobTitle;
+        }
+
+        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), memberUpdates));
+
+        closeModal();
+        showToast("تم تحديث المعلومات بنجاح", "success");
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        setLoading(false);
+      }
     };
 
     window.setLanguage = function(lang) {
