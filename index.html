@@ -313,7 +313,7 @@
 
     // Billing readiness hook: connect RevenueCat / StoreKit / Play Billing webhook later
     const BILLING_CONFIG = {
-      provider: "pending_store_iap", // future: "revenuecat" | "stripe_webhook"
+      provider: "pending_store_iap",
       autoActivateOnWebhook: true,
       plans: [
         { id: "starter", nameAr: "فريق صغير", nameEn: "Starter", staffLimit: 5, productIdIos: "com.almudeer.seats.5", productIdAndroid: "seats_5" },
@@ -388,7 +388,7 @@
         staffTasksHeading: "Staff Tasks", assignedToPrefix: "Assigned to",
         totalSkus: "Total SKUs", stockValue: "Stock Value", activeStaff: "Active Staff",
         pendingTasks: "Pending Tasks", addItem: "Add Product",
-        searchPlaceholder: "Search name or SKU...", stockIn: "Stock In (+)", stockOut: "Stock Out (-)",
+        searchPlaceholder: "Search name or barcode...", stockIn: "Stock In (+)", stockOut: "Stock Out (-)",
         lowStock: "Low Stock", inStock: "In Stock", addStaff: "Add Staff Member", assignTask: "Assign Task",
         onShift: "On Shift", onBreak: "On Break", offShift: "Off Shift",
         trialActive: "Free Trial Active", deleteAccount: "Delete Account Permanently",
@@ -414,6 +414,20 @@
       searchQuery: "",
       listeners: []
     };
+
+    let barcodeStream = null;
+    let barcodeScanTimer = null;
+
+    function stopBarcodeScanner() {
+      if (barcodeScanTimer) {
+        clearInterval(barcodeScanTimer);
+        barcodeScanTimer = null;
+      }
+      if (barcodeStream) {
+        barcodeStream.getTracks().forEach(tr => tr.stop());
+        barcodeStream = null;
+      }
+    }
 
     function getStaffLimitByPlan(meta = {}) {
       if (typeof meta.staffLimit === "number") return meta.staffLimit;
@@ -511,6 +525,7 @@
     };
 
     window.openModal = function(title, htmlContent) {
+      stopBarcodeScanner();
       document.getElementById("modal-title").textContent = title;
       document.getElementById("modal-body").innerHTML = htmlContent;
       const backdrop = document.getElementById("modal-backdrop");
@@ -520,6 +535,7 @@
     };
 
     window.closeModal = function() {
+      stopBarcodeScanner();
       const backdrop = document.getElementById("modal-backdrop");
       backdrop.classList.add("hidden");
       backdrop.classList.remove("flex");
@@ -704,6 +720,7 @@
     }
 
     window.handleLogout = async function() {
+      stopBarcodeScanner();
       detachListeners();
       await signOut(auth);
       state.profile = null;
@@ -1266,40 +1283,214 @@
       }
     };
 
+    function findInventoryEntryByBarcode(code) {
+      const clean = String(code || "").trim().toLowerCase();
+      if (!clean) return null;
+      const entries = Object.entries(state.inventory || {});
+      const found = entries.find(([, item]) => {
+        const bc = String(item?.barcode || "").trim().toLowerCase();
+        const sku = String(item?.sku || "").trim().toLowerCase();
+        return (bc && bc === clean) || (sku && sku === clean);
+      });
+      return found ? { id: found[0], ...found[1] } : null;
+    }
+
+    window.openBarcodeScannerModal = async function(mode = "auto") {
+      const ownerMode = isOwner();
+      openModal("مسح الباركود بالكاميرا", `
+        <div class="space-y-3">
+          <div class="grid grid-cols-3 gap-1.5 bg-slate-100 p-1 rounded-2xl text-xs font-bold">
+            <button type="button" onclick="openBarcodeScannerModal('auto')" class="py-2 rounded-xl ${mode === "auto" ? "bg-white text-indigo-700 shadow-sm" : "text-slate-600"}">تلقائي</button>
+            <button type="button" onclick="openBarcodeScannerModal('in')" class="py-2 rounded-xl ${mode === "in" ? "bg-white text-emerald-700 shadow-sm" : "text-slate-600"}">إدخال (+)</button>
+            ${ownerMode
+              ? `<button type="button" onclick="openBarcodeScannerModal('delete')" class="py-2 rounded-xl ${mode === "delete" ? "bg-white text-rose-700 shadow-sm" : "text-slate-600"}">حذف صنف</button>`
+              : `<button type="button" onclick="openBarcodeScannerModal('out')" class="py-2 rounded-xl ${mode === "out" ? "bg-white text-amber-700 shadow-sm" : "text-slate-600"}">صرف (-)</button>`
+            }
+          </div>
+
+          <div class="relative rounded-2xl overflow-hidden bg-slate-950 aspect-video flex items-center justify-center">
+            <video id="barcode-video" autoplay playsinline muted class="w-full h-full object-cover"></video>
+            <div class="pointer-events-none absolute inset-x-8 h-0.5 bg-emerald-400/80 shadow-[0_0_12px_#34d399]"></div>
+          </div>
+
+          <form onsubmit="handleManualBarcodeSubmit(event, '${mode}')" class="flex gap-2">
+            <input type="text" id="manual-barcode-input" placeholder="أو اكتب الباركود يدوياً..." class="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-mono" dir="ltr" />
+            <button type="submit" class="px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold">تنفيذ</button>
+          </form>
+          <p id="barcode-status-msg" class="text-[11px] text-slate-500 text-center">وجّه الكاميرا نحو الباركود...</p>
+        </div>
+      `);
+
+      await startBarcodeCamera(mode);
+    };
+
+    async function startBarcodeCamera(mode) {
+      stopBarcodeScanner();
+      const statusEl = document.getElementById("barcode-status-msg");
+      const videoEl = document.getElementById("barcode-video");
+      if (!navigator.mediaDevices?.getUserMedia || !videoEl) {
+        if (statusEl) statusEl.textContent = "الكاميرا غير مدعومة هنا؛ استخدم الإدخال اليدوي.";
+        return;
+      }
+
+      try {
+        barcodeStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: "environment" } },
+          audio: false
+        });
+        videoEl.srcObject = barcodeStream;
+        await videoEl.play();
+
+        const hasDetector = "BarcodeDetector" in window;
+        const detector = hasDetector
+          ? new window.BarcodeDetector({ formats: ["ean_13", "ean_8", "code_128", "code_39", "upc_a", "upc_e", "qr_code"] })
+          : null;
+
+        if (!detector) {
+          if (statusEl) statusEl.textContent = "المتصفح لا يدعم قراءة الباركود تلقائياً؛ اكتب أو الصق الباركود بالأعلى.";
+          return;
+        }
+
+        barcodeScanTimer = setInterval(async () => {
+          if (!videoEl || videoEl.readyState < 2) return;
+          try {
+            const codes = await detector.detect(videoEl);
+            if (codes && codes.length > 0 && codes[0].rawValue) {
+              const raw = String(codes[0].rawValue).trim();
+              stopBarcodeScanner();
+              await handleScannedBarcode(raw, mode);
+            }
+          } catch (_) {}
+        }, 350);
+      } catch (err) {
+        if (statusEl) statusEl.textContent = "تعذر فتح الكاميرا (تحقق من الصلاحية). يمكنك الإدخال يدوياً.";
+      }
+    }
+
+    window.handleManualBarcodeSubmit = async function(e, mode) {
+      e.preventDefault();
+      const code = document.getElementById("manual-barcode-input")?.value?.trim();
+      if (!code) return;
+      stopBarcodeScanner();
+      await handleScannedBarcode(code, mode);
+    };
+
+    async function handleScannedBarcode(code, mode) {
+      const existing = findInventoryEntryByBarcode(code);
+      const ownerMode = isOwner();
+
+      if (mode === "delete") {
+        if (!ownerMode) {
+          showToast("حذف الأصناف متاح للمدير فقط", "error");
+          return;
+        }
+        if (!existing) {
+          showToast(`لا يوجد صنف بالباركود: ${code}`, "error");
+          return;
+        }
+        openModal("تأكيد حذف الصنف بالباركود", `
+          <div class="space-y-3 text-xs">
+            <p class="text-slate-700">هل تريد حذف الصنف <b>${existing.name}</b> (الباركود: <span class="font-mono">${code}</span>، الكمية: <b>${existing.qty || 0}</b>)؟</p>
+            <div class="flex gap-2">
+              <button type="button" onclick="confirmDeleteByBarcode('${existing.id}', '${code}')" class="flex-1 py-3 rounded-2xl bg-rose-600 text-white font-bold">حذف نهائي</button>
+              <button type="button" onclick="closeModal()" class="px-4 py-3 rounded-2xl bg-slate-100 text-slate-700 font-bold">إلغاء</button>
+            </div>
+          </div>
+        `);
+        return;
+      }
+
+      if (mode === "out") {
+        if (!existing) {
+          showToast(`لا يوجد صنف بالباركود: ${code}`, "error");
+          return;
+        }
+        openStockAdjustModal(existing.id, "out");
+        return;
+      }
+
+      if (existing) {
+        openStockAdjustModal(existing.id, "in");
+      } else if (ownerMode) {
+        showToast(`باركود جديد (${code}) — أضف الصنف الآن`, "info");
+        openProductModal(code);
+      } else {
+        showToast(`لا يوجد صنف بالباركود: ${code}`, "error");
+      }
+    }
+
+    window.confirmDeleteByBarcode = async function(itemId, code) {
+      const item = state.inventory?.[itemId];
+      setLoading(true);
+      try {
+        await withTimeout(remove(ref(db, `commercial_stores/${state.storeId}/inventory/${itemId}`)));
+        await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), {
+          type: "delete_barcode",
+          itemName: item?.name || code,
+          user: state.profile?.name || "",
+          note: `حذف بالباركود ${code}`,
+          ts: Date.now()
+        }));
+        closeModal();
+        showToast("تم حذف الصنف بالباركود", "success");
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        setLoading(false);
+      }
+    };
+
     function renderInventorySection(ownerMode) {
+      const q = (state.searchQuery || "").toLowerCase();
       const items = Object.entries(state.inventory)
         .map(([id, val]) => ({ id, ...val }))
-        .filter(item => !state.searchQuery || (item.name || "").toLowerCase().includes(state.searchQuery.toLowerCase()) || (item.sku || "").toLowerCase().includes(state.searchQuery.toLowerCase()));
+        .filter(item =>
+          !q ||
+          (item.name || "").toLowerCase().includes(q) ||
+          (item.sku || "").toLowerCase().includes(q) ||
+          (item.barcode || "").toLowerCase().includes(q)
+        );
 
       return `
-        <div class="flex items-center gap-2">
-          <input type="text" value="${state.searchQuery}" oninput="state.searchQuery=this.value; renderApp();" placeholder="${t("searchPlaceholder")}" class="flex-1 px-4 py-3 rounded-2xl bg-white border border-slate-200 text-xs" />
+        <div class="flex items-center gap-2 flex-wrap">
+          <input type="text" value="${state.searchQuery}" oninput="state.searchQuery=this.value; renderApp();" placeholder="${t("searchPlaceholder")}" class="flex-1 min-w-[180px] px-4 py-3 rounded-2xl bg-white border border-slate-200 text-xs" />
+          <button type="button" onclick="openBarcodeScannerModal('auto')" class="px-3.5 py-3 rounded-2xl bg-slate-900 text-white font-bold text-xs shrink-0 flex items-center gap-1.5">
+            <i data-lucide="scan-barcode" class="w-4 h-4"></i>
+            <span>مسح باركود</span>
+          </button>
           ${ownerMode ? `<button type="button" onclick="openProductModal()" class="px-4 py-3 rounded-2xl bg-indigo-600 text-white font-bold text-xs shrink-0">+ ${t("addItem")}</button>` : ""}
         </div>
         <div class="space-y-2.5">
-          ${items.length === 0 ? `<div class="bg-white rounded-3xl p-8 text-center text-xs text-slate-400">${t("noData")}</div>` : items.map(item => `
-            <div class="bg-white rounded-2xl p-4 border border-slate-100 shadow-sm space-y-2.5">
-              <div class="flex items-start justify-between">
-                <div><h3 class="font-bold text-sm text-slate-900">${item.name}</h3><p class="text-[11px] font-mono text-slate-400">SKU: ${item.sku || "—"}</p></div>
-                <div class="text-end"><span class="text-lg font-extrabold">${item.qty || 0}</span><span class="block text-[11px] font-bold text-indigo-600">${formatMoney(item.sellPrice || item.cost || 0)}</span></div>
+          ${items.length === 0 ? `<div class="bg-white rounded-3xl p-8 text-center text-xs text-slate-400">${t("noData")}</div>` : items.map(item => {
+            const code = item.barcode || item.sku || "";
+            return `
+              <div class="bg-white rounded-2xl p-4 border border-slate-100 shadow-sm space-y-2.5">
+                <div class="flex items-start justify-between">
+                  <div>
+                    <h3 class="font-bold text-sm text-slate-900">${item.name}</h3>
+                    ${code ? `<p class="text-[11px] font-mono text-slate-400">باركود: ${code}</p>` : ""}
+                  </div>
+                  <div class="text-end"><span class="text-lg font-extrabold">${item.qty || 0}</span><span class="block text-[11px] font-bold text-indigo-600">${formatMoney(item.sellPrice || item.cost || 0)}</span></div>
+                </div>
+                <div class="flex items-center gap-2 pt-2 border-t border-slate-100">
+                  ${ownerMode ? `<button type="button" onclick="openStockAdjustModal('${item.id}', 'in')" class="flex-1 py-2 rounded-xl bg-emerald-50 text-emerald-700 font-bold text-xs">${t("stockIn")}</button>` : ""}
+                  <button type="button" onclick="openStockAdjustModal('${item.id}', 'out')" class="flex-1 py-2 rounded-xl bg-amber-50 text-amber-700 font-bold text-xs">${t("stockOut")}</button>
+                  ${ownerMode ? `<button type="button" onclick="deleteProduct('${item.id}')" class="p-2 rounded-xl bg-rose-50 text-rose-600"><i data-lucide="trash-2" class="w-4 h-4"></i></button>` : ""}
+                </div>
               </div>
-              <div class="flex items-center gap-2 pt-2 border-t border-slate-100">
-                ${ownerMode ? `<button type="button" onclick="openStockAdjustModal('${item.id}', 'in')" class="flex-1 py-2 rounded-xl bg-emerald-50 text-emerald-700 font-bold text-xs">${t("stockIn")}</button>` : ""}
-                <button type="button" onclick="openStockAdjustModal('${item.id}', 'out')" class="flex-1 py-2 rounded-xl bg-amber-50 text-amber-700 font-bold text-xs">${t("stockOut")}</button>
-                ${ownerMode ? `<button type="button" onclick="deleteProduct('${item.id}')" class="p-2 rounded-xl bg-rose-50 text-rose-600"><i data-lucide="trash-2" class="w-4 h-4"></i></button>` : ""}
-              </div>
-            </div>
-          `).join("")}
+            `;
+          }).join("")}
         </div>
       `;
     }
 
-    window.openProductModal = function() {
+    window.openProductModal = function(prefillBarcode = "") {
+      const safeCode = String(prefillBarcode || "").replace(/"/g, "&quot;");
       openModal(t("addItem"), `
         <form onsubmit="saveProduct(event)" class="space-y-3">
           <input type="text" id="prod-name" required placeholder="اسم الصنف" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
           <div class="grid grid-cols-2 gap-2.5">
-            <input type="text" id="prod-sku" placeholder="SKU" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" />
+            <input type="text" id="prod-sku" value="${safeCode}" placeholder="باركود (اختياري)" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" />
             <input type="text" id="prod-cat" placeholder="القسم" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
           </div>
           <div class="grid grid-cols-3 gap-2">
@@ -1315,12 +1506,20 @@
     window.saveProduct = async function(e) {
       e.preventDefault();
       const name = document.getElementById("prod-name").value.trim();
+      const skuOrBarcode = (document.getElementById("prod-sku")?.value || "").trim();
       const qty = Number(document.getElementById("prod-qty").value || 0);
       setLoading(true);
       try {
         await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/inventory`), {
-          name, sku: document.getElementById("prod-sku").value.trim(), category: document.getElementById("prod-cat").value.trim() || "General",
-          qty, cost: Number(document.getElementById("prod-cost").value || 0), sellPrice: Number(document.getElementById("prod-sell").value || 0), minStock: 5, updatedAt: Date.now()
+          name,
+          sku: skuOrBarcode,
+          barcode: skuOrBarcode,
+          category: document.getElementById("prod-cat").value.trim() || "General",
+          qty,
+          cost: Number(document.getElementById("prod-cost").value || 0),
+          sellPrice: Number(document.getElementById("prod-sell").value || 0),
+          minStock: 5,
+          updatedAt: Date.now()
         }));
         closeModal();
         showToast("تمت إضافة الصنف", "success");
