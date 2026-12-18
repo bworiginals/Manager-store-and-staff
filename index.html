@@ -420,6 +420,9 @@
       listeners: []
     };
 
+    let shiftStripScrollLeft = 0;
+    let shiftUserInteractingUntil = 0;
+
     let barcodeStream = null;
     let barcodeScanTimer = null;
 
@@ -661,15 +664,28 @@
       const ownerMode = state.profile.role === "owner";
       state.activeTab = ownerMode ? "overview" : "shift";
 
-      const paths = ownerMode
-        ? ["inventory", "logs", "tasks", "leaveRequests"]
-        : ["inventory", "tasks", "leaveRequests"];
-
-      paths.forEach(p => {
+      const fullRenderPaths = ownerMode ? ["inventory", "logs"] : ["inventory"];
+      fullRenderPaths.forEach(p => {
         const r = ref(db, `commercial_stores/${storeId}/${p}`);
         onValue(r, snap => { state[p] = snap.val() || {}; renderApp(); });
         state.listeners.push(r);
       });
+
+      const taskRef = ref(db, `commercial_stores/${storeId}/tasks`);
+      onValue(taskRef, snap => {
+        state.tasks = snap.val() || {};
+        if (!document.getElementById("tasks-host")) renderApp();
+        else syncTasksSectionUI();
+      });
+      state.listeners.push(taskRef);
+
+      const leaveRef = ref(db, `commercial_stores/${storeId}/leaveRequests`);
+      onValue(leaveRef, snap => {
+        state.leaveRequests = snap.val() || {};
+        if (!(ownerMode ? document.getElementById("owner-leave-host") : document.getElementById("employee-leave-host"))) renderApp();
+        else syncLeaveSectionUI();
+      });
+      state.listeners.push(leaveRef);
 
       const metaRef = ref(db, `commercial_stores/${storeId}/meta`);
       onValue(metaRef, snap => {
@@ -689,6 +705,7 @@
             if (state.activeTab === "inventory" && !hasInventoryAccess()) state.activeTab = "shift";
           }
           renderApp();
+          syncLeaveSectionUI();
         }
       });
       state.listeners.push(selfRef);
@@ -703,7 +720,14 @@
         state.listeners.push(attRef);
       } else {
         const myAttRef = ref(db, `commercial_stores/${storeId}/attendance/${uid}`);
-        onValue(myAttRef, snap => { state.attendance = { [uid]: snap.val() || {} }; renderApp(); });
+        onValue(myAttRef, snap => {
+          state.attendance = { [uid]: snap.val() || {} };
+          if (state.activeTab === "shift" && document.getElementById("shift-live-timer")) {
+            syncShiftTimerOnly();
+          } else {
+            renderApp();
+          }
+        });
         state.listeners.push(myAttRef);
       }
 
@@ -741,6 +765,69 @@
       state.activeTab = tab;
       renderApp();
     };
+
+    // ==================== INDEPENDENT LIVE SYNC HELPERS ====================
+    function getShiftTimerSnapshot() {
+      const uid = state.profile?.uid;
+      if (!uid) return { text: "00:00:00", mode: "متوقف (00:00:00)", status: "off" };
+      const att = state.attendance[uid] || {};
+      const grouped = groupEntriesByDate(att);
+      const now = Date.now();
+      const todayKey = getDateKeyFromTs(now);
+      const activeDate = state.selectedShiftDate || todayKey;
+      const dayEntries = grouped[activeDate] || [];
+      const daySum = computeDaySummary(dayEntries);
+
+      let displayTimerSec = daySum.netWorkedSec;
+      let timerModeLabel = "إجمالي ساعات اليوم (بدون خصم بريك)";
+      if (activeDate === todayKey) {
+        if (att.status === "off") {
+          displayTimerSec = 0;
+          timerModeLabel = "متوقف (00:00:00)";
+        } else if (att.status === "break") {
+          const bStart = Number(att.breakCycleResetAt || att.currentBreakStart || daySum.breakStart || now);
+          displayTimerSec = Math.max(0, Math.floor((now - bStart) / 1000));
+          timerModeLabel = "عداد البريك الحالي";
+        } else {
+          const cycleEntries = dayEntries.filter(e => e.ts >= Number(att.cycleResetAt || 0));
+          const cycleSum = computeDaySummary(cycleEntries);
+          displayTimerSec = cycleSum.grossWorkedSec;
+          timerModeLabel = "عداد جلسة العمل الحالية";
+        }
+      }
+      return { text: formatHMS(displayTimerSec), mode: timerModeLabel, status: att.status || "off" };
+    }
+
+    function syncShiftTimerOnly() {
+      const timerEl = document.getElementById("shift-live-timer");
+      const modeEl = document.getElementById("shift-timer-mode");
+      if (!timerEl || !state.profile) return;
+      const snap = getShiftTimerSnapshot();
+      timerEl.textContent = snap.text;
+      timerEl.className = `text-3xl font-extrabold font-mono ${snap.status === "break" ? "text-amber-600" : "text-slate-900"}`;
+      if (modeEl) modeEl.textContent = snap.mode;
+    }
+
+    function syncTasksSectionUI() {
+      const host = document.getElementById("tasks-host");
+      if (!host || !state.profile) return;
+      host.innerHTML = renderTasksSection(isOwner());
+      lucide.createIcons();
+    }
+
+    function syncLeaveSectionUI() {
+      if (!state.profile) return;
+      const ownerHost = document.getElementById("owner-leave-host");
+      if (ownerHost && isOwner()) {
+        ownerHost.innerHTML = renderOwnerLeaveRequestsSection();
+        lucide.createIcons();
+      }
+      const empHost = document.getElementById("employee-leave-host");
+      if (empHost && !isOwner()) {
+        empHost.innerHTML = renderEmployeeLeaveCard(state.profile);
+        lucide.createIcons();
+      }
+    }
 
     // ==================== LEAVE BALANCE & REQUESTS ====================
     function getLeaveInfo(member = {}) {
@@ -1025,7 +1112,7 @@
       const year = Number(yStr) || new Date().getFullYear();
       const monthIdx = (Number(mStr) || (new Date().getMonth() + 1)) - 1;
       const firstDay = new Date(year, monthIdx, 1);
-      const startOffset = firstDay.getDay(); // 0=Sun..6=Sat
+      const startOffset = firstDay.getDay();
       const daysInMonth = new Date(year, monthIdx + 1, 0).getDate();
       const p = n => String(n).padStart(2, "0");
       const cells = [];
@@ -1112,7 +1199,6 @@
         if (breakStart !== null && now > breakStart) breakSec += Math.floor((now - breakStart) / 1000);
       }
 
-      // لا نخصم البريكات من وقت الدوام
       const netWorkedSec = grossWorkedSec;
       const firstInEntry = sorted.find(e => e.type === "in") || sorted[0] || null;
       const outEntries = sorted.filter(e => e.type === "out");
@@ -1154,7 +1240,6 @@
       const now = Date.now();
       if (workStart !== null && now > workStart) grossWorkedSec += Math.floor((now - workStart) / 1000);
       if (breakStart !== null && now > breakStart) breakSec += Math.floor((now - breakStart) / 1000);
-      // لا نخصم البريكات من وقت الدوام
       const netWorkedSec = grossWorkedSec;
 
       const firstInEntry = entries.find(e => e.type === "in") || entries[0] || null;
@@ -1232,6 +1317,8 @@
     };
 
     window.selectShiftDate = function(dateKey, targetUid = null) {
+      const strip = document.getElementById("last-7-days-strip");
+      if (strip) shiftStripScrollLeft = strip.scrollLeft;
       state.selectedShiftDate = dateKey;
       state.timesheetMonth = dateKey.slice(0, 7);
       if (targetUid) {
@@ -1691,24 +1778,7 @@
 
       const dayEntries = grouped[activeDate] || [];
       const daySum = computeDaySummary(dayEntries);
-
-      let displayTimerSec = daySum.netWorkedSec;
-      let timerModeLabel = "إجمالي ساعات اليوم (بدون خصم بريك)";
-      if (activeDate === todayKey) {
-        if (att.status === "off") {
-          displayTimerSec = 0;
-          timerModeLabel = "متوقف (00:00:00)";
-        } else if (att.status === "break") {
-          const bStart = Number(att.breakCycleResetAt || att.currentBreakStart || daySum.breakStart || now);
-          displayTimerSec = Math.max(0, Math.floor((now - bStart) / 1000));
-          timerModeLabel = "عداد البريك الحالي";
-        } else {
-          const cycleEntries = dayEntries.filter(e => e.ts >= Number(att.cycleResetAt || 0));
-          const cycleSum = computeDaySummary(cycleEntries);
-          displayTimerSec = cycleSum.grossWorkedSec;
-          timerModeLabel = "عداد جلسة العمل الحالية";
-        }
-      }
+      const timerSnap = getShiftTimerSnapshot();
 
       const list = [...dayEntries].reverse();
 
@@ -1725,14 +1795,20 @@
             </div>
           </div>
 
-          <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+          <div
+            id="last-7-days-strip"
+            onscroll="shiftStripScrollLeft = this.scrollLeft; shiftUserInteractingUntil = Date.now() + 900;"
+            ontouchstart="shiftUserInteractingUntil = Date.now() + 1500;"
+            ontouchend="shiftUserInteractingUntil = Date.now() + 900;"
+            class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1"
+          >
             ${lastWeekKeys.map(dk => {
               const isSelected = dk === activeDate;
               const dSum = computeDaySummary(grouped[dk] || []);
               const netLabel = dSum.netWorkedSec > 0 ? formatHM(dSum.netWorkedSec) : "—";
               const shortDate = dk.slice(5);
               return `
-                <button type="button" onclick="selectShiftDate('${dk}'); openShiftDateModal('${dk}');" class="px-3 py-2 rounded-2xl text-start shrink-0 border transition min-w-[84px] ${isSelected ? "bg-indigo-600 text-white border-indigo-600" : "bg-slate-50 text-slate-700 border-slate-200 hover:border-indigo-300"}">
+                <button type="button" onclick="shiftStripScrollLeft = document.getElementById('last-7-days-strip')?.scrollLeft || 0; selectShiftDate('${dk}');" class="px-3 py-2 rounded-2xl text-start shrink-0 border transition min-w-[84px] ${isSelected ? "bg-indigo-600 text-white border-indigo-600" : "bg-slate-50 text-slate-700 border-slate-200 hover:border-indigo-300"}">
                   <span class="block text-[10px] font-mono font-bold ${isSelected ? "text-indigo-100" : "text-slate-500"}">${dk === todayKey ? "اليوم" : shortDate}</span>
                   <span class="block text-[11px] font-mono font-extrabold mt-0.5 ${isSelected ? "text-white" : dSum.netWorkedSec > 0 ? "text-emerald-700" : "text-slate-400"}">${netLabel}</span>
                 </button>
@@ -1741,8 +1817,8 @@
           </div>
 
           <div class="text-center py-3 rounded-2xl bg-slate-50 border border-slate-100 space-y-1">
-            <div class="text-[10px] font-bold text-slate-500">${timerModeLabel}</div>
-            <div class="text-3xl font-extrabold font-mono ${att.status === "break" ? "text-amber-600" : "text-slate-900"}" dir="ltr">${formatHMS(displayTimerSec)}</div>
+            <div id="shift-timer-mode" class="text-[10px] font-bold text-slate-500">${timerSnap.mode}</div>
+            <div id="shift-live-timer" class="text-3xl font-extrabold font-mono ${att.status === "break" ? "text-amber-600" : "text-slate-900"}" dir="ltr">${timerSnap.text}</div>
             <div class="grid grid-cols-3 gap-1.5 px-2 pt-2 text-[10px] font-mono">
               <div class="p-1.5 rounded-xl bg-white border border-slate-200"><span class="text-slate-400 block">Gross</span><b>${formatHM(daySum.grossWorkedSec)}</b></div>
               <div class="p-1.5 rounded-xl bg-amber-50 border border-amber-200"><span class="text-amber-700 block">Breaks</span><b>${formatHM(daySum.breakSec)}</b></div>
@@ -1757,7 +1833,7 @@
             <button type="button" onclick="setShiftAction('end_work')" class="py-3 rounded-2xl bg-rose-600 text-white font-extrabold text-xs">وقف العمل</button>
           </div>
         </div>
-        ${renderEmployeeLeaveCard(state.profile)}
+        <div id="employee-leave-host">${renderEmployeeLeaveCard(state.profile)}</div>
         <div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm space-y-2">
           <div class="flex items-center justify-between">
             <h3 class="text-xs font-extrabold text-slate-800">Time Entries (${list.length})</h3>
@@ -2428,7 +2504,7 @@
       try {
         await withTimeout(remove(ref(db, `commercial_stores/${state.storeId}/tasks/${taskId}`)));
         delete state.tasks[taskId];
-        showToast("تم حذف المهمة", "info"); renderApp();
+        showToast("تم حذف المهمة", "info"); syncTasksSectionUI();
       } catch (err) { showToast(err.message, "error"); } finally { setLoading(false); }
     };
 
@@ -2476,7 +2552,6 @@
         breakSec = Number(att.breakSeconds || 0);
       }
 
-      // لا نخصم البريكات من وقت الدوام
       const netSec = grossSec;
       const workedHours = netSec / 3600;
       const daysCount = Math.max(1, Math.round((endMs - startMs) / 86400000) + 1);
@@ -2704,8 +2779,8 @@
             }).join("")}
           </div>
         </div>
-        ${renderOwnerLeaveRequestsSection()}
-        ${renderTasksSection(true)}
+        <div id="owner-leave-host">${renderOwnerLeaveRequestsSection()}</div>
+        <div id="tasks-host">${renderTasksSection(true)}</div>
       `;
     }
 
@@ -2726,7 +2801,7 @@
             </div>
           ` : `<button type="button" onclick="handleDeleteAccount()" class="w-full py-3 rounded-2xl bg-rose-600 text-white font-bold mt-2">${t("deleteAccount")}</button>`}
         </div>
-        ${!ownerMode ? renderEmployeeLeaveCard(state.profile) : ""}
+        ${!ownerMode ? `<div id="employee-leave-host">${renderEmployeeLeaveCard(state.profile)}</div>` : ""}
       `;
     }
 
@@ -2860,6 +2935,11 @@
 
     function renderApp() {
       if (!state.profile || !state.meta) return;
+      if (state.activeTab === "shift" && Date.now() < shiftUserInteractingUntil) return;
+
+      const prevStrip = document.getElementById("last-7-days-strip");
+      if (prevStrip) shiftStripScrollLeft = prevStrip.scrollLeft;
+
       const ownerMode = isOwner();
       const canInv = hasInventoryAccess();
 
@@ -2894,7 +2974,7 @@
       const main = document.getElementById("main-content");
       if (state.activeTab === "overview" && ownerMode) main.innerHTML = renderOwnerOverview();
       else if (state.activeTab === "shift" && !ownerMode) main.innerHTML = renderEmployeeShiftTab();
-      else if (state.activeTab === "tasks" && !ownerMode) main.innerHTML = renderTasksSection(false);
+      else if (state.activeTab === "tasks" && !ownerMode) main.innerHTML = `<div id="tasks-host">${renderTasksSection(false)}</div>`;
       else if (state.activeTab === "inventory") main.innerHTML = renderInventorySection(ownerMode);
       else if (state.activeTab === "logs" && ownerMode) main.innerHTML = renderLogsSection();
       else if (state.activeTab === "subscriptions" && ownerMode) main.innerHTML = renderSubscriptionsSection();
@@ -2902,11 +2982,21 @@
       else if (state.activeTab === "settings") main.innerHTML = renderSettingsSection(ownerMode);
       else main.innerHTML = ownerMode ? renderOwnerOverview() : renderEmployeeShiftTab();
 
+      const nextStrip = document.getElementById("last-7-days-strip");
+      if (nextStrip) {
+        nextStrip.scrollLeft = shiftStripScrollLeft;
+        requestAnimationFrame(() => {
+          if (nextStrip.scrollLeft !== shiftStripScrollLeft) nextStrip.scrollLeft = shiftStripScrollLeft;
+        });
+      }
+
       lucide.createIcons();
     }
 
     setInterval(() => {
-      if (state.profile && (state.activeTab === "shift" || state.activeTab === "staff")) renderApp();
+      if (state.profile && state.activeTab === "shift") {
+        syncShiftTimerOnly();
+      }
     }, 1000);
 
     populateCurrencies();
