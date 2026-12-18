@@ -976,7 +976,7 @@
       } catch (err) { showToast(err.message, "error"); } finally { setLoading(false); }
     };
 
-    // ==================== ATTENDANCE, BREAK TIMER & TIMESHEETS ====================
+    // ==================== ATTENDANCE, CALENDAR, BREAK TIMER & TIMESHEETS ====================
     function formatTimeAMPM(ms) {
       if (!ms) return "—";
       const d = new Date(Number(ms));
@@ -1007,9 +1007,39 @@
       return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
     }
 
+    function getLastNDaysKeys(days = 7) {
+      const out = [];
+      const base = new Date();
+      base.setHours(12, 0, 0, 0);
+      for (let i = 0; i < days; i++) {
+        const d = new Date(base);
+        d.setDate(base.getDate() - i);
+        const p = n => String(n).padStart(2, "0");
+        out.push(`${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`);
+      }
+      return out;
+    }
+
+    function getMonthCalendarCells(yearMonth) {
+      const [yStr, mStr] = String(yearMonth || "").split("-");
+      const year = Number(yStr) || new Date().getFullYear();
+      const monthIdx = (Number(mStr) || (new Date().getMonth() + 1)) - 1;
+      const firstDay = new Date(year, monthIdx, 1);
+      const startOffset = firstDay.getDay(); // 0=Sun..6=Sat
+      const daysInMonth = new Date(year, monthIdx + 1, 0).getDate();
+      const p = n => String(n).padStart(2, "0");
+      const cells = [];
+
+      for (let i = 0; i < startOffset; i++) cells.push(null);
+      for (let day = 1; day <= daysInMonth; day++) {
+        cells.push({ day, key: `${year}-${p(monthIdx + 1)}-${p(day)}` });
+      }
+      return cells;
+    }
+
     function getWeekDaysForDate(dateStr) {
       const base = new Date(`${dateStr}T12:00:00`);
-      const day = base.getDay(); // 0=Sun..6=Sat
+      const day = base.getDay();
       const diffToMon = day === 0 ? -6 : 1 - day;
       const monday = new Date(base);
       monday.setDate(base.getDate() + diffToMon);
@@ -1082,7 +1112,7 @@
         if (breakStart !== null && now > breakStart) breakSec += Math.floor((now - breakStart) / 1000);
       }
 
-      // لا نخصم البريكات من وقت الدوام (صافي الدوام = إجمالي ساعات العمل المسجلة)
+      // لا نخصم البريكات من وقت الدوام
       const netWorkedSec = grossWorkedSec;
       const firstInEntry = sorted.find(e => e.type === "in") || sorted[0] || null;
       const outEntries = sorted.filter(e => e.type === "out");
@@ -1201,21 +1231,104 @@
       } catch (err) { showToast(err.message, "error"); } finally { setLoading(false); }
     };
 
-    window.selectShiftDate = function(dateKey) {
+    window.selectShiftDate = function(dateKey, targetUid = null) {
       state.selectedShiftDate = dateKey;
       state.timesheetMonth = dateKey.slice(0, 7);
+      if (targetUid) {
+        const safeName = (state.members?.[targetUid]?.name || "").replace(/'/g, "\\'");
+        renderApp();
+        openShiftDateModal(dateKey, targetUid, safeName);
+        return;
+      }
       renderApp();
     };
 
-    window.openShiftDateModal = function(dateKey, targetUid = null) {
+    window.openFullShiftCalendarModal = function(monthKey = null, targetUid = null) {
+      const uid = targetUid || state.profile?.uid;
+      const isTeamMode = !uid && isOwner();
+      if (!uid && !isTeamMode) return;
+
+      const now = Date.now();
+      const todayKey = getDateKeyFromTs(now);
+      const activeMonth = monthKey || state.timesheetMonth || todayKey.slice(0, 7);
+      state.timesheetMonth = activeMonth;
+
+      const cells = getMonthCalendarCells(activeMonth);
+      const weekHeaders = ["أح", "إث", "ث", "أر", "خ", "ج", "س"];
+
+      const memberGrouped = uid ? groupEntriesByDate(state.attendance[uid] || {}) : null;
+
+      const getDayNetSec = (dk) => {
+        if (uid) return computeDaySummary(memberGrouped[dk] || []).netWorkedSec;
+        return Object.values(state.members || {}).reduce((sum, m) => {
+          const g = groupEntriesByDate(state.attendance[m.uid] || {});
+          return sum + computeDaySummary(g[dk] || []).netWorkedSec;
+        }, 0);
+      };
+
+      const monthTotalSec = cells
+        .filter(Boolean)
+        .reduce((acc, cell) => acc + getDayNetSec(cell.key), 0);
+
+      const titleLabel = uid
+        ? `رزنامة ${state.members?.[uid]?.name || state.profile?.name || ""} — ${activeMonth}`
+        : `رزنامة الفريق الكاملة — ${activeMonth}`;
+
+      const staffFilterHtml = isOwner() ? `
+        <select onchange="openFullShiftCalendarModal('${activeMonth}', this.value || null)" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold">
+          <option value="" ${!uid ? "selected" : ""}>كل الموظفين (مجموع الساعات الصافية)</option>
+          ${Object.values(state.members || {}).map(m => `<option value="${m.uid}" ${uid === m.uid ? "selected" : ""}>${m.name}</option>`).join("")}
+        </select>
+      ` : "";
+
+      openModal(titleLabel, `
+        <div class="space-y-3 text-xs">
+          ${staffFilterHtml}
+          <div class="flex items-center justify-between gap-2 bg-slate-50 p-3 rounded-2xl border border-slate-100">
+            <input type="month" value="${activeMonth}" onchange="openFullShiftCalendarModal(this.value, ${uid ? `'${uid}'` : "null"})" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-mono font-bold" dir="ltr" />
+            <div class="text-end font-mono">
+              <span class="text-[10px] text-slate-500 block">مجموع الشهر الصافي</span>
+              <b class="text-emerald-700">${formatHM(monthTotalSec)}</b>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-7 gap-1 text-center text-[10px] font-bold text-slate-400">
+            ${weekHeaders.map(h => `<div class="py-1">${h}</div>`).join("")}
+          </div>
+
+          <div class="grid grid-cols-7 gap-1.5">
+            ${cells.map(cell => {
+              if (!cell) return `<div class="h-14 rounded-xl bg-slate-50/40"></div>`;
+              const netSec = getDayNetSec(cell.key);
+              const hasWork = netSec > 0;
+              const isToday = cell.key === todayKey;
+              const isSelected = cell.key === state.selectedShiftDate;
+              return `
+                <button type="button" onclick="closeModal(); selectShiftDate('${cell.key}', ${uid ? `'${uid}'` : "null"});" class="h-14 rounded-xl border p-1 flex flex-col items-center justify-between transition ${
+                  isSelected ? "bg-indigo-600 text-white border-indigo-600" :
+                  isToday ? "bg-indigo-50 text-indigo-900 border-indigo-300" :
+                  hasWork ? "bg-emerald-50/70 text-slate-900 border-emerald-200 hover:border-emerald-400" :
+                  "bg-white text-slate-500 border-slate-100 hover:border-slate-300"
+                }">
+                  <span class="text-[11px] font-extrabold font-mono">${cell.day}</span>
+                  <span class="text-[9px] font-mono font-bold leading-tight ${isSelected ? "text-indigo-100" : hasWork ? "text-emerald-700" : "text-slate-300"}">${hasWork ? formatHM(netSec) : "—"}</span>
+                </button>
+              `;
+            }).join("")}
+          </div>
+        </div>
+      `);
+    };
+
+    window.openShiftDateModal = function(dateKey, targetUid = null, memberName = "") {
       const uid = targetUid || state.profile?.uid;
       if (!uid) return;
-      const memberName = state.members?.[uid]?.name || state.profile?.name || "";
+      const displayName = memberName || state.members?.[uid]?.name || state.profile?.name || "";
       const grouped = groupEntriesByDate(state.attendance[uid] || {});
       const dayEntries = grouped[dateKey] || [];
       const daySum = computeDaySummary(dayEntries);
 
-      openModal(`تفاصيل دوام ${dateKey}${memberName ? " — " + memberName : ""}`, `
+      openModal(`تفاصيل دوام ${dateKey}${displayName ? " — " + displayName : ""}`, `
         <div class="space-y-3 text-xs">
           <div class="grid grid-cols-2 gap-2.5 font-mono">
             <div class="p-3 rounded-2xl bg-slate-50 border border-slate-100"><span class="text-slate-400 block text-[11px]">أول دخول</span><b>${formatTimeAMPM(daySum.firstIn)}</b></div>
@@ -1256,6 +1369,7 @@
             </div>
             ${canEdit ? `
               <div class="flex items-center gap-1.5 shrink-0">
+                <button type="button" onclick="openFullShiftCalendarModal('${state.timesheetMonth}', '${uid}')" class="px-2.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold">رزنامة</button>
                 <button type="button" onclick="openExportSingleStaffPayrollModal('${uid}', '${safeName}')" class="px-2.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">CSV</button>
                 <button type="button" onclick="openAddEntryModal('${uid}', '${safeName}')" class="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold">+ إضافة حركة</button>
               </div>
@@ -1570,11 +1684,10 @@
       if (!uid) return "";
       const att = state.attendance[uid] || {};
       const grouped = groupEntriesByDate(att);
-      const dateKeys = Object.keys(grouped).sort((a, b) => b.localeCompare(a));
       const now = Date.now();
       const todayKey = getDateKeyFromTs(now);
-      const allDates = dateKeys.includes(todayKey) ? dateKeys : [todayKey, ...dateKeys];
-      const activeDate = state.selectedShiftDate && allDates.includes(state.selectedShiftDate) ? state.selectedShiftDate : todayKey;
+      const lastWeekKeys = getLastNDaysKeys(7);
+      const activeDate = state.selectedShiftDate || todayKey;
 
       const dayEntries = grouped[activeDate] || [];
       const daySum = computeDaySummary(dayEntries);
@@ -1603,15 +1716,25 @@
         <div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm space-y-3">
           <div class="flex items-center justify-between gap-2">
             <span class="text-xs font-extrabold text-slate-800">Daily Timesheet${state.profile?.jobTitle ? " • " + state.profile.jobTitle : ""}</span>
-            <span class="text-[11px] font-bold px-2.5 py-0.5 rounded-full ${att.status === "working" ? "bg-emerald-50 text-emerald-700" : att.status === "break" ? "bg-amber-50 text-amber-700" : "bg-slate-100 text-slate-600"}">${att.status === "working" ? t("onShift") : att.status === "break" ? t("onBreak") : t("offShift")}</span>
+            <div class="flex items-center gap-1.5">
+              <button type="button" onclick="openFullShiftCalendarModal('${activeDate.slice(0, 7)}', '${uid}')" class="px-2.5 py-1 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold flex items-center gap-1">
+                <i data-lucide="calendar-days" class="w-3.5 h-3.5"></i>
+                <span>رزنامة</span>
+              </button>
+              <span class="text-[11px] font-bold px-2.5 py-0.5 rounded-full ${att.status === "working" ? "bg-emerald-50 text-emerald-700" : att.status === "break" ? "bg-amber-50 text-amber-700" : "bg-slate-100 text-slate-600"}">${att.status === "working" ? t("onShift") : att.status === "break" ? t("onBreak") : t("offShift")}</span>
+            </div>
           </div>
 
           <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
-            ${allDates.map(dk => {
+            ${lastWeekKeys.map(dk => {
               const isSelected = dk === activeDate;
+              const dSum = computeDaySummary(grouped[dk] || []);
+              const netLabel = dSum.netWorkedSec > 0 ? formatHM(dSum.netWorkedSec) : "—";
+              const shortDate = dk.slice(5);
               return `
-                <button type="button" onclick="selectShiftDate('${dk}'); openShiftDateModal('${dk}');" class="px-3 py-1.5 rounded-xl text-[11px] font-mono font-bold shrink-0 border transition ${isSelected ? "bg-indigo-600 text-white border-indigo-600" : "bg-slate-50 text-slate-700 border-slate-200 hover:border-indigo-300"}">
-                  ${dk === todayKey ? `اليوم (${dk})` : dk}
+                <button type="button" onclick="selectShiftDate('${dk}'); openShiftDateModal('${dk}');" class="px-3 py-2 rounded-2xl text-start shrink-0 border transition min-w-[84px] ${isSelected ? "bg-indigo-600 text-white border-indigo-600" : "bg-slate-50 text-slate-700 border-slate-200 hover:border-indigo-300"}">
+                  <span class="block text-[10px] font-mono font-bold ${isSelected ? "text-indigo-100" : "text-slate-500"}">${dk === todayKey ? "اليوم" : shortDate}</span>
+                  <span class="block text-[11px] font-mono font-extrabold mt-0.5 ${isSelected ? "text-white" : dSum.netWorkedSec > 0 ? "text-emerald-700" : "text-slate-400"}">${netLabel}</span>
                 </button>
               `;
             }).join("")}
@@ -1738,9 +1861,15 @@
                 <input type="month" value="${monthKey}" onchange="setTimesheetMonth(this.value)" class="text-xs font-bold text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1 font-mono" dir="ltr" />
               </div>
             </div>
-            <button type="button" onclick="openExportPayrollModal()" class="p-2.5 rounded-2xl bg-slate-100 text-slate-700 hover:bg-slate-200" title="تصدير CSV">
-              <i data-lucide="calendar" class="w-4 h-4"></i>
-            </button>
+            <div class="flex items-center gap-1.5">
+              <button type="button" onclick="openFullShiftCalendarModal('${monthKey}', null)" class="px-2.5 py-2 rounded-2xl bg-slate-900 text-white hover:bg-slate-800 text-xs font-bold flex items-center gap-1" title="رزنامة كاملة">
+                <i data-lucide="calendar-days" class="w-4 h-4"></i>
+                <span>رزنامة</span>
+              </button>
+              <button type="button" onclick="openExportPayrollModal()" class="p-2.5 rounded-2xl bg-slate-100 text-slate-700 hover:bg-slate-200" title="تصدير CSV">
+                <i data-lucide="download" class="w-4 h-4"></i>
+              </button>
+            </div>
           </div>
 
           <div class="grid grid-cols-2 rounded-xl border border-amber-500/70 overflow-hidden text-xs font-extrabold">
@@ -1752,10 +1881,15 @@
             <div class="grid grid-cols-7 gap-1 text-center pt-1" dir="ltr">
               ${weekDays.map(d => {
                 const selected = d.key === activeDate;
+                const dayNetSec = Object.values(state.members || {}).reduce((acc, m) => {
+                  const g = groupEntriesByDate(state.attendance[m.uid] || {});
+                  return acc + computeDaySummary(g[d.key] || []).netWorkedSec;
+                }, 0);
                 return `
-                  <button type="button" onclick="selectShiftDate('${d.key}')" class="py-1.5 rounded-2xl flex flex-col items-center gap-1 transition ${selected ? "bg-slate-800 text-white" : "hover:bg-slate-100 text-slate-700"}">
+                  <button type="button" onclick="selectShiftDate('${d.key}')" class="py-1.5 px-0.5 rounded-2xl flex flex-col items-center gap-0.5 transition ${selected ? "bg-slate-800 text-white" : "hover:bg-slate-100 text-slate-700"}">
                     <span class="text-[10px] font-bold ${selected ? "text-slate-300" : "text-slate-400"}">${d.label}</span>
                     <span class="text-xs font-extrabold">${d.dayNum}</span>
+                    <span class="text-[8px] font-mono ${selected ? "text-emerald-300" : dayNetSec > 0 ? "text-emerald-700" : "text-slate-300"}">${dayNetSec > 0 ? formatHM(dayNetSec) : "—"}</span>
                   </button>
                 `;
               }).join("")}
