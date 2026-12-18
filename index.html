@@ -311,7 +311,6 @@
       measurementId: "G-LKC2CJ6L85"
     };
 
-    // Billing readiness hook: connect RevenueCat / StoreKit / Play Billing webhook later
     const BILLING_CONFIG = {
       provider: "pending_store_iap",
       autoActivateOnWebhook: true,
@@ -412,6 +411,7 @@
       tasks: {},
       activeTab: "overview",
       searchQuery: "",
+      expandedInventoryId: null,
       listeners: []
     };
 
@@ -1424,6 +1424,7 @@
       setLoading(true);
       try {
         await withTimeout(remove(ref(db, `commercial_stores/${state.storeId}/inventory/${itemId}`)));
+        if (state.expandedInventoryId === itemId) state.expandedInventoryId = null;
         await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), {
           type: "delete_barcode",
           itemName: item?.name || code,
@@ -1438,6 +1439,11 @@
       } finally {
         setLoading(false);
       }
+    };
+
+    window.toggleInventoryMenu = function(itemId) {
+      state.expandedInventoryId = state.expandedInventoryId === itemId ? null : itemId;
+      renderApp();
     };
 
     function renderInventorySection(ownerMode) {
@@ -1463,20 +1469,37 @@
         <div class="space-y-2.5">
           ${items.length === 0 ? `<div class="bg-white rounded-3xl p-8 text-center text-xs text-slate-400">${t("noData")}</div>` : items.map(item => {
             const code = item.barcode || item.sku || "";
+            const isOpen = state.expandedInventoryId === item.id;
             return `
-              <div class="bg-white rounded-2xl p-4 border border-slate-100 shadow-sm space-y-2.5">
-                <div class="flex items-start justify-between">
+              <div class="bg-white rounded-2xl border ${isOpen ? "border-indigo-300 shadow-md" : "border-slate-100 shadow-sm"} overflow-hidden transition">
+                <button type="button" onclick="toggleInventoryMenu('${item.id}')" class="w-full p-4 flex items-start justify-between text-start hover:bg-slate-50/70 transition">
                   <div>
-                    <h3 class="font-bold text-sm text-slate-900">${item.name}</h3>
-                    ${code ? `<p class="text-[11px] font-mono text-slate-400">باركود: ${code}</p>` : ""}
+                    <div class="flex items-center gap-1.5">
+                      <h3 class="font-bold text-sm text-slate-900">${item.name}</h3>
+                      <i data-lucide="${isOpen ? "chevron-up" : "chevron-down"}" class="w-4 h-4 text-slate-400"></i>
+                    </div>
+                    ${code ? `<p class="text-[11px] font-mono text-slate-400 mt-0.5">باركود: ${code}</p>` : ""}
                   </div>
-                  <div class="text-end"><span class="text-lg font-extrabold">${item.qty || 0}</span><span class="block text-[11px] font-bold text-indigo-600">${formatMoney(item.sellPrice || item.cost || 0)}</span></div>
-                </div>
-                <div class="flex items-center gap-2 pt-2 border-t border-slate-100">
-                  ${ownerMode ? `<button type="button" onclick="openStockAdjustModal('${item.id}', 'in')" class="flex-1 py-2 rounded-xl bg-emerald-50 text-emerald-700 font-bold text-xs">${t("stockIn")}</button>` : ""}
-                  <button type="button" onclick="openStockAdjustModal('${item.id}', 'out')" class="flex-1 py-2 rounded-xl bg-amber-50 text-amber-700 font-bold text-xs">${t("stockOut")}</button>
-                  ${ownerMode ? `<button type="button" onclick="deleteProduct('${item.id}')" class="p-2 rounded-xl bg-rose-50 text-rose-600"><i data-lucide="trash-2" class="w-4 h-4"></i></button>` : ""}
-                </div>
+                  <div class="text-end">
+                    <span class="text-lg font-extrabold text-slate-900">${item.qty || 0}</span>
+                    <span class="block text-[11px] font-bold text-indigo-600">${formatMoney(item.sellPrice || item.cost || 0)}</span>
+                  </div>
+                </button>
+
+                ${isOpen ? `
+                  <div class="px-4 pb-4 pt-2.5 border-t border-slate-100 bg-slate-50/70 space-y-2">
+                    <div class="grid grid-cols-2 gap-2">
+                      ${ownerMode ? `<button type="button" onclick="openStockAdjustModal('${item.id}', 'in')" class="py-2.5 px-3 rounded-xl bg-emerald-600 text-white font-bold text-xs flex items-center justify-center gap-1.5"><i data-lucide="plus" class="w-4 h-4"></i><span>${t("stockIn")}</span></button>` : ""}
+                      <button type="button" onclick="openStockAdjustModal('${item.id}', 'out')" class="${ownerMode ? "" : "col-span-2"} py-2.5 px-3 rounded-xl bg-amber-500 text-white font-bold text-xs flex items-center justify-center gap-1.5"><i data-lucide="minus" class="w-4 h-4"></i><span>${t("stockOut")}</span></button>
+                    </div>
+                    ${ownerMode ? `
+                      <div class="grid grid-cols-2 gap-2">
+                        <button type="button" onclick="openEditProductModal('${item.id}')" class="py-2.5 px-3 rounded-xl bg-white border border-slate-200 text-slate-800 font-bold text-xs flex items-center justify-center gap-1.5 hover:bg-slate-100"><i data-lucide="pencil" class="w-3.5 h-3.5"></i><span>تعديل الصنف</span></button>
+                        <button type="button" onclick="confirmDeleteProduct('${item.id}')" class="py-2.5 px-3 rounded-xl bg-rose-50 text-rose-600 font-bold text-xs flex items-center justify-center gap-1.5 hover:bg-rose-100"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i><span>حذف</span></button>
+                      </div>
+                    ` : ""}
+                  </div>
+                ` : ""}
               </div>
             `;
           }).join("")}
@@ -1526,6 +1549,84 @@
       } catch (err) { showToast(err.message, "error"); } finally { setLoading(false); }
     };
 
+    window.openEditProductModal = function(itemId) {
+      if (!isOwner()) return;
+      const item = state.inventory?.[itemId];
+      if (!item) return;
+      const safeName = String(item.name || "").replace(/"/g, "&quot;");
+      const safeCode = String(item.barcode || item.sku || "").replace(/"/g, "&quot;");
+      const safeCat = String(item.category || "General").replace(/"/g, "&quot;");
+
+      openModal("تعديل الصنف", `
+        <form onsubmit="saveProductEdit(event, '${itemId}')" class="space-y-3">
+          <input type="text" id="edit-prod-name" value="${safeName}" required placeholder="اسم الصنف" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+          <div class="grid grid-cols-2 gap-2.5">
+            <input type="text" id="edit-prod-sku" value="${safeCode}" placeholder="باركود (اختياري)" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" />
+            <input type="text" id="edit-prod-cat" value="${safeCat}" placeholder="القسم" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+          </div>
+          <div class="grid grid-cols-3 gap-2">
+            <input type="number" id="edit-prod-qty" required min="0" value="${item.qty || 0}" placeholder="الكمية" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+            <input type="number" step="0.01" id="edit-prod-cost" required min="0" value="${item.cost || 0}" placeholder="التكلفة" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+            <input type="number" step="0.01" id="edit-prod-sell" required min="0" value="${item.sellPrice || 0}" placeholder="البيع" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+          </div>
+          <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">حفظ التعديلات</button>
+        </form>
+      `);
+    };
+
+    window.saveProductEdit = async function(e, itemId) {
+      e.preventDefault();
+      if (!isOwner()) return;
+      const name = document.getElementById("edit-prod-name").value.trim();
+      const skuOrBarcode = (document.getElementById("edit-prod-sku")?.value || "").trim();
+      const category = document.getElementById("edit-prod-cat").value.trim() || "General";
+      const qty = Number(document.getElementById("edit-prod-qty").value || 0);
+      const cost = Number(document.getElementById("edit-prod-cost").value || 0);
+      const sellPrice = Number(document.getElementById("edit-prod-sell").value || 0);
+
+      setLoading(true);
+      try {
+        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/inventory/${itemId}`), {
+          name,
+          sku: skuOrBarcode,
+          barcode: skuOrBarcode,
+          category,
+          qty,
+          cost,
+          sellPrice,
+          updatedAt: Date.now()
+        }));
+        await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), {
+          type: "edit_item",
+          itemName: name,
+          user: state.profile?.name || "",
+          note: `تعديل الصنف (الكمية: ${qty})`,
+          ts: Date.now()
+        }));
+        closeModal();
+        showToast("تم تحديث الصنف", "success");
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    window.confirmDeleteProduct = function(itemId) {
+      if (!isOwner()) return;
+      const item = state.inventory?.[itemId];
+      if (!item) return;
+      openModal("تأكيد حذف الصنف", `
+        <div class="space-y-3 text-xs">
+          <p class="text-slate-700">هل تريد حذف الصنف <b>${item.name}</b> (الكمية: <b>${item.qty || 0}</b>) نهائياً؟</p>
+          <div class="flex gap-2">
+            <button type="button" onclick="deleteProduct('${itemId}'); closeModal();" class="flex-1 py-3 rounded-2xl bg-rose-600 text-white font-bold">حذف نهائي</button>
+            <button type="button" onclick="closeModal()" class="px-4 py-3 rounded-2xl bg-slate-100 text-slate-700 font-bold">إلغاء</button>
+          </div>
+        </div>
+      `);
+    };
+
     window.openStockAdjustModal = function(itemId, type) {
       const item = state.inventory[itemId];
       if (!item) return;
@@ -1558,7 +1659,11 @@
 
     window.deleteProduct = async function(itemId) {
       setLoading(true);
-      try { await withTimeout(remove(ref(db, `commercial_stores/${state.storeId}/inventory/${itemId}`))); }
+      try {
+        await withTimeout(remove(ref(db, `commercial_stores/${state.storeId}/inventory/${itemId}`)));
+        if (state.expandedInventoryId === itemId) state.expandedInventoryId = null;
+        showToast("تم حذف الصنف", "success");
+      }
       catch (err) { showToast(err.message, "error"); } finally { setLoading(false); }
     };
 
