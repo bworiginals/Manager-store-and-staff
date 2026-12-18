@@ -354,7 +354,8 @@
         onShift: "في الوردية", onBreak: "في استراحة", offShift: "خارج الدوام",
         trialActive: "الفترة التجريبية نشطة", deleteAccount: "حذف الحساب نهائياً",
         timeoutError: "انتهت مهلة الاتصال بالخادم (8 ثوانٍ).", copiedStoreId: "تم نسخ رمز المتجر!",
-        noData: "لا توجد بيانات حالياً"
+        noData: "لا توجد بيانات حالياً", markDone: "تم الإنجاز", undoDone: "إعادة فتح",
+        assignedToAll: "جميع الموظفين", completedByLabel: "أنجزها"
       },
       en: {
         appName: "Manager - Store & Staff", appSub: "Inventory, Shifts & Team Ops", iconChar: "M",
@@ -375,7 +376,9 @@
         lowStock: "Low Stock", inStock: "In Stock", addStaff: "Add Staff Member", assignTask: "Assign Task",
         onShift: "On Shift", onBreak: "On Break", offShift: "Off Shift",
         trialActive: "Free Trial Active", deleteAccount: "Delete Account Permanently",
-        timeoutError: "Connection timed out (8s).", copiedStoreId: "Store ID copied!", noData: "No records yet"
+        timeoutError: "Connection timed out (8s).", copiedStoreId: "Store ID copied!", noData: "No records yet",
+        markDone: "Mark Done", undoDone: "Reopen",
+        assignedToAll: "All Staff", completedByLabel: "Completed by"
       }
     };
 
@@ -1096,12 +1099,18 @@
       const tasks = Object.entries(state.tasks || {}).map(([id, v]) => ({ id, ...v })).filter(tk => !tk.done);
       openModal(`${t("pendingTasks")} (${tasks.length})`, `
         <div class="space-y-2 text-xs">
-          ${tasks.map(tk => `
-            <button type="button" onclick="toggleTask('${tk.id}', true); openPendingTasksModal();" class="w-full flex items-center justify-between p-3 rounded-2xl bg-slate-50 hover:bg-emerald-50 border border-slate-100 text-start transition">
-              <span class="font-bold text-slate-800">${tk.title}</span>
-              <span class="text-[11px] font-bold text-emerald-700">إكمال ✓</span>
-            </button>
-          `).join("") || `<p class="text-center text-slate-400 py-3">لا توجد مهام معلقة</p>`}
+          ${tasks.map(tk => {
+            const assignee = tk.assignedTo && tk.assignedTo !== "all" ? (state.members[tk.assignedTo]?.name || "") : t("assignedToAll");
+            return `
+              <button type="button" onclick="toggleTask('${tk.id}', true); openPendingTasksModal();" class="w-full flex items-center justify-between p-3 rounded-2xl bg-slate-50 hover:bg-emerald-50 border border-slate-100 text-start transition">
+                <div>
+                  <span class="font-bold text-slate-800 block">${tk.title}</span>
+                  <span class="text-[10px] text-slate-500">${assignee}</span>
+                </div>
+                <span class="text-[11px] font-bold text-emerald-700">${t("markDone")} ✓</span>
+              </button>
+            `;
+          }).join("") || `<p class="text-center text-slate-400 py-3">لا توجد مهام معلقة</p>`}
           <button type="button" onclick="closeModal(); openAssignTaskModal();" class="w-full py-3 rounded-2xl bg-amber-500 text-white font-bold">+ ${t("assignTask")}</button>
         </div>
       `);
@@ -1264,26 +1273,63 @@
     }
 
     function renderTasksSection(ownerMode) {
-      const tasks = Object.entries(state.tasks || {}).map(([id, v]) => ({ id, ...v }));
+      const myUid = state.profile?.uid;
+      const tasks = Object.entries(state.tasks || {})
+        .map(([id, v]) => ({ id, ...v }))
+        .filter(tk => ownerMode || !tk.assignedTo || tk.assignedTo === "all" || tk.assignedTo === myUid)
+        .sort((a, b) => Number(a.done) - Number(b.done) || (b.createdAt || 0) - (a.createdAt || 0));
+
       return `
-        <div class="bg-white rounded-3xl p-4 border border-slate-100 space-y-2">
+        <div class="bg-white rounded-3xl p-4 border border-slate-100 space-y-2.5">
           <div class="flex items-center justify-between">
             <h3 class="font-extrabold text-xs">${t("navTasks")} (${tasks.length})</h3>
-            ${ownerMode ? `<button type="button" onclick="openAssignTaskModal()" class="px-3 py-1 rounded-xl bg-slate-900 text-white text-xs font-bold">+ ${t("assignTask")}</button>` : ""}
+            ${ownerMode ? `<button type="button" onclick="openAssignTaskModal()" class="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold">+ ${t("assignTask")}</button>` : ""}
           </div>
-          ${tasks.length === 0 ? `<p class="text-xs text-slate-400 text-center py-2">${t("noData")}</p>` : tasks.map(tk => `
-            <button type="button" onclick="toggleTask('${tk.id}', ${!tk.done})" class="w-full p-3 rounded-xl bg-slate-50 flex items-center justify-between text-xs font-bold ${tk.done ? "line-through text-slate-400" : "text-slate-800"}">
-              <span>${tk.title}</span><span>${tk.done ? "✓" : "○"}</span>
-            </button>
-          `).join("")}
+          ${tasks.length === 0 ? `<p class="text-xs text-slate-400 text-center py-4">${t("noData")}</p>` : tasks.map(tk => {
+            const assigneeLabel = tk.assignedTo && tk.assignedTo !== "all"
+              ? (state.members?.[tk.assignedTo]?.name || (tk.assignedTo === myUid ? state.profile?.name : "موظف"))
+              : t("assignedToAll");
+            const completedInfo = tk.done && tk.completedByName
+              ? `<span class="text-[10px] text-emerald-700 font-bold block mt-0.5">${t("completedByLabel")}: ${tk.completedByName} • ${formatTimeAMPM(tk.completedAt)}</span>`
+              : "";
+
+            return `
+              <div class="p-3.5 rounded-2xl bg-slate-50 border ${tk.done ? "border-emerald-200/70 bg-emerald-50/30" : "border-slate-100"} flex items-center justify-between gap-3">
+                <div class="min-w-0">
+                  <p class="text-xs font-extrabold ${tk.done ? "line-through text-slate-400" : "text-slate-900"}">${tk.title}</p>
+                  <p class="text-[10px] text-slate-500 mt-0.5">${assigneeLabel}</p>
+                  ${completedInfo}
+                </div>
+                <button
+                  type="button"
+                  onclick="toggleTask('${tk.id}', ${!tk.done})"
+                  class="px-3.5 py-2 rounded-xl text-xs font-extrabold shrink-0 transition ${tk.done ? "bg-white border border-slate-200 text-slate-600 hover:bg-slate-100" : "bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm"}"
+                >
+                  ${tk.done ? t("undoDone") : `${t("markDone")} ✓`}
+                </button>
+              </div>
+            `;
+          }).join("")}
         </div>
       `;
     }
 
     window.openAssignTaskModal = function() {
+      const staffOptions = Object.values(state.members || {})
+        .filter(m => m.role !== "owner")
+        .map(m => `<option value="${m.uid}">${m.name}</option>`)
+        .join("");
+
       openModal(t("assignTask"), `
         <form onsubmit="createTask(event)" class="space-y-3">
           <input type="text" id="task-title" required placeholder="عنوان المهمة..." class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">إسناد إلى</label>
+            <select id="task-assignee" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm bg-white">
+              <option value="all">${t("assignedToAll")}</option>
+              ${staffOptions}
+            </select>
+          </div>
           <button type="submit" class="w-full py-3 rounded-2xl bg-slate-900 text-white font-bold text-sm">حفظ المهمة</button>
         </form>
       `);
@@ -1291,17 +1337,39 @@
 
     window.createTask = async function(e) {
       e.preventDefault();
+      const title = document.getElementById("task-title").value.trim();
+      const assignedTo = document.getElementById("task-assignee")?.value || "all";
       setLoading(true);
       try {
-        await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/tasks`), { title: document.getElementById("task-title").value.trim(), assignedTo: "all", done: false, createdAt: Date.now() }));
+        await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/tasks`), {
+          title,
+          assignedTo,
+          done: false,
+          createdBy: state.profile?.uid || "",
+          createdAt: Date.now()
+        }));
         closeModal();
-        showToast("تمت إضافة المهمة", "success");
+        showToast("تمت إضافة وإسناد المهمة", "success");
       } catch (err) { showToast(err.message, "error"); } finally { setLoading(false); }
     };
 
     window.toggleTask = async function(taskId, done) {
-      try { await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/tasks/${taskId}`), { done })); }
-      catch (err) { showToast(err.message, "error"); }
+      const now = Date.now();
+      const tk = state.tasks?.[taskId] || {};
+      const payload = done
+        ? { done: true, completedBy: state.profile?.uid || "", completedByName: state.profile?.name || "", completedAt: now }
+        : { done: false, completedBy: null, completedByName: null, completedAt: null };
+      try {
+        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/tasks/${taskId}`), payload));
+        await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), {
+          type: "task",
+          itemName: tk.title || "مهمة",
+          user: state.profile?.name || "",
+          note: done ? "تم إنجاز المهمة" : "إعادة فتح المهمة",
+          ts: now
+        }));
+        showToast(done ? "تم تسجيل إنجاز المهمة" : "تمت إعادة فتح المهمة", "success");
+      } catch (err) { showToast(err.message, "error"); }
     };
 
     function renderStaffAndTasksOwner() {
