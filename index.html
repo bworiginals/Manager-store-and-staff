@@ -1082,7 +1082,8 @@
         if (breakStart !== null && now > breakStart) breakSec += Math.floor((now - breakStart) / 1000);
       }
 
-      const netWorkedSec = Math.max(0, grossWorkedSec - breakSec);
+      // لا نخصم البريكات من وقت الدوام (صافي الدوام = إجمالي ساعات العمل المسجلة)
+      const netWorkedSec = grossWorkedSec;
       const firstInEntry = sorted.find(e => e.type === "in") || sorted[0] || null;
       const outEntries = sorted.filter(e => e.type === "out");
       const lastOutEntry = outEntries.length ? outEntries[outEntries.length - 1] : null;
@@ -1123,7 +1124,8 @@
       const now = Date.now();
       if (workStart !== null && now > workStart) grossWorkedSec += Math.floor((now - workStart) / 1000);
       if (breakStart !== null && now > breakStart) breakSec += Math.floor((now - breakStart) / 1000);
-      const netWorkedSec = Math.max(0, grossWorkedSec - breakSec);
+      // لا نخصم البريكات من وقت الدوام
+      const netWorkedSec = grossWorkedSec;
 
       const firstInEntry = entries.find(e => e.type === "in") || entries[0] || null;
       const outEntries = entries.filter(e => e.type === "out");
@@ -1219,8 +1221,8 @@
             <div class="p-3 rounded-2xl bg-slate-50 border border-slate-100"><span class="text-slate-400 block text-[11px]">أول دخول</span><b>${formatTimeAMPM(daySum.firstIn)}</b></div>
             <div class="p-3 rounded-2xl bg-slate-50 border border-slate-100"><span class="text-slate-400 block text-[11px]">آخر خروج</span><b>${formatTimeAMPM(daySum.lastOut)}</b></div>
             <div class="p-3 rounded-2xl bg-indigo-50/70 border border-indigo-100"><span class="text-indigo-700 block text-[11px]">ساعات العمل (Gross)</span><b class="text-indigo-900">${formatHMS(daySum.grossWorkedSec)}</b></div>
-            <div class="p-3 rounded-2xl bg-amber-50/70 border border-amber-100"><span class="text-amber-700 block text-[11px]">إجمالي البريكات</span><b class="text-amber-900">${formatHMS(daySum.breakSec)}</b></div>
-            <div class="col-span-2 p-3 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-between"><span class="text-emerald-800 font-bold">توتال الساعات الصافي (Net)</span><b class="text-emerald-900 text-sm">${formatHMS(daySum.netWorkedSec)}</b></div>
+            <div class="p-3 rounded-2xl bg-amber-50/70 border border-amber-100"><span class="text-amber-700 block text-[11px]">إجمالي البريكات (بدون خصم)</span><b class="text-amber-900">${formatHMS(daySum.breakSec)}</b></div>
+            <div class="col-span-2 p-3 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-between"><span class="text-emerald-800 font-bold">توتال الساعات الصافي (بدون خصم بريك)</span><b class="text-emerald-900 text-sm">${formatHMS(daySum.netWorkedSec)}</b></div>
           </div>
           <div class="space-y-1.5">
             <p class="font-extrabold text-slate-800">فترات البريك</p>
@@ -1270,8 +1272,8 @@
               <b>${formatTimeAMPM(sum.lastOut)}</b>
             </button>
             <div class="p-3 rounded-2xl bg-indigo-50/70 border border-indigo-100"><span class="text-indigo-700 block text-[11px]">Gross hours</span><b class="text-indigo-900">${formatHM(sum.grossWorkedSec)}</b></div>
-            <div class="p-3 rounded-2xl bg-amber-50/70 border border-amber-100"><span class="text-amber-700 block text-[11px]">Breaks</span><b class="text-amber-900">${formatHM(sum.breakSec)}</b></div>
-            <div class="col-span-2 p-3 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-between"><span class="text-emerald-800 font-bold">Net worked hours</span><b class="text-emerald-900">${formatHMS(sum.netWorkedSec)}</b></div>
+            <div class="p-3 rounded-2xl bg-amber-50/70 border border-amber-100"><span class="text-amber-700 block text-[11px]">Breaks (no deduction)</span><b class="text-amber-900">${formatHM(sum.breakSec)}</b></div>
+            <div class="col-span-2 p-3 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-between"><span class="text-emerald-800 font-bold">Total hours (no deduction)</span><b class="text-emerald-900">${formatHMS(sum.netWorkedSec)}</b></div>
           </div>
 
           <div class="space-y-2">
@@ -1578,7 +1580,7 @@
       const daySum = computeDaySummary(dayEntries);
 
       let displayTimerSec = daySum.netWorkedSec;
-      let timerModeLabel = "صافي ساعات اليوم";
+      let timerModeLabel = "إجمالي ساعات اليوم (بدون خصم بريك)";
       if (activeDate === todayKey) {
         if (att.status === "off") {
           displayTimerSec = 0;
@@ -1620,8 +1622,8 @@
             <div class="text-3xl font-extrabold font-mono ${att.status === "break" ? "text-amber-600" : "text-slate-900"}" dir="ltr">${formatHMS(displayTimerSec)}</div>
             <div class="grid grid-cols-3 gap-1.5 px-2 pt-2 text-[10px] font-mono">
               <div class="p-1.5 rounded-xl bg-white border border-slate-200"><span class="text-slate-400 block">Gross</span><b>${formatHM(daySum.grossWorkedSec)}</b></div>
-              <div class="p-1.5 rounded-xl bg-amber-50 border border-amber-200"><span class="text-amber-700 block">Breaks</span><b class="text-amber-900">${formatHM(daySum.breakSec)}</b></div>
-              <div class="p-1.5 rounded-xl bg-emerald-50 border border-emerald-200"><span class="text-emerald-700 block">Net</span><b class="text-emerald-900">${formatHM(daySum.netWorkedSec)}</b></div>
+              <div class="p-1.5 rounded-xl bg-amber-50 border border-amber-200"><span class="text-amber-700 block">Breaks</span><b>${formatHM(daySum.breakSec)}</b></div>
+              <div class="p-1.5 rounded-xl bg-emerald-50 border border-emerald-200"><span class="text-emerald-700 block">Total</span><b>${formatHM(daySum.netWorkedSec)}</b></div>
             </div>
             <div class="text-[11px] text-slate-400 pt-1">First in: ${formatTimeAMPM(daySum.firstIn)} • Last out: ${formatTimeAMPM(daySum.lastOut)}</div>
           </div>
@@ -1763,7 +1765,7 @@
           <div class="grid grid-cols-3 gap-2 text-center font-mono text-[11px]">
             <div class="p-2 rounded-2xl bg-indigo-50/70 border border-indigo-100"><span class="text-indigo-600 block text-[10px]">Gross</span><b>${formatHM(totalGrossSec)}</b></div>
             <div class="p-2 rounded-2xl bg-amber-50/70 border border-amber-100"><span class="text-amber-700 block text-[10px]">Breaks</span><b>${formatHM(totalBreakSec)}</b></div>
-            <div class="p-2 rounded-2xl bg-emerald-50/70 border border-emerald-100"><span class="text-emerald-700 block text-[10px]">Net Total</span><b>${formatHM(totalNetSec)}</b></div>
+            <div class="p-2 rounded-2xl bg-emerald-50/70 border border-emerald-100"><span class="text-emerald-700 block text-[10px]">Total</span><b>${formatHM(totalNetSec)}</b></div>
           </div>
 
           <div class="relative">
@@ -2340,7 +2342,8 @@
         breakSec = Number(att.breakSeconds || 0);
       }
 
-      const netSec = Math.max(0, grossSec - breakSec);
+      // لا نخصم البريكات من وقت الدوام
+      const netSec = grossSec;
       const workedHours = netSec / 3600;
       const daysCount = Math.max(1, Math.round((endMs - startMs) / 86400000) + 1);
       const standardHours = daysCount * 8;
@@ -2438,7 +2441,7 @@
 
       const currency = state.meta?.currency || "USD";
       const members = selectedUids.map(uid => state.members?.[uid]).filter(Boolean);
-      const headers = ["Store ID", "Store Name", "From", "To", "Staff Name", "Role", "Job Title", "Pay Type", "Pay Rate", "Gross Hours", "Break Hours", "Net Worked Hours", "Regular Hours", "Overtime Hours", "Base Pay", "Overtime Pay", "Total Pay", "Currency"];
+      const headers = ["Store ID", "Store Name", "From", "To", "Staff Name", "Role", "Job Title", "Pay Type", "Pay Rate", "Gross Hours", "Break Hours", "Total Worked Hours", "Regular Hours", "Overtime Hours", "Base Pay", "Overtime Pay", "Total Pay", "Currency"];
       let grandTotal = 0;
       const rows = members.map(m => {
         const calc = calcMemberPayrollForRange(m, state.attendance?.[m.uid] || {}, startMs, endMs, overtimeMult);
@@ -2497,7 +2500,7 @@
 
       const currency = state.meta?.currency || "USD";
       const calc = calcMemberPayrollForRange(member, state.attendance?.[uid] || {}, startMs, endMs, overtimeMult);
-      const headers = ["Store ID", "Store Name", "From", "To", "Staff Name", "Role", "Job Title", "Pay Type", "Pay Rate", "Gross Hours", "Break Hours", "Net Worked Hours", "Regular Hours", "Overtime Hours", "Base Pay", "Overtime Pay", "Total Pay", "Currency"];
+      const headers = ["Store ID", "Store Name", "From", "To", "Staff Name", "Role", "Job Title", "Pay Type", "Pay Rate", "Gross Hours", "Break Hours", "Total Worked Hours", "Regular Hours", "Overtime Hours", "Base Pay", "Overtime Pay", "Total Pay", "Currency"];
       const row = [state.storeId, state.meta?.storeName || "", startStr, endStr, member.name || memberName || "", member.role || "staff", member.jobTitle || "", member.payType || "monthly", Number(member.payRate || 0).toFixed(2), calc.grossHours, calc.breakHours, calc.workedHours, calc.regularHours, calc.overtimeHours, calc.basePay, calc.overtimePay, calc.totalPay, currency].map(escapeCsvCell).join(",");
 
       const csvContent = "\uFEFF" + [headers.map(escapeCsvCell).join(","), row].join("\n");
@@ -2556,7 +2559,7 @@
                       ${jobBadge}
                       ${leaveBadge}
                     </div>
-                    <p class="text-[11px] text-slate-500 font-mono">In: ${formatTimeAMPM(sum.firstIn)} • Gross: ${formatHM(sum.grossWorkedSec)} • Break: ${formatHM(sum.breakSec)} • Net: ${formatHM(sum.netWorkedSec)}</p>
+                    <p class="text-[11px] text-slate-500 font-mono">In: ${formatTimeAMPM(sum.firstIn)} • Gross: ${formatHM(sum.grossWorkedSec)} • Break: ${formatHM(sum.breakSec)} • Total: ${formatHM(sum.netWorkedSec)}</p>
                   </div>
                   <div class="flex items-center gap-1.5 shrink-0">
                     <button type="button" onclick="openTimesheetModal('${m.uid}', '${safeName}')" class="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-[11px] font-bold">Timesheet</button>
