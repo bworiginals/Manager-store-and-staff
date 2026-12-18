@@ -104,11 +104,11 @@
     </div>
 
     <div class="p-3 space-y-1.5 flex-1 overflow-y-auto">
-      <button type="button" onclick="closeDrawer(); switchTab('logs');" class="w-full flex items-center gap-3 px-3.5 py-3 rounded-2xl text-xs font-bold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 transition">
+      <button id="drawer-logs-btn" type="button" onclick="closeDrawer(); switchTab('logs');" class="hidden w-full flex items-center gap-3 px-3.5 py-3 rounded-2xl text-xs font-bold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 transition">
         <i data-lucide="history" class="w-4 h-4"></i>
         <span data-i18n="navLogs">الحركات</span>
       </button>
-      <button type="button" onclick="closeDrawer(); switchTab('subscriptions');" class="w-full flex items-center gap-3 px-3.5 py-3 rounded-2xl text-xs font-bold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 transition">
+      <button id="drawer-subs-btn" type="button" onclick="closeDrawer(); switchTab('subscriptions');" class="hidden w-full flex items-center gap-3 px-3.5 py-3 rounded-2xl text-xs font-bold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 transition">
         <i data-lucide="credit-card" class="w-4 h-4"></i>
         <span data-i18n="navSubscriptions">الاشتراكات</span>
       </button>
@@ -486,9 +486,15 @@
       const drawer = document.getElementById("side-drawer");
       if (!backdrop || !drawer) return;
 
+      const ownerMode = isOwner();
+      const logsBtn = document.getElementById("drawer-logs-btn");
+      const subsBtn = document.getElementById("drawer-subs-btn");
+      if (logsBtn) logsBtn.classList.toggle("hidden", !ownerMode);
+      if (subsBtn) subsBtn.classList.toggle("hidden", !ownerMode);
+
       const jobTitle = state.profile?.jobTitle ? ` • ${state.profile.jobTitle}` : "";
       document.getElementById("drawer-store-name").textContent = state.meta?.storeName || state.storeId;
-      document.getElementById("drawer-user-info").textContent = `${state.profile?.name || ""} • ${state.profile?.role === "owner" ? t("ownerRole") : t("staffRole")}${jobTitle}`;
+      document.getElementById("drawer-user-info").textContent = `${state.profile?.name || ""} • ${ownerMode ? t("ownerRole") : t("staffRole")}${jobTitle}`;
 
       backdrop.classList.remove("hidden");
       drawer.classList.remove("hidden");
@@ -648,9 +654,14 @@
       const metaSnap = await withTimeout(get(ref(db, `commercial_stores/${storeId}/meta`)));
       state.profile = memberSnap.val();
       state.meta = metaSnap.val() || { storeName: storeId, currency: "USD", plan: "trial", staffLimit: 5 };
-      state.activeTab = state.profile.role === "owner" ? "overview" : "shift";
+      const ownerMode = state.profile.role === "owner";
+      state.activeTab = ownerMode ? "overview" : "shift";
 
-      ["inventory", "logs", "tasks", "leaveRequests"].forEach(p => {
+      const paths = ownerMode
+        ? ["inventory", "logs", "tasks", "leaveRequests"]
+        : ["inventory", "tasks", "leaveRequests"];
+
+      paths.forEach(p => {
         const r = ref(db, `commercial_stores/${storeId}/${p}`);
         onValue(r, snap => { state[p] = snap.val() || {}; renderApp(); });
         state.listeners.push(r);
@@ -669,15 +680,16 @@
       onValue(selfRef, snap => {
         if (snap.exists()) {
           state.profile = snap.val();
-          if (state.profile.role !== "owner" && state.activeTab === "inventory" && !hasInventoryAccess()) {
-            state.activeTab = "shift";
+          if (state.profile.role !== "owner") {
+            if (state.activeTab === "logs" || state.activeTab === "subscriptions") state.activeTab = "shift";
+            if (state.activeTab === "inventory" && !hasInventoryAccess()) state.activeTab = "shift";
           }
           renderApp();
         }
       });
       state.listeners.push(selfRef);
 
-      if (state.profile.role === "owner") {
+      if (ownerMode) {
         const membersRef = ref(db, `commercial_stores/${storeId}/members`);
         onValue(membersRef, snap => { state.members = snap.val() || {}; renderApp(); });
         state.listeners.push(membersRef);
@@ -714,6 +726,10 @@
     };
 
     window.switchTab = function(tab) {
+      if ((tab === "logs" || tab === "subscriptions") && !isOwner()) {
+        showToast("هذا القسم مخصص لمدير المتجر فقط", "error");
+        return;
+      }
       if (tab === "inventory" && !hasInventoryAccess()) {
         showToast("صلاحية الدخول للمخزون غير مفعّلة لحسابك", "error");
         return;
@@ -1850,6 +1866,7 @@
     };
 
     function renderLogsSection() {
+      if (!isOwner()) return `<div class="bg-white rounded-3xl p-8 text-center text-xs text-rose-600 font-bold">هذا القسم مخصص لمدير المتجر فقط</div>`;
       const list = Object.values(state.logs).sort((a, b) => (b.ts || 0) - (a.ts || 0));
       return `<div class="space-y-2">${list.length === 0 ? `<div class="bg-white rounded-3xl p-8 text-center text-xs text-slate-400">${t("noData")}</div>` : list.map(l => `<div class="bg-white rounded-2xl p-3.5 border border-slate-100 flex justify-between text-xs"><span><b>${l.itemName || ""}</b> • ${l.note || ""}</span><span class="text-slate-400 font-mono">${formatTimeAMPM(l.ts)}</span></div>`).join("")}</div>`;
     }
@@ -2406,6 +2423,11 @@
       const ownerMode = isOwner();
       const canInv = hasInventoryAccess();
 
+      const logsBtn = document.getElementById("drawer-logs-btn");
+      const subsBtn = document.getElementById("drawer-subs-btn");
+      if (logsBtn) logsBtn.classList.toggle("hidden", !ownerMode);
+      if (subsBtn) subsBtn.classList.toggle("hidden", !ownerMode);
+
       document.getElementById("header-store-name").textContent = state.meta.storeName;
       document.getElementById("header-store-id").textContent = state.storeId;
       document.getElementById("header-role-badge").textContent = ownerMode ? t("ownerRole") : t("staffRole");
@@ -2434,10 +2456,11 @@
       else if (state.activeTab === "shift" && !ownerMode) main.innerHTML = renderEmployeeShiftTab();
       else if (state.activeTab === "tasks" && !ownerMode) main.innerHTML = renderTasksSection(false);
       else if (state.activeTab === "inventory") main.innerHTML = renderInventorySection(ownerMode);
-      else if (state.activeTab === "logs") main.innerHTML = renderLogsSection();
-      else if (state.activeTab === "subscriptions") main.innerHTML = renderSubscriptionsSection();
+      else if (state.activeTab === "logs" && ownerMode) main.innerHTML = renderLogsSection();
+      else if (state.activeTab === "subscriptions" && ownerMode) main.innerHTML = renderSubscriptionsSection();
       else if (state.activeTab === "staff" && ownerMode) main.innerHTML = renderStaffAndTasksOwner();
       else if (state.activeTab === "settings") main.innerHTML = renderSettingsSection(ownerMode);
+      else main.innerHTML = ownerMode ? renderOwnerOverview() : renderEmployeeShiftTab();
 
       lucide.createIcons();
     }
