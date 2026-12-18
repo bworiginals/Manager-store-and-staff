@@ -409,6 +409,7 @@
       members: {},
       attendance: {},
       tasks: {},
+      leaveRequests: {},
       activeTab: "overview",
       searchQuery: "",
       expandedInventoryId: null,
@@ -649,7 +650,7 @@
       state.meta = metaSnap.val() || { storeName: storeId, currency: "USD", plan: "trial", staffLimit: 5 };
       state.activeTab = state.profile.role === "owner" ? "overview" : "shift";
 
-      ["inventory", "logs", "tasks"].forEach(p => {
+      ["inventory", "logs", "tasks", "leaveRequests"].forEach(p => {
         const r = ref(db, `commercial_stores/${storeId}/${p}`);
         onValue(r, snap => { state[p] = snap.val() || {}; renderApp(); });
         state.listeners.push(r);
@@ -720,6 +721,194 @@
       state.activeTab = tab;
       renderApp();
     };
+
+    // ==================== LEAVE BALANCE & REQUESTS ====================
+    function getLeaveInfo(member = {}) {
+      const lc = member.leaveConfig || {};
+      const mode = lc.mode || "monthly";
+      const monthlyAllowance = Number(lc.monthlyAllowance ?? 0);
+      const monthlyUsed = Number(lc.monthlyUsed ?? 0);
+      const annualAllowance = Number(lc.annualAllowance ?? 0);
+      const annualUsed = Number(lc.annualUsed ?? 0);
+      const allowance = mode === "annual" ? annualAllowance : monthlyAllowance;
+      const used = mode === "annual" ? annualUsed : monthlyUsed;
+      return {
+        mode,
+        monthlyAllowance,
+        monthlyUsed,
+        annualAllowance,
+        annualUsed,
+        allowance,
+        used,
+        remaining: Math.max(0, allowance - used)
+      };
+    }
+
+    function renderEmployeeLeaveCard(member = {}) {
+      const info = getLeaveInfo(member);
+      const modeLabel = info.mode === "annual" ? "عطل سنوية" : "عطل شهرية";
+      const myReqs = Object.entries(state.leaveRequests || {})
+        .map(([id, v]) => ({ id, ...v }))
+        .filter(r => r.uid === member.uid)
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+      return `
+        <div class="bg-white rounded-3xl p-4 border border-slate-100 shadow-sm space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <h3 class="text-xs font-extrabold text-slate-900">رصيد العطل (${modeLabel})</h3>
+              <p class="text-[11px] text-slate-500 mt-0.5">المتبقي: <b class="text-indigo-700">${info.remaining}</b> من <b>${info.allowance}</b> يوم (مستخدم: ${info.used})</p>
+            </div>
+            <button type="button" onclick="openLeaveRequestModal()" class="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shrink-0">طلب عطلة</button>
+          </div>
+          ${myReqs.length > 0 ? `
+            <div class="space-y-1.5 pt-2 border-t border-slate-100">
+              ${myReqs.slice(0, 5).map(r => {
+                const badge = r.status === "approved"
+                  ? `<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[10px] font-bold">مقبولة</span>`
+                  : r.status === "rejected"
+                  ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">مرفوضة</span>`
+                  : `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">قيد الانتظار</span>`;
+                return `
+                  <div class="p-2.5 rounded-xl bg-slate-50 flex items-center justify-between gap-2 text-[11px]">
+                    <div class="min-w-0">
+                      <span class="font-mono font-bold text-slate-800" dir="ltr">${r.fromDate} → ${r.toDate}</span>
+                      <span class="text-slate-500 ms-1">(${r.days} يوم)</span>
+                      ${r.reason ? `<p class="text-[10px] text-slate-400 truncate">${r.reason}</p>` : ""}
+                    </div>
+                    ${badge}
+                  </div>
+                `;
+              }).join("")}
+            </div>
+          ` : ""}
+        </div>
+      `;
+    }
+
+    window.openLeaveRequestModal = function() {
+      const today = new Date().toISOString().slice(0, 10);
+      openModal("طلب عطلة", `
+        <form onsubmit="submitLeaveRequest(event)" class="space-y-3 text-xs">
+          <div class="grid grid-cols-2 gap-2.5">
+            <div><label class="block font-bold mb-1">من تاريخ</label><input type="date" id="leave-from" value="${today}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
+            <div><label class="block font-bold mb-1">إلى تاريخ</label><input type="date" id="leave-to" value="${today}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
+          </div>
+          <div><label class="block font-bold mb-1">عدد الأيام</label><input type="number" step="0.5" min="0.5" id="leave-days" value="1" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
+          <div><label class="block font-bold mb-1">السبب</label><input type="text" id="leave-reason" placeholder="ظرف عائلي / راحة..." class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200" /></div>
+          <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-extrabold text-sm">إرسال الطلب</button>
+        </form>
+      `);
+    };
+
+    window.submitLeaveRequest = async function(e) {
+      e.preventDefault();
+      const uid = state.profile?.uid;
+      if (!uid) return;
+      const info = getLeaveInfo(state.profile);
+      const days = Number(document.getElementById("leave-days").value || 0);
+      setLoading(true);
+      try {
+        await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/leaveRequests`), {
+          uid,
+          memberName: state.profile.name || "",
+          mode: info.mode,
+          days,
+          fromDate: document.getElementById("leave-from").value,
+          toDate: document.getElementById("leave-to").value,
+          reason: document.getElementById("leave-reason").value.trim(),
+          status: "pending",
+          createdAt: Date.now()
+        }));
+        closeModal();
+        showToast("تم إرسال طلب العطلة للإدارة", "success");
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    window.reviewLeaveRequest = async function(reqId, approve) {
+      if (!isOwner()) return;
+      const reqObj = state.leaveRequests?.[reqId];
+      if (!reqObj || reqObj.status !== "pending") return;
+      const member = state.members?.[reqObj.uid] || {};
+      const info = getLeaveInfo(member);
+      const days = Number(reqObj.days || 0);
+
+      setLoading(true);
+      try {
+        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/leaveRequests/${reqId}`), {
+          status: approve ? "approved" : "rejected",
+          reviewedBy: state.profile.name,
+          reviewedAt: Date.now()
+        }));
+
+        if (approve) {
+          const nextConfig = {
+            mode: info.mode,
+            monthlyAllowance: info.monthlyAllowance,
+            annualAllowance: info.annualAllowance,
+            monthlyUsed: reqObj.mode === "monthly" ? info.monthlyUsed + days : info.monthlyUsed,
+            annualUsed: reqObj.mode === "annual" ? info.annualUsed + days : info.annualUsed
+          };
+          await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${reqObj.uid}`), {
+            leaveConfig: nextConfig
+          }));
+        }
+        showToast(approve ? "تم اعتماد العطلة وخصم الرصيد" : "تم رفض طلب العطلة", "success");
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    function renderOwnerLeaveRequestsSection() {
+      const reqs = Object.entries(state.leaveRequests || {})
+        .map(([id, v]) => ({ id, ...v }))
+        .sort((a, b) => (a.status === "pending" ? -1 : 1) - (b.status === "pending" ? -1 : 1) || (b.createdAt || 0) - (a.createdAt || 0));
+      const pendingCount = reqs.filter(r => r.status === "pending").length;
+
+      return `
+        <div class="bg-white rounded-3xl p-4 border border-slate-100 space-y-2.5">
+          <div class="flex items-center justify-between">
+            <div class="flex items-center gap-2">
+              <h3 class="font-extrabold text-xs text-slate-800">طلبات العطل (${reqs.length})</h3>
+              ${pendingCount > 0 ? `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">${pendingCount} بانتظار المراجعة</span>` : ""}
+            </div>
+          </div>
+          ${reqs.length === 0 ? `<p class="text-xs text-slate-400 text-center py-3">لا توجد طلبات عطل حالياً</p>` : reqs.map(r => {
+            const name = r.memberName || state.members?.[r.uid]?.name || "موظف";
+            const modeLabel = r.mode === "annual" ? "سنوية" : "شهرية";
+            const badge = r.status === "approved"
+              ? `<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[10px] font-bold">مقبولة</span>`
+              : r.status === "rejected"
+              ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">مرفوضة</span>`
+              : `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">قيد الانتظار</span>`;
+            return `
+              <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200/70 space-y-2 text-xs">
+                <div class="flex items-start justify-between gap-2">
+                  <div class="min-w-0">
+                    <p class="font-bold text-slate-900">${name} <span class="text-[10px] font-normal text-slate-500">• ${r.days} يوم (${modeLabel})</span></p>
+                    <p class="text-[11px] font-mono text-slate-500 mt-0.5" dir="ltr">${r.fromDate} → ${r.toDate}</p>
+                    ${r.reason ? `<p class="text-[11px] text-slate-600 mt-0.5">${r.reason}</p>` : ""}
+                  </div>
+                  ${badge}
+                </div>
+                ${r.status === "pending" ? `
+                  <div class="flex gap-2 pt-1">
+                    <button type="button" onclick="reviewLeaveRequest('${r.id}', true)" class="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px]">اعتماد وخصم الرصيد</button>
+                    <button type="button" onclick="reviewLeaveRequest('${r.id}', false)" class="px-4 py-2 rounded-xl bg-rose-50 text-rose-600 hover:bg-rose-100 font-bold text-[11px]">رفض</button>
+                  </div>
+                ` : ""}
+              </div>
+            `;
+          }).join("")}
+        </div>
+      `;
+    }
 
     // ==================== GPS GEO-FENCE ====================
     function distanceMeters(lat1, lon1, lat2, lon2) {
@@ -1263,6 +1452,7 @@
             <button type="button" onclick="setShiftAction('end_work')" class="py-3 rounded-2xl bg-rose-600 text-white font-extrabold text-xs">وقف العمل</button>
           </div>
         </div>
+        ${renderEmployeeLeaveCard(state.profile)}
         <div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm space-y-2">
           <h3 class="text-xs font-extrabold text-slate-800">Time Entries (${list.length})</h3>
           ${list.length === 0 ? `<p class="text-xs text-slate-400 text-center py-3">${t("noData")}</p>` : list.map(e => `
@@ -2033,7 +2223,9 @@
           <div class="space-y-2">
             ${members.map(m => {
               const sum = computeTimesheetSummary(state.attendance[m.uid] || {});
+              const leave = getLeaveInfo(m);
               const jobBadge = m.jobTitle ? `<span class="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[10px] font-bold">${m.jobTitle}</span>` : "";
+              const leaveBadge = leave.allowance > 0 ? `<span class="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold">عطل: ${leave.remaining}/${leave.allowance}</span>` : "";
               const safeName = (m.name || "").replace(/'/g, "\\'");
               return `
                 <div class="p-3 rounded-2xl bg-slate-50 border border-slate-100 flex items-center justify-between gap-2">
@@ -2041,6 +2233,7 @@
                     <div class="flex items-center gap-1.5 flex-wrap">
                       <p class="font-bold text-xs text-slate-900 truncate">${m.name}</p>
                       ${jobBadge}
+                      ${leaveBadge}
                     </div>
                     <p class="text-[11px] text-slate-500 font-mono">In: ${formatTimeAMPM(sum.firstIn)} • Worked: ${formatHM(sum.workedSec)}</p>
                   </div>
@@ -2054,6 +2247,7 @@
             }).join("")}
           </div>
         </div>
+        ${renderOwnerLeaveRequestsSection()}
         ${renderTasksSection(true)}
       `;
     }
@@ -2075,6 +2269,7 @@
             </div>
           ` : `<button type="button" onclick="handleDeleteAccount()" class="w-full py-3 rounded-2xl bg-rose-600 text-white font-bold mt-2">${t("deleteAccount")}</button>`}
         </div>
+        ${!ownerMode ? renderEmployeeLeaveCard(state.profile) : ""}
       `;
     }
 
@@ -2146,6 +2341,7 @@
 
     window.openEditStaffModal = function(staffUid) {
       const m = state.members[staffUid] || {};
+      const leave = getLeaveInfo(m);
       openModal("تعديل بيانات الموظف", `
         <form onsubmit="saveStaffEdit(event, '${staffUid}')" class="space-y-3">
           <input type="text" id="edit-staff-name" value="${(m.name || "").replace(/"/g, "&quot;")}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
@@ -2163,6 +2359,21 @@
             <option value="weekly" ${m.payType === "weekly" ? "selected" : ""}>أسبوعي</option>
             <option value="hourly" ${m.payType === "hourly" ? "selected" : ""}>بالساعة</option>
           </select>
+
+          <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs">
+            <p class="font-extrabold text-slate-800">إعدادات رصيد العطل</p>
+            <select id="edit-staff-leave-mode" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold">
+              <option value="monthly" ${leave.mode === "monthly" ? "selected" : ""}>عطل شهرية</option>
+              <option value="annual" ${leave.mode === "annual" ? "selected" : ""}>عطل سنوية</option>
+            </select>
+            <div class="grid grid-cols-2 gap-2">
+              <div><label class="block text-[11px] font-bold text-slate-600 mb-1">رصيد شهري (يوم)</label><input type="number" step="0.5" min="0" id="edit-leave-monthly-allow" value="${leave.monthlyAllowance}" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
+              <div><label class="block text-[11px] font-bold text-slate-600 mb-1">مستخدم شهري</label><input type="number" step="0.5" min="0" id="edit-leave-monthly-used" value="${leave.monthlyUsed}" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
+              <div><label class="block text-[11px] font-bold text-slate-600 mb-1">رصيد سنوي (يوم)</label><input type="number" step="0.5" min="0" id="edit-leave-annual-allow" value="${leave.annualAllowance}" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
+              <div><label class="block text-[11px] font-bold text-slate-600 mb-1">مستخدم سنوي</label><input type="number" step="0.5" min="0" id="edit-leave-annual-used" value="${leave.annualUsed}" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
+            </div>
+          </div>
+
           <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">حفظ</button>
         </form>
       `);
@@ -2177,7 +2388,14 @@
           jobTitle: document.getElementById("edit-staff-job-title")?.value.trim() || "",
           canAccessInventory: Boolean(document.getElementById("edit-staff-can-inv")?.checked),
           payRate: Number(document.getElementById("edit-staff-pay").value || 0),
-          payType: document.getElementById("edit-staff-pay-type").value
+          payType: document.getElementById("edit-staff-pay-type").value,
+          leaveConfig: {
+            mode: document.getElementById("edit-staff-leave-mode").value,
+            monthlyAllowance: Number(document.getElementById("edit-leave-monthly-allow").value || 0),
+            monthlyUsed: Number(document.getElementById("edit-leave-monthly-used").value || 0),
+            annualAllowance: Number(document.getElementById("edit-leave-annual-allow").value || 0),
+            annualUsed: Number(document.getElementById("edit-leave-annual-used").value || 0)
+          }
         }));
         closeModal(); showToast("تم التحديث", "success");
       } catch (err) { showToast(err.message, "error"); } finally { setLoading(false); }
