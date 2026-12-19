@@ -423,6 +423,7 @@
       meta: null,
       inventory: {},
       logs: {},
+      auditLogs: {},
       members: {},
       attendance: {},
       tasks: {},
@@ -489,6 +490,21 @@
       el.textContent = msg;
       container.appendChild(el);
       setTimeout(() => { el.style.opacity = "0"; setTimeout(() => el.remove(), 300); }, 3600);
+    }
+
+    function maybeNotify(title, body) {
+      if (state.meta?.notificationsEnabled && "Notification" in window && Notification.permission === "granted") {
+        try { new Notification(title, { body }); } catch (_) {}
+      }
+    }
+
+    async function writeAuditLog(action, target, details = "") {
+      if (!state.storeId) return;
+      try {
+        await push(ref(db, `commercial_stores/${state.storeId}/auditLogs`), {
+          action, target, details, byUid: state.profile?.uid || "", byName: state.profile?.name || "", ts: Date.now()
+        });
+      } catch (_) {}
     }
 
     function setLoading(show, text = "") {
@@ -696,6 +712,7 @@
         }
 
         await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), memberUpdates));
+        await writeAuditLog("profile_update", state.profile?.name || uid, ownerMode ? "تحديث بيانات المتجر والمدير" : "تحديث البريد/كلمة السر");
 
         closeModal();
         showToast("تم تحديث المعلومات بنجاح", "success");
@@ -771,7 +788,7 @@
         const storeId = generateStoreId();
         const now = Date.now();
         await withTimeout(set(ref(db, `commercial_stores/${storeId}/members/${uid}`), {
-          uid, name: ownerName, jobTitle: t("ownerRole"), email, role: "owner", status: "active", canAccessInventory: true, createdAt: now
+          uid, name: ownerName, jobTitle: t("ownerRole"), email, role: "owner", status: "active", canAccessInventory: true, shiftStart: "09:00", graceMinutes: 10, createdAt: now
         }), 25000);
         await withTimeout(set(ref(db, `commercial_stores/${storeId}/meta`), {
           storeId, storeName, currency, ownerUid: uid, plan: "trial", staffLimit: 5, billingStatus: "trialing", trialEndsAt: now + 14 * 86400000, createdAt: now
@@ -829,7 +846,7 @@
       const ownerMode = state.profile.role === "owner";
       state.activeTab = ownerMode ? "overview" : "shift";
 
-      const fullRenderPaths = ownerMode ? ["inventory", "logs"] : ["inventory"];
+      const fullRenderPaths = ownerMode ? ["inventory", "logs", "auditLogs"] : ["inventory"];
       fullRenderPaths.forEach(p => {
         const r = ref(db, `commercial_stores/${storeId}/${p}`);
         onValue(r, snap => { state[p] = snap.val() || {}; renderApp(); });
@@ -929,6 +946,108 @@
       }
       state.activeTab = tab;
       renderApp();
+    };
+
+    // ==================== LATE / EARLY CHECK-IN ALERTS ====================
+    function evaluatePunctuality(member, firstInTs, dateKey) {
+      if (!firstInTs) return { status: "none", diffMin: 0, label: "" };
+      const shiftStart = member?.shiftStart || "09:00";
+      const graceMin = Number(member?.graceMinutes ?? 10);
+      const [hh, mm] = String(shiftStart).split(":").map(Number);
+      if (isNaN(hh) || isNaN(mm)) return { status: "none", diffMin: 0, label: "" };
+      const [y, m, d] = String(dateKey).split("-").map(Number);
+      const expectedMs = new Date(y, (m || 1) - 1, d || 1, hh, mm, 0, 0).getTime();
+      const diffMin = Math.round((firstInTs - expectedMs) / 60000);
+      if (diffMin > graceMin) return { status: "late", diffMin, label: `متأخر ${diffMin} د` };
+      if (diffMin < -graceMin) return { status: "early", diffMin: Math.abs(diffMin), label: `مبكر ${Math.abs(diffMin)} د` };
+      return { status: "ontime", diffMin, label: "بالوقت" };
+    }
+
+    // ==================== PER-STAFF SALARY CALCULATOR ====================
+    window.openStaffSalaryCalcModal = function(uid, memberName = "") {
+      if (!isOwner()) return;
+      const member = state.members?.[uid];
+      if (!member) return;
+      const { start, end } = getDefaultPayrollRange();
+      const displayName = memberName || member.name || uid;
+      openModal(`حساب راتب — ${displayName}`, `
+        <div class="space-y-3 text-xs">
+          <div class="grid grid-cols-2 gap-2.5">
+            <div><label class="block font-bold mb-1">من تاريخ</label><input type="date" id="sal-start" value="${start}" onchange="recalcStaffSalaryUI('${uid}')" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
+            <div><label class="block font-bold mb-1">إلى تاريخ</label><input type="date" id="sal-end" value="${end}" onchange="recalcStaffSalaryUI('${uid}')" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
+          </div>
+          <div class="grid grid-cols-2 gap-2.5">
+            <div><label class="block font-bold mb-1">نوع الأجر</label>
+              <select id="sal-type" onchange="recalcStaffSalaryUI('${uid}')" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold">
+                <option value="hourly" ${(member.payType || "monthly") === "hourly" ? "selected" : ""}>بالساعة</option>
+                <option value="monthly" ${(member.payType || "monthly") === "monthly" ? "selected" : ""}>شهري</option>
+                <option value="weekly" ${(member.payType || "monthly") === "weekly" ? "selected" : ""}>أسبوعي</option>
+              </select>
+            </div>
+            <div><label class="block font-bold mb-1">قيمة الأجر</label><input type="number" step="0.01" id="sal-rate" value="${Number(member.payRate || 0)}" oninput="recalcStaffSalaryUI('${uid}')" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
+          </div>
+          <div>
+            <label class="block font-bold mb-1">معامل الإضافي (يوم عمل 8 ساعات)</label>
+            <select id="sal-mult" onchange="recalcStaffSalaryUI('${uid}')" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold">
+              <option value="1">1x</option>
+              <option value="1.25">1.25x</option>
+              <option value="1.5" selected>1.5x</option>
+              <option value="2">2x</option>
+            </select>
+          </div>
+          <div id="sal-result-box" class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 font-mono space-y-1.5"></div>
+          <button type="button" onclick="saveStaffSalaryCalcLog('${uid}', '${displayName.replace(/'/g, "\\'")}')" class="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm">اعتماد وتسجيل في السجل</button>
+        </div>
+      `);
+      recalcStaffSalaryUI(uid);
+    };
+
+    window.recalcStaffSalaryUI = function(uid) {
+      const member = state.members?.[uid];
+      const box = document.getElementById("sal-result-box");
+      if (!member || !box) return;
+      const s = document.getElementById("sal-start")?.value;
+      const e = document.getElementById("sal-end")?.value;
+      const startMs = new Date(`${s}T00:00:00`).getTime();
+      const endMs = new Date(`${e}T23:59:59.999`).getTime();
+      const mult = Number(document.getElementById("sal-mult")?.value || 1.5);
+      const tempMember = {
+        ...member,
+        payType: document.getElementById("sal-type")?.value || member.payType || "monthly",
+        payRate: Number(document.getElementById("sal-rate")?.value || 0)
+      };
+      const calc = calcMemberPayrollForRange(tempMember, state.attendance?.[uid] || {}, startMs, endMs, mult);
+      box.innerHTML = `
+        <div class="flex justify-between"><span>ساعات العمل الصافية:</span><b>${calc.workedHours}h</b></div>
+        <div class="flex justify-between"><span>أساسي / إضافي:</span><b>${calc.regularHours}h / ${calc.overtimeHours}h</b></div>
+        <div class="flex justify-between"><span>الأجر الأساسي:</span><b>${formatMoney(calc.basePay)}</b></div>
+        <div class="flex justify-between"><span>أجر الإضافي (${mult}x):</span><b>${formatMoney(calc.overtimePay)}</b></div>
+        <div class="flex justify-between pt-1.5 border-t border-slate-200 text-emerald-700 text-sm"><span>الإجمالي:</span><b>${formatMoney(calc.totalPay)}</b></div>
+      `;
+    };
+
+    window.saveStaffSalaryCalcLog = async function(uid, displayName) {
+      const member = state.members?.[uid];
+      if (!member || !isOwner()) return;
+      const s = document.getElementById("sal-start")?.value;
+      const e = document.getElementById("sal-end")?.value;
+      const startMs = new Date(`${s}T00:00:00`).getTime();
+      const endMs = new Date(`${e}T23:59:59.999`).getTime();
+      const mult = Number(document.getElementById("sal-mult")?.value || 1.5);
+      const payType = document.getElementById("sal-type")?.value || member.payType || "monthly";
+      const payRate = Number(document.getElementById("sal-rate")?.value || 0);
+      const calc = calcMemberPayrollForRange({ ...member, payType, payRate }, state.attendance?.[uid] || {}, startMs, endMs, mult);
+      setLoading(true);
+      try {
+        await update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), { payType, payRate });
+        await push(ref(db, `commercial_stores/${state.storeId}/logs`), {
+          type: "salary_calc", itemName: displayName, user: state.profile?.name || "",
+          note: `راتب (${s} → ${e}) • ${calc.totalPay} ${state.meta?.currency || ""} (${mult}x)`, ts: Date.now()
+        });
+        await writeAuditLog("salary_calc", displayName, `${calc.totalPay} ${state.meta?.currency || ""}`);
+        closeModal();
+        showToast("تم اعتماد وحفظ حساب الراتب", "success");
+      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
     // ==================== INDEPENDENT LIVE SYNC HELPERS ====================
@@ -1109,6 +1228,7 @@
           };
           await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${reqObj.uid}`), { leaveConfig: nextConfig }));
         }
+        await writeAuditLog(approve ? "leave_approved" : "leave_rejected", reqObj.memberName || reqObj.uid, `${days} يوم`);
         showToast(approve ? "تم اعتماد العطلة وخصم الرصيد" : "تم رفض طلب العطلة", "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
@@ -1224,6 +1344,7 @@
       setLoading(true);
       try {
         await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { geoFence, updatedAt: Date.now() }));
+        await writeAuditLog("geofence_update", state.storeId, geoFence.enabled ? `مفعّل (${geoFence.radiusMeters}m)` : "معطّل");
         closeModal(); showToast("تم حفظ إعدادات GPS للمتجر", "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
@@ -1470,11 +1591,18 @@
 
       const cycleResetAt = (action === "end_work" || action === "start_work") ? now : (current.cycleResetAt || null);
       const breakCycleResetAt = action === "start_break" ? now : (current.breakCycleResetAt || null);
-      state.selectedShiftDate = getDateKeyFromTs(now);
+      const todayKey = getDateKeyFromTs(now);
+      state.selectedShiftDate = todayKey;
 
       setLoading(true);
       try {
         await recomputeAndSaveAttendance(uid, entries, { history, cycleResetAt, breakCycleResetAt });
+        if (action === "start_work") {
+          const p = evaluatePunctuality(state.profile, now, todayKey);
+          if (p.status === "late") {
+            maybeNotify("تنبيه تأخير دوام", `${state.profile.name}: ${p.label}`);
+          }
+        }
         if (action === "start_break") showToast("بدأ عدّ البريك من 00:00:00", "info");
         else if (action === "end_work") showToast("تم إيقاف العمل وتصفير العداد", "success");
         else showToast("تم بدء/استئناف العمل وتصفير عداد الدورة", "success");
@@ -1571,13 +1699,16 @@
     window.openShiftDateModal = function(dateKey, targetUid = null, memberName = "") {
       const uid = targetUid || state.profile?.uid;
       if (!uid) return;
-      const displayName = memberName || state.members?.[uid]?.name || state.profile?.name || "";
+      const member = state.members?.[uid] || state.profile || {};
+      const displayName = memberName || member.name || "";
       const grouped = groupEntriesByDate(state.attendance[uid] || {});
       const dayEntries = grouped[dateKey] || [];
       const daySum = computeDaySummary(dayEntries);
+      const punct = evaluatePunctuality(member, daySum.firstIn, dateKey);
 
       openModal(`تفاصيل دوام ${dateKey}${displayName ? " — " + displayName : ""}`, `
         <div class="space-y-3 text-xs">
+          ${punct.status !== "none" ? `<div class="p-2.5 rounded-xl ${punct.status === "late" ? "bg-rose-50 text-rose-700 border border-rose-200" : "bg-emerald-50 text-emerald-700 border border-emerald-200"} font-bold">الالتزام بالوردية (${member.shiftStart || "09:00"}): ${punct.label}</div>` : ""}
           <div class="grid grid-cols-2 gap-2.5 font-mono">
             <div class="p-3 rounded-2xl bg-slate-50 border border-slate-100"><span class="text-slate-400 block text-[11px]">أول دخول</span><b>${formatTimeAMPM(daySum.firstIn)}</b></div>
             <div class="p-3 rounded-2xl bg-slate-50 border border-slate-100"><span class="text-slate-400 block text-[11px]">آخر خروج</span><b>${formatTimeAMPM(daySum.lastOut)}</b></div>
@@ -1616,7 +1747,8 @@
               <p class="text-[11px] text-slate-500 truncate">${memberJobTitle ? memberJobTitle + " • " : ""}${canEdit ? "إدارة وتعديل أوقات الدوام" : "عرض فقط"}</p>
             </div>
             ${canEdit ? `
-              <div class="flex items-center gap-1.5 shrink-0">
+              <div class="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+                <button type="button" onclick="openStaffSalaryCalcModal('${uid}', '${safeName}')" class="px-2.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold">الراتب</button>
                 <button type="button" onclick="openFullShiftCalendarModal('${state.timesheetMonth}', '${uid}')" class="px-2.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold">رزنامة</button>
                 <button type="button" onclick="openExportSingleStaffPayrollModal('${uid}', '${safeName}')" class="px-2.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">CSV</button>
                 <button type="button" onclick="openAddEntryModal('${uid}', '${safeName}')" class="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold">+ إضافة حركة</button>
@@ -1716,6 +1848,7 @@
         await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), {
           type: "attendance_edit", itemName: memberName || state.members[uid]?.name || uid, user: state.profile.name, note: `+${entries[id].type} @ ${formatTimeAMPM(ts)}`, ts: Date.now()
         }));
+        await writeAuditLog("attendance_add", memberName || uid, `+${entries[id].type} @ ${formatTimeAMPM(ts)}`);
         showToast("تمت إضافة الحركة وتحديث الدوام", "success");
         openTimesheetModal(uid, memberName);
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
@@ -1780,6 +1913,7 @@
         await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), {
           type: "attendance_edit", itemName: memberName || state.members[uid]?.name || uid, user: state.profile.name, note: `Edit ${entries[entryId].type} -> ${formatTimeAMPM(ts)}`, ts: Date.now()
         }));
+        await writeAuditLog("attendance_edit", memberName || uid, `${entries[entryId].type} -> ${formatTimeAMPM(ts)}`);
         showToast("تم تعديل الحركة وإعادة حساب الساعات", "success");
         openTimesheetModal(uid, memberName);
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
@@ -1788,10 +1922,12 @@
     window.deleteTimeEntry = async function(uid, entryId, memberName = "") {
       if (!isOwner()) return;
       const entries = { ...(state.attendance[uid]?.entries || {}) };
+      const removed = entries[entryId];
       delete entries[entryId];
       setLoading(true);
       try {
         await recomputeAndSaveAttendance(uid, entries);
+        await writeAuditLog("attendance_delete", memberName || uid, removed ? `${removed.type} @ ${formatTimeAMPM(removed.ts)}` : entryId);
         showToast("تم حذف الحركة", "info");
         openTimesheetModal(uid, memberName);
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
@@ -1804,6 +1940,16 @@
       const membersList = Object.values(state.members);
       const activeStaffCount = Object.values(state.attendance).filter(a => a && a.status === "working").length;
       const pendingTasksCount = Object.values(state.tasks).filter(tk => !tk.done).length;
+      const todayKey = getDateKeyFromTs(Date.now());
+
+      const punctAlerts = membersList
+        .map(m => {
+          const g = groupEntriesByDate(state.attendance[m.uid] || {});
+          const dSum = computeDaySummary(g[todayKey] || []);
+          const p = evaluatePunctuality(m, dSum.firstIn, todayKey);
+          return p.status === "late" || p.status === "early" ? { name: m.name, ...p } : null;
+        })
+        .filter(Boolean);
 
       return `
         <div class="bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white rounded-3xl p-5 shadow-xl">
@@ -1848,9 +1994,21 @@
           </button>
         </div>
 
+        ${punctAlerts.length > 0 ? `
+          <div class="bg-white border border-slate-200 rounded-2xl p-3.5 space-y-1.5">
+            <p class="text-xs font-extrabold text-slate-800">تنبيهات الدوام اليوم (${punctAlerts.length})</p>
+            <div class="flex flex-wrap gap-1.5">
+              ${punctAlerts.map(a => `<span class="px-2.5 py-1 rounded-full text-[11px] font-bold ${a.status === "late" ? "bg-rose-50 text-rose-700" : "bg-sky-50 text-sky-700"}">${a.name}: ${a.label}</span>`).join("")}
+            </div>
+          </div>
+        ` : ""}
+
         ${lowStockItems.length > 0 ? `
           <div class="bg-amber-50 border border-amber-200 rounded-2xl p-4 space-y-2">
-            <div class="flex items-center gap-2 text-amber-800 font-bold text-xs"><i data-lucide="alert-triangle" class="w-4 h-4"></i><span>${t("lowStock")} (${lowStockItems.length})</span></div>
+            <div class="flex items-center justify-between">
+              <div class="flex items-center gap-2 text-amber-800 font-bold text-xs"><i data-lucide="alert-triangle" class="w-4 h-4"></i><span>${t("lowStock")} (${lowStockItems.length})</span></div>
+              <button type="button" onclick="openRestockListModal()" class="text-[11px] font-extrabold text-amber-900 underline">قائمة التوريد</button>
+            </div>
             <div class="space-y-1.5">
               ${lowStockItems.slice(0, 4).map(item => `<div class="flex items-center justify-between bg-white/80 px-3 py-2 rounded-xl text-xs"><span class="font-bold text-slate-800">${item.name}</span><span class="font-mono font-bold text-rose-600">${item.qty} pcs</span></div>`).join("")}
             </div>
@@ -1913,6 +2071,7 @@
                   <span class="font-bold text-slate-800 block truncate">${tk.title}</span>
                   <span class="inline-block mt-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">${t("notDoneBadge")}</span>
                   <span class="text-[10px] text-slate-500 ms-1">${t("assignedToPrefix")} ${memberName}</span>
+                  ${tk.dueDate ? `<span class="text-[10px] font-mono text-indigo-700 ms-1">• ${tk.dueDate}</span>` : ""}
                 </div>
                 <div class="flex items-center gap-1.5 shrink-0">
                   <button type="button" onclick="toggleTask('${tk.id}', true); openPendingTasksModal();" class="px-2.5 py-1.5 rounded-xl bg-white border border-emerald-600 text-emerald-700 hover:bg-emerald-50 text-[11px] font-bold">${t("markDone")}</button>
@@ -1940,6 +2099,7 @@
       const dayEntries = grouped[activeDate] || [];
       const daySum = computeDaySummary(dayEntries);
       const timerSnap = getShiftTimerSnapshot();
+      const punct = evaluatePunctuality(state.profile, daySum.firstIn, activeDate);
 
       const list = [...dayEntries].reverse();
 
@@ -1955,6 +2115,8 @@
               <span class="text-[11px] font-bold px-2.5 py-0.5 rounded-full ${att.status === "working" ? "bg-emerald-50 text-emerald-700" : att.status === "break" ? "bg-amber-50 text-amber-700" : "bg-slate-100 text-slate-600"}">${att.status === "working" ? t("onShift") : att.status === "break" ? t("onBreak") : t("offShift")}</span>
             </div>
           </div>
+
+          ${punct.status !== "none" ? `<div class="px-3 py-1.5 rounded-xl text-[11px] font-bold ${punct.status === "late" ? "bg-rose-50 text-rose-700" : "bg-emerald-50 text-emerald-700"}">وردية ${state.profile.shiftStart || "09:00"}: ${punct.label}</div>` : ""}
 
           <div
             id="last-7-days-strip"
@@ -2038,6 +2200,7 @@
 
         let sum;
         let subLine = "Did not clock in";
+        let punctBadge = "";
         if (state.timesheetViewMode === "monthly") {
           const monthEntries = Object.entries(grouped)
             .filter(([dk]) => dk.startsWith(monthKey))
@@ -2051,6 +2214,9 @@
             const startStr = formatTime24(sum.firstIn);
             const endStr = att.status === "working" ? "Ongoing" : (sum.lastOut ? formatTime24(sum.lastOut) : "Ongoing");
             subLine = `${startStr} - ${endStr}`;
+            const p = evaluatePunctuality(m, sum.firstIn, activeDate);
+            if (p.status === "late") punctBadge = `<span class="ms-1.5 px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[9px] font-bold">${p.label}</span>`;
+            else if (p.status === "early") punctBadge = `<span class="ms-1.5 px-1.5 py-0.5 rounded-full bg-sky-100 text-sky-700 text-[9px] font-bold">${p.label}</span>`;
           }
         }
 
@@ -2066,7 +2232,7 @@
             <div class="flex items-center gap-3 min-w-0">
               <div class="w-10 h-10 rounded-full border border-slate-200 bg-slate-50 text-slate-500 font-bold text-sm flex items-center justify-center shrink-0">${initial}</div>
               <div class="min-w-0">
-                <p class="text-sm font-bold text-slate-900 truncate">${m.name}</p>
+                <p class="text-sm font-bold text-slate-900 truncate">${m.name}${punctBadge}</p>
                 <p class="text-[11px] ${dayEntriesSubColor(subLine)} font-mono truncate">${subLine}</p>
               </div>
             </div>
@@ -2324,6 +2490,7 @@
         await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), {
           type: "delete_barcode", itemName: item?.name || code, user: state.profile?.name || "", note: `حذف بالباركود ${code}`, ts: Date.now()
         }));
+        await writeAuditLog("inventory_delete_barcode", item?.name || code, code);
         closeModal(); showToast("تم حذف الصنف بالباركود", "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
@@ -2331,6 +2498,90 @@
     window.toggleInventoryMenu = function(itemId) {
       state.expandedInventoryId = state.expandedInventoryId === itemId ? null : itemId;
       renderApp();
+    };
+
+    // ==================== QUICK STOCKTAKE & RESTOCK LIST ====================
+    window.openQuickStocktakeModal = function() {
+      if (!isOwner()) return;
+      const entries = Object.entries(state.inventory || {});
+      openModal("الجرد السريع (Quick Stocktake)", `
+        <form onsubmit="applyQuickStocktake(event)" class="space-y-3 text-xs">
+          <p class="text-slate-500">أدخل الكمية الفعلية لكل صنف لحساب الفروقات (+/-) واعتمادها.</p>
+          <div class="max-h-72 overflow-y-auto space-y-2">
+            ${entries.map(([id, item]) => `
+              <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <p class="font-bold text-slate-900 truncate">${item.name}</p>
+                  <p class="text-[10px] font-mono text-slate-500">الحالي: ${item.qty || 0}</p>
+                </div>
+                <input type="number" min="0" data-stocktake-id="${id}" value="${item.qty || 0}" class="w-20 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono font-bold text-center" dir="ltr" />
+              </div>
+            `).join("") || `<p class="text-center text-slate-400 py-4">${t("noData")}</p>`}
+          </div>
+          <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-extrabold text-sm">اعتماد الجرد وتحديث المخزون</button>
+        </form>
+      `);
+    };
+
+    window.applyQuickStocktake = async function(e) {
+      e.preventDefault();
+      if (!isOwner()) return;
+      const inputs = Array.from(document.querySelectorAll("[data-stocktake-id]"));
+      const diffs = [];
+      setLoading(true);
+      try {
+        for (const inp of inputs) {
+          const id = inp.getAttribute("data-stocktake-id");
+          const item = state.inventory?.[id];
+          if (!item) continue;
+          const actualQty = Math.max(0, Number(inp.value || 0));
+          const oldQty = Number(item.qty || 0);
+          if (actualQty !== oldQty) {
+            const diff = actualQty - oldQty;
+            diffs.push(`${item.name} (${diff > 0 ? "+" : ""}${diff})`);
+            await update(ref(db, `commercial_stores/${state.storeId}/inventory/${id}`), { qty: actualQty, updatedAt: Date.now() });
+            await push(ref(db, `commercial_stores/${state.storeId}/logs`), {
+              type: "stocktake", itemName: item.name, delta: diff, user: state.profile?.name || "", note: `جرد فعلي: ${oldQty} → ${actualQty}`, ts: Date.now()
+            });
+          }
+        }
+        if (diffs.length > 0) await writeAuditLog("stocktake", "المخزون", diffs.slice(0, 10).join("، "));
+        closeModal();
+        showToast(diffs.length ? `تم اعتماد الجرد (${diffs.length} صنف متغير)` : "لا توجد فروقات في الجرد", "success");
+      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
+    };
+
+    window.openRestockListModal = function() {
+      const lowItems = Object.entries(state.inventory || {})
+        .map(([id, v]) => ({ id, ...v }))
+        .filter(i => Number(i.qty || 0) <= Number(i.minStock || 5));
+      openModal(`قائمة التوريد (${lowItems.length})`, `
+        <div class="space-y-3 text-xs">
+          ${lowItems.length === 0 ? `<p class="text-center text-slate-400 py-4">جميع الأصناف فوق الحد الأدنى</p>` : `
+            <div class="space-y-1.5 max-h-64 overflow-y-auto">
+              ${lowItems.map(i => {
+                const suggested = Math.max(10, Number(i.minStock || 5) * 2 - Number(i.qty || 0));
+                return `<div class="p-2.5 rounded-xl bg-amber-50 border border-amber-200 flex justify-between items-center"><span class="font-bold text-slate-900">${i.name} (حالي: ${i.qty || 0})</span><span class="font-mono font-bold text-amber-800">طلب: +${suggested}</span></div>`;
+              }).join("")}
+            </div>
+            <button type="button" onclick="exportRestockCSV()" class="w-full py-3 rounded-2xl bg-emerald-600 text-white font-extrabold text-sm">تنزيل قائمة التوريد CSV</button>
+          `}
+        </div>
+      `);
+    };
+
+    window.exportRestockCSV = function() {
+      const lowItems = Object.values(state.inventory || {}).filter(i => Number(i.qty || 0) <= Number(i.minStock || 5));
+      const headers = ["Name", "Barcode", "Current Qty", "Min Stock", "Suggested Order"];
+      const rows = lowItems.map(i => {
+        const suggested = Math.max(10, Number(i.minStock || 5) * 2 - Number(i.qty || 0));
+        return [i.name || "", i.barcode || i.sku || "", i.qty || 0, i.minStock || 5, suggested].map(escapeCsvCell).join(",");
+      });
+      const csv = "\uFEFF" + [headers.map(escapeCsvCell).join(","), ...rows].join("\n");
+      const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
+      const a = document.createElement("a"); a.href = url; a.download = `restock_${state.storeId}_${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+      showToast("تم تنزيل قائمة التوريد CSV", "success");
     };
 
     function renderInventorySection(ownerMode) {
@@ -2351,7 +2602,11 @@
             <i data-lucide="scan-barcode" class="w-4 h-4"></i>
             <span>مسح باركود</span>
           </button>
-          ${ownerMode ? `<button type="button" onclick="openProductModal()" class="px-4 py-3 rounded-2xl bg-indigo-600 text-white font-bold text-xs shrink-0">+ ${t("addItem")}</button>` : ""}
+          ${ownerMode ? `
+            <button type="button" onclick="openQuickStocktakeModal()" class="px-3 py-3 rounded-2xl bg-amber-500 text-white font-bold text-xs shrink-0">جرد سريع</button>
+            <button type="button" onclick="openRestockListModal()" class="px-3 py-3 rounded-2xl bg-emerald-600 text-white font-bold text-xs shrink-0">توريد</button>
+            <button type="button" onclick="openProductModal()" class="px-4 py-3 rounded-2xl bg-indigo-600 text-white font-bold text-xs shrink-0">+ ${t("addItem")}</button>
+          ` : ""}
         </div>
         <div class="space-y-2.5">
           ${items.length === 0 ? `<div class="bg-white rounded-3xl p-8 text-center text-xs text-slate-400">${t("noData")}</div>` : items.map(item => {
@@ -2524,7 +2779,16 @@
     function renderLogsSection() {
       if (!isOwner()) return `<div class="bg-white rounded-3xl p-8 text-center text-xs text-rose-600 font-bold">هذا القسم مخصص لمدير المتجر فقط</div>`;
       const list = Object.values(state.logs).sort((a, b) => (b.ts || 0) - (a.ts || 0));
-      return `<div class="space-y-2">${list.length === 0 ? `<div class="bg-white rounded-3xl p-8 text-center text-xs text-slate-400">${t("noData")}</div>` : list.map(l => `<div class="bg-white rounded-2xl p-3.5 border border-slate-100 flex justify-between text-xs"><span><b>${l.itemName || ""}</b> • ${l.note || ""}</span><span class="text-slate-400 font-mono">${formatTimeAMPM(l.ts)}</span></div>`).join("")}</div>`;
+      const audits = Object.values(state.auditLogs || {}).sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, 15);
+      return `
+        <div class="space-y-2">${list.length === 0 ? `<div class="bg-white rounded-3xl p-8 text-center text-xs text-slate-400">${t("noData")}</div>` : list.map(l => `<div class="bg-white rounded-2xl p-3.5 border border-slate-100 flex justify-between text-xs"><span><b>${l.itemName || ""}</b> • ${l.note || ""}</span><span class="text-slate-400 font-mono">${formatTimeAMPM(l.ts)}</span></div>`).join("")}</div>
+        ${audits.length ? `
+          <div class="bg-white rounded-3xl p-4 border border-slate-100 space-y-2">
+            <h3 class="text-xs font-extrabold text-slate-800">سجل التدقيق الإداري (Audit Log)</h3>
+            ${audits.map(a => `<div class="p-2.5 rounded-xl bg-slate-50 flex justify-between items-center text-[11px]"><span><b>${a.byName || ""}</b> • ${a.action} (${a.target || ""}) ${a.details ? "— " + a.details : ""}</span><span class="text-slate-400 font-mono">${formatTimeAMPM(a.ts)}</span></div>`).join("")}
+          </div>
+        ` : ""}
+      `;
     }
 
     function renderTasksSection(ownerMode) {
@@ -2553,8 +2817,11 @@
             const statusBadge = tk.done
               ? `<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">${t("doneBadge")}</span>`
               : `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">${t("notDoneBadge")}</span>`;
+            const repeatBadge = tk.repeat && tk.repeat !== "none"
+              ? `<span class="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[10px] font-bold">${tk.repeat === "daily" ? "يومي" : "أسبوعي"}</span>`
+              : "";
             const completedInfo = tk.done && tk.completedByName
-              ? `<span class="text-[10px] text-emerald-700 font-bold block mt-0.5">${t("completedByLabel")}: ${tk.completedByName} • ${formatTimeAMPM(tk.completedAt)}</span>`
+              ? `<span class="text-[10px] text-emerald-700 font-bold block mt-0.5">${t("completedByLabel")}: ${tk.completedByName} • ${formatTimeAMPM(tk.completedAt)}${tk.proofNote ? " — " + tk.proofNote : ""}</span>`
               : "";
 
             return `
@@ -2564,11 +2831,12 @@
                     <div class="flex items-center gap-1.5 flex-wrap">
                       <p class="text-xs font-extrabold ${tk.done ? "line-through text-slate-400" : "text-slate-900"}">${tk.title}</p>
                       ${statusBadge}
+                      ${repeatBadge}
                     </div>
-                    <p class="text-[10px] text-slate-500 mt-0.5">${assigneeLabel}</p>
+                    <p class="text-[10px] text-slate-500 mt-0.5">${assigneeLabel}${tk.dueDate ? ` • استحقاق: <span class="font-mono">${tk.dueDate}</span>` : ""}</p>
                     ${completedInfo}
                   </div>
-                  <button type="button" onclick="toggleTask('${tk.id}', ${!tk.done})" class="px-3.5 py-2 rounded-xl text-xs font-extrabold shrink-0 transition ${tk.done ? "bg-white border border-slate-200 text-slate-600 hover:bg-slate-100" : "bg-white border border-emerald-600 text-emerald-700 hover:bg-emerald-50"}">
+                  <button type="button" onclick="${tk.done ? `toggleTask('${tk.id}', false)` : `openTaskCompleteModal('${tk.id}')`}" class="px-3.5 py-2 rounded-xl text-xs font-extrabold shrink-0 transition ${tk.done ? "bg-white border border-slate-200 text-slate-600 hover:bg-slate-100" : "bg-white border border-emerald-600 text-emerald-700 hover:bg-emerald-50"}">
                     ${tk.done ? t("undoDone") : t("markDone")}
                   </button>
                 </div>
@@ -2585,16 +2853,50 @@
       `;
     }
 
+    window.openTaskCompleteModal = function(taskId) {
+      const tk = state.tasks?.[taskId];
+      if (!tk) return;
+      openModal("تأكيد إنجاز المهمة", `
+        <form onsubmit="submitTaskComplete(event, '${taskId}')" class="space-y-3 text-xs">
+          <p class="font-bold text-slate-800">${tk.title}</p>
+          <div><label class="block font-bold mb-1">ملاحظة إثبات (اختياري)</label><input type="text" id="task-proof-note" placeholder="مثال: تم ترتيب الرفوف..." class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200" /></div>
+          <button type="submit" class="w-full py-3 rounded-2xl bg-emerald-600 text-white font-extrabold text-sm">${t("markDone")}</button>
+        </form>
+      `);
+    };
+
+    window.submitTaskComplete = async function(e, taskId) {
+      e.preventDefault();
+      const proofNote = document.getElementById("task-proof-note")?.value?.trim() || "";
+      closeModal();
+      await toggleTask(taskId, true, proofNote);
+    };
+
     window.openAssignTaskModal = function() {
       const staffOptions = Object.values(state.members || {}).filter(m => m.role !== "owner").map(m => `<option value="${m.uid}">${m.name}${m.jobTitle ? " (" + m.jobTitle + ")" : ""}</option>`).join("");
+      const today = new Date().toISOString().slice(0, 10);
       openModal(t("assignTask"), `
-        <form onsubmit="createTask(event)" class="space-y-3">
+        <form onsubmit="createTask(event)" class="space-y-3 text-xs">
           <input type="text" id="task-title" required placeholder="عنوان المهمة..." class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+          <div class="grid grid-cols-2 gap-2.5">
+            <div>
+              <label class="block font-bold text-slate-700 mb-1">إسناد إلى</label>
+              <select id="task-assignee" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white">
+                <option value="all">${t("assignedToAll")}</option>${staffOptions}
+              </select>
+            </div>
+            <div>
+              <label class="block font-bold text-slate-700 mb-1">التكرار</label>
+              <select id="task-repeat" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white">
+                <option value="none">مرة واحدة</option>
+                <option value="daily">يومي</option>
+                <option value="weekly">أسبوعي</option>
+              </select>
+            </div>
+          </div>
           <div>
-            <label class="block text-xs font-bold text-slate-700 mb-1">إسناد إلى</label>
-            <select id="task-assignee" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm bg-white">
-              <option value="all">${t("assignedToAll")}</option>${staffOptions}
-            </select>
+            <label class="block font-bold text-slate-700 mb-1">موعد التسليم</label>
+            <input type="date" id="task-due" value="${today}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" dir="ltr" />
           </div>
           <button type="submit" class="w-full py-3 rounded-2xl bg-slate-900 text-white font-bold text-sm">حفظ المهمة</button>
         </form>
@@ -2608,6 +2910,8 @@
         await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/tasks`), {
           title: document.getElementById("task-title").value.trim(),
           assignedTo: document.getElementById("task-assignee")?.value || "all",
+          repeat: document.getElementById("task-repeat")?.value || "none",
+          dueDate: document.getElementById("task-due")?.value || "",
           done: false, createdBy: state.profile?.uid || "", createdAt: Date.now()
         }));
         closeModal(); showToast("تمت إضافة وإسناد المهمة", "success");
@@ -2619,15 +2923,25 @@
       const tk = state.tasks?.[taskId]; if (!tk) return;
       const staffOptions = Object.values(state.members || {}).filter(m => m.role !== "owner").map(m => `<option value="${m.uid}" ${tk.assignedTo === m.uid ? "selected" : ""}>${m.name}${m.jobTitle ? " (" + m.jobTitle + ")" : ""}</option>`).join("");
       openModal(`${t("editTask")} — المهمة`, `
-        <form onsubmit="saveTaskEdit(event, '${taskId}')" class="space-y-3">
+        <form onsubmit="saveTaskEdit(event, '${taskId}')" class="space-y-3 text-xs">
           <input type="text" id="edit-task-title" value="${(tk.title || "").replace(/"/g, "&quot;")}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
-          <select id="edit-task-assignee" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm bg-white">
-            <option value="all" ${!tk.assignedTo || tk.assignedTo === "all" ? "selected" : ""}>${t("assignedToAll")}</option>${staffOptions}
-          </select>
-          <select id="edit-task-status" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm bg-white">
-            <option value="open" ${!tk.done ? "selected" : ""}>${t("notDoneBadge")}</option>
-            <option value="done" ${tk.done ? "selected" : ""}>${t("doneBadge")}</option>
-          </select>
+          <div class="grid grid-cols-2 gap-2.5">
+            <select id="edit-task-assignee" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white">
+              <option value="all" ${!tk.assignedTo || tk.assignedTo === "all" ? "selected" : ""}>${t("assignedToAll")}</option>${staffOptions}
+            </select>
+            <select id="edit-task-repeat" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white">
+              <option value="none" ${(tk.repeat || "none") === "none" ? "selected" : ""}>مرة واحدة</option>
+              <option value="daily" ${tk.repeat === "daily" ? "selected" : ""}>يومي</option>
+              <option value="weekly" ${tk.repeat === "weekly" ? "selected" : ""}>أسبوعي</option>
+            </select>
+          </div>
+          <div class="grid grid-cols-2 gap-2.5">
+            <input type="date" id="edit-task-due" value="${tk.dueDate || ""}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" dir="ltr" />
+            <select id="edit-task-status" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white">
+              <option value="open" ${!tk.done ? "selected" : ""}>${t("notDoneBadge")}</option>
+              <option value="done" ${tk.done ? "selected" : ""}>${t("doneBadge")}</option>
+            </select>
+          </div>
           <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">حفظ التعديلات</button>
         </form>
       `);
@@ -2639,13 +2953,15 @@
       const tk = state.tasks?.[taskId] || {};
       const title = document.getElementById("edit-task-title").value.trim();
       const assignedTo = document.getElementById("edit-task-assignee")?.value || "all";
+      const repeat = document.getElementById("edit-task-repeat")?.value || "none";
+      const dueDate = document.getElementById("edit-task-due")?.value || "";
       const done = document.getElementById("edit-task-status")?.value === "done";
       const now = Date.now();
       setLoading(true);
       try {
         await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/tasks/${taskId}`), done
-          ? { title, assignedTo, done: true, completedBy: tk.completedBy || state.profile?.uid || "", completedByName: tk.completedByName || state.profile?.name || "", completedAt: tk.completedAt || now }
-          : { title, assignedTo, done: false, completedBy: null, completedByName: null, completedAt: null }
+          ? { title, assignedTo, repeat, dueDate, done: true, completedBy: tk.completedBy || state.profile?.uid || "", completedByName: tk.completedByName || state.profile?.name || "", completedAt: tk.completedAt || now }
+          : { title, assignedTo, repeat, dueDate, done: false, completedBy: null, completedByName: null, completedAt: null }
         ));
         closeModal(); showToast("تم تحديث المهمة", "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
@@ -2661,13 +2977,22 @@
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
-    window.toggleTask = async function(taskId, done) {
+    window.toggleTask = async function(taskId, done, proofNote = "") {
       const now = Date.now();
+      const tk = state.tasks?.[taskId] || {};
       try {
         await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/tasks/${taskId}`), done
-          ? { done: true, completedBy: state.profile?.uid || "", completedByName: state.profile?.name || "", completedAt: now }
-          : { done: false, completedBy: null, completedByName: null, completedAt: null }
+          ? { done: true, proofNote, completedBy: state.profile?.uid || "", completedByName: state.profile?.name || "", completedAt: now }
+          : { done: false, proofNote: null, completedBy: null, completedByName: null, completedAt: null }
         ));
+        if (done && (tk.repeat === "daily" || tk.repeat === "weekly")) {
+          const baseDate = tk.dueDate ? new Date(`${tk.dueDate}T12:00:00`) : new Date(now);
+          baseDate.setDate(baseDate.getDate() + (tk.repeat === "daily" ? 1 : 7));
+          await push(ref(db, `commercial_stores/${state.storeId}/tasks`), {
+            title: tk.title, assignedTo: tk.assignedTo || "all", repeat: tk.repeat,
+            dueDate: baseDate.toISOString().slice(0, 10), done: false, createdBy: state.profile?.uid || "", createdAt: now
+          });
+        }
         showToast(done ? "تم تسجيل إنجاز المهمة" : "تمت إعادة فتح المهمة", "success");
       } catch (err) { showToast(formatErr(err), "error"); }
     };
@@ -2921,7 +3246,8 @@
                     </div>
                     <p class="text-[11px] text-slate-500 font-mono">In: ${formatTimeAMPM(sum.firstIn)} • Gross: ${formatHM(sum.grossWorkedSec)} • Break: ${formatHM(sum.breakSec)} • Total: ${formatHM(sum.netWorkedSec)}</p>
                   </div>
-                  <div class="flex items-center gap-1.5 shrink-0">
+                  <div class="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+                    <button type="button" onclick="openStaffSalaryCalcModal('${m.uid}', '${safeName}')" class="px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white text-[11px] font-bold">الراتب</button>
                     <button type="button" onclick="openTimesheetModal('${m.uid}', '${safeName}')" class="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-[11px] font-bold">Timesheet</button>
                     <button type="button" onclick="openEditStaffModal('${m.uid}')" class="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 text-[11px] font-bold">تعديل</button>
                   </div>
@@ -2941,6 +3267,55 @@
       `;
     }
 
+    // ==================== BACKUP / RESTORE JSON & NOTIFICATIONS ====================
+    window.exportStoreBackupJson = function() {
+      if (!isOwner()) return;
+      const payload = {
+        exportedAt: new Date().toISOString(),
+        storeId: state.storeId,
+        meta: state.meta,
+        inventory: state.inventory,
+        tasks: state.tasks,
+        leaveRequests: state.leaveRequests,
+        logs: state.logs,
+        auditLogs: state.auditLogs
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `backup_${state.storeId}_${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+      showToast("تم تنزيل نسخة احتياطية JSON", "success");
+    };
+
+    window.importStoreBackupJson = async function(file) {
+      if (!isOwner() || !file) return;
+      try {
+        const parsed = JSON.parse(await file.text());
+        setLoading(true, "جاري استعادة النسخة الاحتياطية...");
+        if (parsed.inventory && typeof parsed.inventory === "object") {
+          await set(ref(db, `commercial_stores/${state.storeId}/inventory`), parsed.inventory);
+        }
+        if (parsed.tasks && typeof parsed.tasks === "object") {
+          await set(ref(db, `commercial_stores/${state.storeId}/tasks`), parsed.tasks);
+        }
+        await writeAuditLog("backup_restore", state.storeId, file.name);
+        showToast("تم استعادة المخزون والمهام من النسخة الاحتياطية", "success");
+      } catch (err) {
+        showToast(formatErr(err, "ملف JSON غير صالح"), "error");
+      } finally { setLoading(false); }
+    };
+
+    window.enableBrowserNotifications = async function() {
+      if (!("Notification" in window)) return showToast("المتصفح لا يدعم الإشعارات", "error");
+      const perm = await Notification.requestPermission();
+      if (perm !== "granted") return showToast("لم يتم منح صلاحية الإشعارات", "error");
+      await update(ref(db, `commercial_stores/${state.storeId}/meta`), { notificationsEnabled: true });
+      showToast("تم تفعيل إشعارات المتصفح", "success");
+      renderApp();
+    };
+
     function renderSettingsSection(ownerMode) {
       const geo = state.meta?.geoFence;
       return `
@@ -2954,11 +3329,22 @@
           <p><b>Store ID:</b> <span class="font-mono">${state.storeId}</span></p>
           ${ownerMode ? `
             <div class="pt-2 border-t border-slate-100 space-y-2">
-              <p class="text-[11px] text-slate-500">قيد GPS للـ Clock In: <b>${geo?.enabled ? `مفعّل (${geo.radiusMeters || 100}m)` : "غير مفعّل"}</b></p>
-              <button type="button" onclick="openGeoFenceModal()" class="w-full py-2.5 rounded-2xl bg-slate-900 text-white font-bold flex items-center justify-center gap-1.5">
-                <i data-lucide="map-pin" class="w-4 h-4"></i>
-                <span>إعدادات موقع GPS للدوام</span>
-              </button>
+              <p class="text-[11px] text-slate-500">قيد GPS للـ Clock In: <b>${geo?.enabled ? `مفعّل (${geo.radiusMeters || 100}m)` : "غير مفعّل"}</b> • الإشعارات: <b>${state.meta?.notificationsEnabled ? "مفعّلة" : "متوقفة"}</b></p>
+              <div class="grid grid-cols-2 gap-2">
+                <button type="button" onclick="openGeoFenceModal()" class="py-2.5 px-3 rounded-2xl bg-slate-900 text-white font-bold flex items-center justify-center gap-1.5">
+                  <i data-lucide="map-pin" class="w-4 h-4"></i><span>موقع GPS</span>
+                </button>
+                <button type="button" onclick="enableBrowserNotifications()" class="py-2.5 px-3 rounded-2xl bg-indigo-600 text-white font-bold flex items-center justify-center gap-1.5">
+                  <i data-lucide="bell" class="w-4 h-4"></i><span>تفعيل الإشعارات</span>
+                </button>
+              </div>
+              <div class="grid grid-cols-2 gap-2">
+                <button type="button" onclick="exportStoreBackupJson()" class="py-2.5 px-3 rounded-2xl bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold">نسخة احتياطية JSON</button>
+                <label class="py-2.5 px-3 rounded-2xl bg-amber-50 text-amber-800 border border-amber-200 font-bold text-center cursor-pointer">
+                  <span>استعادة JSON</span>
+                  <input type="file" accept="application/json" onchange="importStoreBackupJson(this.files[0])" class="hidden" />
+                </label>
+              </div>
               <button type="button" onclick="openMyInfoModal()" class="w-full py-2.5 rounded-2xl bg-indigo-50 text-indigo-700 font-bold">تعديل بيانات المتجر وحسابي</button>
             </div>
           ` : `
@@ -3001,9 +3387,15 @@
       openModal(t("addStaff"), `
         <form onsubmit="createStaffAccount(event)" class="space-y-3">
           <input type="text" id="staff-name" required placeholder="الاسم" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
-          <div>
-            <label class="block text-xs font-bold text-slate-700 mb-1">${t("jobTitleLabel")}</label>
-            <input type="text" id="staff-job-title" list="job-title-suggestions" placeholder="${t("jobTitlePlaceholder")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+          <div class="grid grid-cols-2 gap-2.5">
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">${t("jobTitleLabel")}</label>
+              <input type="text" id="staff-job-title" list="job-title-suggestions" placeholder="${t("jobTitlePlaceholder")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">بداية الوردية</label>
+              <input type="time" id="staff-shift-start" value="09:00" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" dir="ltr" />
+            </div>
           </div>
           <datalist id="job-title-suggestions">
             <option value="مدير"></option><option value="مسؤول"></option><option value="مشرف طابق"></option><option value="كاشير"></option><option value="مسؤول مخزون"></option>
@@ -3025,6 +3417,7 @@
       if (limit < 9999 && getStaffCount() >= limit) return showToast("تم بلوغ حد الموظفين المسموح", "error");
       const name = document.getElementById("staff-name").value.trim();
       const jobTitle = document.getElementById("staff-job-title")?.value.trim() || t("staffRole");
+      const shiftStart = document.getElementById("staff-shift-start")?.value || "09:00";
       const email = document.getElementById("staff-email").value.trim();
       const pass = document.getElementById("staff-pass").value;
       const canAccessInventory = Boolean(document.getElementById("staff-can-inv")?.checked);
@@ -3033,7 +3426,7 @@
         const cred = await withTimeout(createUserWithEmailAndPassword(secondaryAuth, email, pass));
         await signOut(secondaryAuth);
         await withTimeout(set(ref(db, `commercial_stores/${state.storeId}/members/${cred.user.uid}`), {
-          uid: cred.user.uid, name, jobTitle, email, role: "staff", status: "active", canAccessInventory, createdAt: Date.now()
+          uid: cred.user.uid, name, jobTitle, shiftStart, graceMinutes: 10, email, role: "staff", status: "active", canAccessInventory, createdAt: Date.now()
         }));
         closeModal(); showToast("تمت إضافة الموظف", "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
@@ -3045,9 +3438,15 @@
       openModal("تعديل بيانات الموظف", `
         <form onsubmit="saveStaffEdit(event, '${staffUid}')" class="space-y-3">
           <input type="text" id="edit-staff-name" value="${(m.name || "").replace(/"/g, "&quot;")}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
-          <div>
-            <label class="block text-xs font-bold text-slate-700 mb-1">${t("jobTitleLabel")}</label>
-            <input type="text" id="edit-staff-job-title" list="job-title-suggestions" value="${(m.jobTitle || "").replace(/"/g, "&quot;")}" placeholder="${t("jobTitlePlaceholder")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+          <div class="grid grid-cols-2 gap-2.5">
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">${t("jobTitleLabel")}</label>
+              <input type="text" id="edit-staff-job-title" list="job-title-suggestions" value="${(m.jobTitle || "").replace(/"/g, "&quot;")}" placeholder="${t("jobTitlePlaceholder")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">بداية الوردية</label>
+              <input type="time" id="edit-staff-shift-start" value="${m.shiftStart || "09:00"}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" dir="ltr" />
+            </div>
           </div>
           <label class="flex items-center justify-between p-3 rounded-xl bg-slate-50 text-xs font-bold">
             <span>صلاحية الدخول للمخزون</span>
@@ -3074,106 +3473,107 @@
             </div>
           </div>
 
-          <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">حفظ</button>
+          <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">حفظ التعديلات</button>
         </form>
       `);
     };
 
     window.saveStaffEdit = async function(e, staffUid) {
       e.preventDefault();
+      const leaveConfig = {
+        mode: document.getElementById("edit-staff-leave-mode")?.value || "monthly",
+        monthlyAllowance: Number(document.getElementById("edit-leave-monthly-allow")?.value || 0),
+        monthlyUsed: Number(document.getElementById("edit-leave-monthly-used")?.value || 0),
+        annualAllowance: Number(document.getElementById("edit-leave-annual-allow")?.value || 0),
+        annualUsed: Number(document.getElementById("edit-leave-annual-used")?.value || 0)
+      };
       setLoading(true);
       try {
         await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${staffUid}`), {
           name: document.getElementById("edit-staff-name").value.trim(),
-          jobTitle: document.getElementById("edit-staff-job-title")?.value.trim() || "",
+          jobTitle: document.getElementById("edit-staff-job-title")?.value.trim() || t("staffRole"),
+          shiftStart: document.getElementById("edit-staff-shift-start")?.value || "09:00",
           canAccessInventory: Boolean(document.getElementById("edit-staff-can-inv")?.checked),
           payRate: Number(document.getElementById("edit-staff-pay").value || 0),
           payType: document.getElementById("edit-staff-pay-type").value,
-          leaveConfig: {
-            mode: document.getElementById("edit-staff-leave-mode").value,
-            monthlyAllowance: Number(document.getElementById("edit-leave-monthly-allow").value || 0),
-            monthlyUsed: Number(document.getElementById("edit-leave-monthly-used").value || 0),
-            annualAllowance: Number(document.getElementById("edit-leave-annual-allow").value || 0),
-            annualUsed: Number(document.getElementById("edit-leave-annual-used").value || 0)
-          }
+          leaveConfig
         }));
-        closeModal(); showToast("تم التحديث", "success");
+        await writeAuditLog("staff_edit", staffUid, "تحديث بيانات الموظف والوردية");
+        closeModal(); showToast("تم تحديث بيانات الموظف", "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
     function renderApp() {
-      if (!state.profile || !state.meta) return;
-      if (state.activeTab === "shift" && Date.now() < shiftUserInteractingUntil) return;
-
-      const prevStrip = document.getElementById("last-7-days-strip");
-      if (prevStrip) shiftStripScrollLeft = prevStrip.scrollLeft;
-
+      if (!state.profile) return;
       const ownerMode = isOwner();
-      const canInv = hasInventoryAccess();
+      const invAllowed = hasInventoryAccess();
+      const stripEl = document.getElementById("last-7-days-strip");
+      const prevStripScroll = stripEl ? stripEl.scrollLeft : shiftStripScrollLeft;
 
-      syncDrawerPermissions();
-
-      document.getElementById("header-store-name").textContent = state.meta.storeName;
+      document.getElementById("header-store-name").textContent = state.meta?.storeName || state.storeId;
       document.getElementById("header-store-id").textContent = state.storeId;
-      document.getElementById("header-role-badge").textContent = ownerMode ? t("ownerRole") : t("staffRole");
+      document.getElementById("header-role-badge").textContent = ownerMode ? t("ownerRole") : (state.profile?.jobTitle || t("staffRole"));
+      syncDrawerPermissions();
 
       const navItems = ownerMode
         ? [
-            { id: "overview", icon: "layout-dashboard", label: t("navOverview") },
-            { id: "inventory", icon: "package", label: t("navInventory") },
-            { id: "timesheets", icon: "clock", label: t("navTimesheets") },
-            { id: "staff", icon: "users", label: t("navStaff") }
+            { id: "overview", label: t("navOverview"), icon: "layout-dashboard" },
+            { id: "inventory", label: t("navInventory"), icon: "boxes" },
+            { id: "timesheets", label: t("navTimesheets"), icon: "clock" },
+            { id: "staff", label: t("navStaff"), icon: "users" }
           ]
         : [
-            { id: "shift", icon: "clock", label: t("navShift") },
-            { id: "tasks", icon: "check-square", label: t("navTasks") },
-            ...(canInv ? [{ id: "inventory", icon: "package-search", label: t("navInventory") }] : [])
+            { id: "shift", label: t("navShift"), icon: "clock" },
+            ...(invAllowed ? [{ id: "inventory", label: t("navInventory"), icon: "boxes" }] : []),
+            { id: "tasks", label: t("navTasks"), icon: "check-square" }
           ];
 
-      document.getElementById("bottom-nav-items").innerHTML = navItems.map(item => {
-        const active = state.activeTab === item.id;
-        return `<button type="button" onclick="switchTab('${item.id}')" class="flex-1 flex flex-col items-center justify-center py-1.5 rounded-xl transition ${active ? "text-indigo-600 bg-indigo-50/80 font-bold" : "text-slate-500"}"><i data-lucide="${item.icon}" class="w-5 h-5 mb-0.5"></i><span class="text-[10px] truncate">${item.label}</span></button>`;
-      }).join("");
+      document.getElementById("bottom-nav-items").innerHTML = navItems.map(n => `
+        <button type="button" onclick="switchTab('${n.id}')" class="flex-1 flex flex-col items-center py-1.5 rounded-xl text-[11px] font-bold ${state.activeTab === n.id ? "text-indigo-600 bg-indigo-50/70" : "text-slate-500"}">
+          <i data-lucide="${n.icon}" class="w-4 h-4 mb-0.5"></i><span>${n.label}</span>
+        </button>
+      `).join("");
 
       const main = document.getElementById("main-content");
       if (state.activeTab === "overview" && ownerMode) main.innerHTML = renderOwnerOverview();
-      else if (state.activeTab === "shift" && !ownerMode) main.innerHTML = renderEmployeeShiftTab();
-      else if (state.activeTab === "tasks" && !ownerMode) main.innerHTML = `<div id="tasks-host">${renderTasksSection(false)}</div>`;
-      else if (state.activeTab === "inventory") main.innerHTML = renderInventorySection(ownerMode);
+      else if (state.activeTab === "inventory" && invAllowed) main.innerHTML = renderInventorySection(ownerMode);
       else if (state.activeTab === "logs" && ownerMode) main.innerHTML = renderLogsSection();
       else if (state.activeTab === "subscriptions" && ownerMode) main.innerHTML = renderSubscriptionsSection();
       else if (state.activeTab === "timesheets" && ownerMode) main.innerHTML = renderTimesheetsTabOwner();
       else if (state.activeTab === "staff" && ownerMode) main.innerHTML = renderStaffAndTasksOwner();
       else if (state.activeTab === "settings") main.innerHTML = renderSettingsSection(ownerMode);
-      else main.innerHTML = ownerMode ? renderOwnerOverview() : renderEmployeeShiftTab();
+      else if (state.activeTab === "tasks") main.innerHTML = `<div id="tasks-host">${renderTasksSection(false)}</div>`;
+      else main.innerHTML = renderEmployeeShiftTab();
 
       const nextStrip = document.getElementById("last-7-days-strip");
       if (nextStrip) {
-        nextStrip.scrollLeft = shiftStripScrollLeft;
-        requestAnimationFrame(() => {
-          if (nextStrip.scrollLeft !== shiftStripScrollLeft) nextStrip.scrollLeft = shiftStripScrollLeft;
-        });
+        const targetScroll = Date.now() < shiftUserInteractingUntil ? shiftStripScrollLeft : prevStripScroll;
+        nextStrip.scrollLeft = targetScroll;
+        shiftStripScrollLeft = targetScroll;
       }
 
       lucide.createIcons();
     }
 
     setInterval(() => {
-      if (state.profile && state.activeTab === "shift") {
+      if (!state.profile) return;
+      if (state.activeTab === "shift" && document.getElementById("shift-live-timer")) {
         syncShiftTimerOnly();
       }
     }, 1000);
 
     populateCurrencies();
     setLanguage(state.lang);
-    if (state.storeId) document.getElementById("login-store-id").value = state.storeId;
 
     onAuthStateChanged(auth, async (user) => {
       state.user = user;
       if (user && state.storeId && !state.profile) {
-        try { setLoading(true); await bootWorkspace(user.uid, state.storeId); } catch (err) { console.warn(err.message); } finally { setLoading(false); }
+        setLoading(true, "جاري استعادة الجلسة...");
+        try { await bootWorkspace(user.uid, state.storeId); } catch (_) {
+          document.getElementById("auth-screen").classList.remove("hidden");
+          document.getElementById("app-shell").classList.add("hidden");
+        } finally { setLoading(false); }
       }
-      lucide.createIcons();
     });
   </script>
 </body>
