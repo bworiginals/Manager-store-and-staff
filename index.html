@@ -75,6 +75,15 @@
       background: rgba(255, 255, 255, 0.95);
       backdrop-filter: blur(12px);
     }
+    #drawer-settings-btn.is-locked::after {
+      content: "عرض فقط";
+      margin-inline-start: auto;
+      font-size: 10px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: #f1f5f9;
+      color: #64748b;
+    }
   </style>
 </head>
 <body class="bg-slate-50 text-slate-900 font-ar antialiased selection:bg-indigo-100 selection:text-indigo-900">
@@ -111,6 +120,10 @@
       <button id="drawer-subs-btn" type="button" onclick="closeDrawer(); switchTab('subscriptions');" class="hidden w-full flex items-center gap-3 px-3.5 py-3 rounded-2xl text-xs font-bold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 transition">
         <i data-lucide="credit-card" class="w-4 h-4"></i>
         <span data-i18n="navSubscriptions">الاشتراكات</span>
+      </button>
+      <button id="drawer-settings-btn" type="button" onclick="closeDrawer(); switchTab('settings');" class="w-full flex items-center gap-3 px-3.5 py-3 rounded-2xl text-xs font-bold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 transition">
+        <i data-lucide="settings" class="w-4 h-4"></i>
+        <span data-i18n="navSettings">الإعدادات</span>
       </button>
       <button type="button" onclick="closeDrawer(); openMyInfoModal();" class="w-full flex items-center gap-3 px-3.5 py-3 rounded-2xl text-xs font-bold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 transition">
         <i data-lucide="user-cog" class="w-4 h-4"></i>
@@ -430,7 +443,6 @@
 
     let shiftStripScrollLeft = 0;
     let shiftUserInteractingUntil = 0;
-
     let barcodeStream = null;
     let barcodeScanTimer = null;
 
@@ -457,6 +469,11 @@
       ]);
     }
 
+    function formatErr(err, fallback = "حدث خطأ") {
+      const code = err?.code ? `[${err.code}] ` : "";
+      return `${code}${err?.message || fallback}`;
+    }
+
     function t(key) {
       return (I18N[state.lang] && I18N[state.lang][key]) || I18N.en[key] || key;
     }
@@ -475,7 +492,7 @@
       el.className = `${colors[type] || colors.info} px-4 py-3 rounded-2xl shadow-xl text-xs font-bold max-w-sm w-full text-center pointer-events-auto transition-all`;
       el.textContent = msg;
       container.appendChild(el);
-      setTimeout(() => { el.style.opacity = "0"; setTimeout(() => el.remove(), 300); }, 3200);
+      setTimeout(() => { el.style.opacity = "0"; setTimeout(() => el.remove(), 300); }, 3600);
     }
 
     function setLoading(show, text = "") {
@@ -495,6 +512,21 @@
       drawer.style.transform = isOpen ? "translateX(0)" : (isRtl ? "translateX(-100%)" : "translateX(100%)");
     }
 
+    function syncDrawerPermissions() {
+      const ownerMode = isOwner();
+      const logsBtn = document.getElementById("drawer-logs-btn");
+      const subsBtn = document.getElementById("drawer-subs-btn");
+      const settingsBtn = document.getElementById("drawer-settings-btn");
+      if (logsBtn) logsBtn.classList.toggle("hidden", !ownerMode);
+      if (subsBtn) subsBtn.classList.toggle("hidden", !ownerMode);
+      if (settingsBtn) {
+        settingsBtn.classList.remove("hidden");
+        settingsBtn.classList.toggle("is-locked", !ownerMode);
+        settingsBtn.classList.toggle("bg-indigo-50", state.activeTab === "settings");
+        settingsBtn.classList.toggle("text-indigo-700", state.activeTab === "settings");
+      }
+    }
+
     window.openDrawer = function() {
       clearTimeout(drawerCloseTimer);
       const backdrop = document.getElementById("drawer-backdrop");
@@ -502,10 +534,7 @@
       if (!backdrop || !drawer) return;
 
       const ownerMode = isOwner();
-      const logsBtn = document.getElementById("drawer-logs-btn");
-      const subsBtn = document.getElementById("drawer-subs-btn");
-      if (logsBtn) logsBtn.classList.toggle("hidden", !ownerMode);
-      if (subsBtn) subsBtn.classList.toggle("hidden", !ownerMode);
+      syncDrawerPermissions();
 
       const jobTitle = state.profile?.jobTitle ? ` • ${state.profile.jobTitle}` : "";
       document.getElementById("drawer-store-name").textContent = state.meta?.storeName || state.storeId;
@@ -675,7 +704,7 @@
         closeModal();
         showToast("تم تحديث المعلومات بنجاح", "success");
       } catch (err) {
-        showToast(err.message, "error");
+        showToast(formatErr(err), "error");
       } finally {
         setLoading(false);
       }
@@ -741,21 +770,21 @@
       const password = document.getElementById("reg-password").value;
       setLoading(true, "جاري إنشاء المتجر...");
       try {
-        const cred = await withTimeout(createUserWithEmailAndPassword(auth, email, password));
+        const cred = await withTimeout(createUserWithEmailAndPassword(auth, email, password), 25000);
         const uid = cred.user.uid;
         const storeId = generateStoreId();
         const now = Date.now();
         await withTimeout(set(ref(db, `commercial_stores/${storeId}/members/${uid}`), {
           uid, name: ownerName, jobTitle: t("ownerRole"), email, role: "owner", status: "active", canAccessInventory: true, createdAt: now
-        }));
+        }), 25000);
         await withTimeout(set(ref(db, `commercial_stores/${storeId}/meta`), {
           storeId, storeName, currency, ownerUid: uid, plan: "trial", staffLimit: 5, billingStatus: "trialing", trialEndsAt: now + 14 * 86400000, createdAt: now
-        }));
+        }), 25000);
         localStorage.setItem("almudeer_store_id", storeId);
         state.storeId = storeId;
         await bootWorkspace(uid, storeId);
       } catch (err) {
-        showToast(err.message, "error");
+        showToast(formatErr(err), "error");
       } finally {
         setLoading(false);
       }
@@ -766,14 +795,15 @@
       const storeId = document.getElementById("login-store-id").value.trim().toUpperCase();
       const email = document.getElementById("login-email").value.trim();
       const password = document.getElementById("login-password").value.trim();
-      setLoading(true, "جاري الدخول...");
+      setLoading(true, "جاري التحقق من الحساب...");
       try {
-        const cred = await withTimeout(signInWithEmailAndPassword(auth, email, password));
+        const cred = await withTimeout(signInWithEmailAndPassword(auth, email, password), 25000);
         localStorage.setItem("almudeer_store_id", storeId);
         state.storeId = storeId;
+        setLoading(true, "جاري تحميل بيانات المتجر...");
         await bootWorkspace(cred.user.uid, storeId);
       } catch (err) {
-        showToast(err.message, "error");
+        showToast(formatErr(err, "فشل الدخول"), "error");
       } finally {
         setLoading(false);
       }
@@ -786,17 +816,18 @@
 
     async function bootWorkspace(uid, storeId) {
       detachListeners();
-      let memberSnap;
-      try {
-        memberSnap = await withTimeout(get(ref(db, `commercial_stores/${storeId}/members/${uid}`)));
-      } catch (_) {
-        memberSnap = await withTimeout(get(ref(db, `commercial_stores/${storeId}/members/${uid}`)), 30000);
-      }
+      const memberSnap = await withTimeout(
+        get(ref(db, `commercial_stores/${storeId}/members/${uid}`)),
+        25000
+      );
       if (!memberSnap.exists()) {
         await signOut(auth);
         throw new Error("هذا الحساب غير مسجل في هذا المتجر");
       }
-      const metaSnap = await withTimeout(get(ref(db, `commercial_stores/${storeId}/meta`)));
+      const metaSnap = await withTimeout(
+        get(ref(db, `commercial_stores/${storeId}/meta`)),
+        25000
+      );
       state.profile = memberSnap.val();
       state.meta = metaSnap.val() || { storeName: storeId, currency: "USD", plan: "trial", staffLimit: 5 };
       const ownerMode = state.profile.role === "owner";
@@ -1057,7 +1088,7 @@
         }));
         closeModal();
         showToast("تم إرسال طلب العطلة للإدارة", "success");
-      } catch (err) { showToast(err.message, "error"); } finally { setLoading(false); }
+      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
     window.reviewLeaveRequest = async function(reqId, approve) {
@@ -1083,7 +1114,7 @@
           await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${reqObj.uid}`), { leaveConfig: nextConfig }));
         }
         showToast(approve ? "تم اعتماد العطلة وخصم الرصيد" : "تم رفض طلب العطلة", "success");
-      } catch (err) { showToast(err.message, "error"); } finally { setLoading(false); }
+      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
     function renderOwnerLeaveRequestsSection() {
@@ -1198,7 +1229,7 @@
       try {
         await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { geoFence, updatedAt: Date.now() }));
         closeModal(); showToast("تم حفظ إعدادات GPS للمتجر", "success");
-      } catch (err) { showToast(err.message, "error"); } finally { setLoading(false); }
+      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
     // ==================== ATTENDANCE, CALENDAR, BREAK TIMER & TIMESHEETS ====================
@@ -1427,7 +1458,7 @@
             }
           } catch (err) {
             setLoading(false);
-            showToast(err.message, "error");
+            showToast(formatErr(err), "error");
             return;
           }
         }
@@ -1451,7 +1482,7 @@
         if (action === "start_break") showToast("بدأ عدّ البريك من 00:00:00", "info");
         else if (action === "end_work") showToast("تم إيقاف العمل وتصفير العداد", "success");
         else showToast("تم بدء/استئناف العمل وتصفير عداد الدورة", "success");
-      } catch (err) { showToast(err.message, "error"); } finally { setLoading(false); }
+      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
     window.selectShiftDate = function(dateKey, targetUid = null) {
@@ -1480,7 +1511,6 @@
 
       const cells = getMonthCalendarCells(activeMonth);
       const weekHeaders = ["أح", "إث", "ث", "أر", "خ", "ج", "س"];
-
       const memberGrouped = uid ? groupEntriesByDate(state.attendance[uid] || {}) : null;
 
       const getDayNetSec = (dk) => {
@@ -1491,10 +1521,7 @@
         }, 0);
       };
 
-      const monthTotalSec = cells
-        .filter(Boolean)
-        .reduce((acc, cell) => acc + getDayNetSec(cell.key), 0);
-
+      const monthTotalSec = cells.filter(Boolean).reduce((acc, cell) => acc + getDayNetSec(cell.key), 0);
       const titleLabel = uid
         ? `رزنامة ${state.members?.[uid]?.name || state.profile?.name || ""} — ${activeMonth}`
         : `رزنامة الفريق الكاملة — ${activeMonth}`;
@@ -1695,7 +1722,7 @@
         }));
         showToast("تمت إضافة الحركة وتحديث الدوام", "success");
         openTimesheetModal(uid, memberName);
-      } catch (err) { showToast(err.message, "error"); } finally { setLoading(false); }
+      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
     window.openEditEntryModal = function(uid, entryId, memberName = "") {
@@ -1759,7 +1786,7 @@
         }));
         showToast("تم تعديل الحركة وإعادة حساب الساعات", "success");
         openTimesheetModal(uid, memberName);
-      } catch (err) { showToast(err.message, "error"); } finally { setLoading(false); }
+      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
     window.deleteTimeEntry = async function(uid, entryId, memberName = "") {
@@ -1771,7 +1798,7 @@
         await recomputeAndSaveAttendance(uid, entries);
         showToast("تم حذف الحركة", "info");
         openTimesheetModal(uid, memberName);
-      } catch (err) { showToast(err.message, "error"); } finally { setLoading(false); }
+      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
     function renderOwnerOverview() {
@@ -1990,19 +2017,11 @@
       `;
     }
 
-    window.setTimesheetViewMode = function(mode) {
-      state.timesheetViewMode = mode;
-      renderApp();
-    };
-    window.setTimesheetSearch = function(val) {
-      state.timesheetSearch = val;
-      renderApp();
-    };
+    window.setTimesheetViewMode = function(mode) { state.timesheetViewMode = mode; renderApp(); };
+    window.setTimesheetSearch = function(val) { state.timesheetSearch = val; renderApp(); };
     window.setTimesheetMonth = function(val) {
       state.timesheetMonth = val;
-      if (val && !state.selectedShiftDate.startsWith(val)) {
-        state.selectedShiftDate = `${val}-01`;
-      }
+      if (val && !state.selectedShiftDate.startsWith(val)) state.selectedShiftDate = `${val}-01`;
       renderApp();
     };
 
@@ -2193,7 +2212,7 @@
           pendingPlan: planObj.id, pendingStaffLimit: planObj.staffLimit, billingProvider: BILLING_CONFIG.provider, updatedAt: Date.now()
         }));
         showToast("تم حفظ اختيار الباقة. التفعيل التلقائي سيعمل فور ربط حساب الدفع.", "info");
-      } catch (err) { showToast(err.message, "error"); } finally { setLoading(false); }
+      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
     function findInventoryEntryByBarcode(code) {
@@ -2310,7 +2329,7 @@
           type: "delete_barcode", itemName: item?.name || code, user: state.profile?.name || "", note: `حذف بالباركود ${code}`, ts: Date.now()
         }));
         closeModal(); showToast("تم حذف الصنف بالباركود", "success");
-      } catch (err) { showToast(err.message, "error"); } finally { setLoading(false); }
+      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
     window.toggleInventoryMenu = function(itemId) {
@@ -2411,7 +2430,7 @@
           sellPrice: Number(document.getElementById("prod-sell").value || 0), minStock: 5, updatedAt: Date.now()
         }));
         closeModal(); showToast("تمت إضافة الصنف", "success");
-      } catch (err) { showToast(err.message, "error"); } finally { setLoading(false); }
+      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
     window.openEditProductModal = function(itemId) {
@@ -2452,7 +2471,7 @@
           type: "edit_item", itemName: name, user: state.profile?.name || "", note: `تعديل الصنف (الكمية: ${qty})`, ts: Date.now()
         }));
         closeModal(); showToast("تم تحديث الصنف", "success");
-      } catch (err) { showToast(err.message, "error"); } finally { setLoading(false); }
+      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
     window.confirmDeleteProduct = function(itemId) {
@@ -2494,7 +2513,7 @@
           type, itemName: item.name, delta, user: state.profile.name, note: document.getElementById("adj-note").value.trim(), ts: Date.now()
         }));
         closeModal(); showToast("تم تسجيل الحركة", "success");
-      } catch (err) { showToast(err.message, "error"); } finally { setLoading(false); }
+      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
     window.deleteProduct = async function(itemId) {
@@ -2503,7 +2522,7 @@
         await withTimeout(remove(ref(db, `commercial_stores/${state.storeId}/inventory/${itemId}`)));
         if (state.expandedInventoryId === itemId) state.expandedInventoryId = null;
         showToast("تم حذف الصنف", "success");
-      } catch (err) { showToast(err.message, "error"); } finally { setLoading(false); }
+      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
     function renderLogsSection() {
@@ -2596,7 +2615,7 @@
           done: false, createdBy: state.profile?.uid || "", createdAt: Date.now()
         }));
         closeModal(); showToast("تمت إضافة وإسناد المهمة", "success");
-      } catch (err) { showToast(err.message, "error"); } finally { setLoading(false); }
+      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
     window.openEditTaskModal = function(taskId) {
@@ -2633,7 +2652,7 @@
           : { title, assignedTo, done: false, completedBy: null, completedByName: null, completedAt: null }
         ));
         closeModal(); showToast("تم تحديث المهمة", "success");
-      } catch (err) { showToast(err.message, "error"); } finally { setLoading(false); }
+      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
     window.deleteTask = async function(taskId) {
@@ -2643,7 +2662,7 @@
         await withTimeout(remove(ref(db, `commercial_stores/${state.storeId}/tasks/${taskId}`)));
         delete state.tasks[taskId];
         showToast("تم حذف المهمة", "info"); syncTasksSectionUI();
-      } catch (err) { showToast(err.message, "error"); } finally { setLoading(false); }
+      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
     window.toggleTask = async function(taskId, done) {
@@ -2654,7 +2673,7 @@
           : { done: false, completedBy: null, completedByName: null, completedAt: null }
         ));
         showToast(done ? "تم تسجيل إنجاز المهمة" : "تمت إعادة فتح المهمة", "success");
-      } catch (err) { showToast(err.message, "error"); }
+      } catch (err) { showToast(formatErr(err), "error"); }
     };
 
     // ==================== PAYROLL CSV ====================
@@ -2930,6 +2949,10 @@
       const geo = state.meta?.geoFence;
       return `
         <div class="bg-white rounded-3xl p-4 border border-slate-100 space-y-2.5 text-xs">
+          <div class="flex items-center justify-between">
+            <h3 class="font-extrabold text-sm text-slate-900">${t("navSettings")}</h3>
+            <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold ${ownerMode ? "bg-indigo-50 text-indigo-700" : "bg-slate-100 text-slate-600"}">${ownerMode ? t("ownerRole") : "عرض فقط"}</span>
+          </div>
           <p><b>Name:</b> ${state.profile?.name}</p>
           ${state.profile?.jobTitle ? `<p><b>${t("jobTitleLabel")}:</b> ${state.profile.jobTitle}</p>` : ""}
           <p><b>Store ID:</b> <span class="font-mono">${state.storeId}</span></p>
@@ -2940,8 +2963,15 @@
                 <i data-lucide="map-pin" class="w-4 h-4"></i>
                 <span>إعدادات موقع GPS للدوام</span>
               </button>
+              <button type="button" onclick="openMyInfoModal()" class="w-full py-2.5 rounded-2xl bg-indigo-50 text-indigo-700 font-bold">تعديل بيانات المتجر وحسابي</button>
             </div>
-          ` : `<button type="button" onclick="handleDeleteAccount()" class="w-full py-3 rounded-2xl bg-rose-600 text-white font-bold mt-2">${t("deleteAccount")}</button>`}
+          ` : `
+            <div class="pt-2 border-t border-slate-100 space-y-2">
+              <p class="text-[11px] text-slate-500">إعدادات المتجر وGPS متاحة للإدارة فقط. يمكنك مراجعة بياناتك أو حذف الحساب.</p>
+              <button type="button" onclick="openMyInfoModal()" class="w-full py-2.5 rounded-2xl bg-slate-100 text-slate-800 font-bold">عرض / تعديل بيانات دخولي</button>
+              <button type="button" onclick="handleDeleteAccount()" class="w-full py-3 rounded-2xl bg-rose-600 text-white font-bold">${t("deleteAccount")}</button>
+            </div>
+          `}
         </div>
         ${!ownerMode ? `<div id="employee-leave-host">${renderEmployeeLeaveCard(state.profile)}</div>` : ""}
       `;
@@ -2956,7 +2986,7 @@
         detachListeners();
         document.getElementById("app-shell").classList.add("hidden");
         document.getElementById("auth-screen").classList.remove("hidden");
-      } catch (err) { showToast(err.message, "error"); } finally { setLoading(false); }
+      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
     window.openAddStaffModal = function() {
@@ -3010,7 +3040,7 @@
           uid: cred.user.uid, name, jobTitle, email, role: "staff", status: "active", canAccessInventory, createdAt: Date.now()
         }));
         closeModal(); showToast("تمت إضافة الموظف", "success");
-      } catch (err) { showToast(err.message, "error"); } finally { setLoading(false); }
+      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
     window.openEditStaffModal = function(staffUid) {
@@ -3072,7 +3102,7 @@
           }
         }));
         closeModal(); showToast("تم التحديث", "success");
-      } catch (err) { showToast(err.message, "error"); } finally { setLoading(false); }
+      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
     function renderApp() {
@@ -3085,10 +3115,7 @@
       const ownerMode = isOwner();
       const canInv = hasInventoryAccess();
 
-      const logsBtn = document.getElementById("drawer-logs-btn");
-      const subsBtn = document.getElementById("drawer-subs-btn");
-      if (logsBtn) logsBtn.classList.toggle("hidden", !ownerMode);
-      if (subsBtn) subsBtn.classList.toggle("hidden", !ownerMode);
+      syncDrawerPermissions();
 
       document.getElementById("header-store-name").textContent = state.meta.storeName;
       document.getElementById("header-store-id").textContent = state.storeId;
@@ -3099,14 +3126,12 @@
             { id: "overview", icon: "layout-dashboard", label: t("navOverview") },
             { id: "inventory", icon: "package", label: t("navInventory") },
             { id: "timesheets", icon: "clock", label: t("navTimesheets") },
-            { id: "staff", icon: "users", label: t("navStaff") },
-            { id: "settings", icon: "settings", label: t("navSettings") }
+            { id: "staff", icon: "users", label: t("navStaff") }
           ]
         : [
             { id: "shift", icon: "clock", label: t("navShift") },
             { id: "tasks", icon: "check-square", label: t("navTasks") },
-            ...(canInv ? [{ id: "inventory", icon: "package-search", label: t("navInventory") }] : []),
-            { id: "settings", icon: "user", label: t("navSettings") }
+            ...(canInv ? [{ id: "inventory", icon: "package-search", label: t("navInventory") }] : [])
           ];
 
       document.getElementById("bottom-nav-items").innerHTML = navItems.map(item => {
