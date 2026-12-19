@@ -1,0 +1,310 @@
+import { createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged, deleteUser, updateEmail, updatePassword, EmailAuthProvider, reauthenticateWithCredential } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { ref, set, get, push, update, remove, onValue, off } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { auth, db, secondaryAuth, BILLING_CONFIG, CURRENCIES } from "./firebase.js";
+import { createT, createFormatMoney } from "./i18n.js";
+import { PERMISSION_KEYS, buildPermissionsPreset, normalizeMemberPermissions, createPermissionHelpers } from "./permissions.js";
+import { createTasksLeaveModule, getLeaveInfo } from "./tasks-leave.js";
+import { createInventoryModule } from "./inventory.js";
+import { createAttendanceModule, formatTimeAMPM, formatHM, getDateKeyFromTs, groupEntriesByDate, computeDaySummary, computeTimesheetSummary, evaluatePunctuality } from "./attendance.js";
+
+const state = {
+  lang: localStorage.getItem("almudeer_lang") || "ar", user: null, storeId: localStorage.getItem("almudeer_store_id") || "",
+  profile: null, meta: null, inventory: {}, logs: {}, auditLogs: {}, members: {}, attendance: {}, tasks: {}, leaveRequests: {},
+  activeTab: "overview", selectedShiftDate: new Date().toISOString().slice(0, 10), timesheetViewMode: "daily",
+  timesheetSearch: "", timesheetMonth: new Date().toISOString().slice(0, 7), searchQuery: "", expandedInventoryId: null, listeners: []
+};
+window.state = state;
+
+let shiftStripScrollLeft = 0, shiftUserInteractingUntil = 0, drawerCloseTimer = null;
+let barcodeStream = null, barcodeScanTimer = null, zxingReader = null, isStoppingBarcode = false;
+
+function stopBarcodeScanner() {
+  if (isStoppingBarcode) return;
+  isStoppingBarcode = true;
+  try {
+    if (barcodeScanTimer) { clearInterval(barcodeScanTimer); barcodeScanTimer = null; }
+    if (zxingReader) { try { zxingReader.reset(); } catch (_) {} zxingReader = null; }
+    if (barcodeStream) { barcodeStream.getTracks().forEach(tr => { try { tr.stop(); } catch (_) {} }); barcodeStream = null; }
+  } finally { isStoppingBarcode = false; }
+}
+window.__appStopBarcode = stopBarcodeScanner;
+window.__setShiftStrip = (left, holdMs) => { shiftStripScrollLeft = left; if (holdMs) shiftUserInteractingUntil = Date.now() + holdMs; };
+
+const t = createT(() => state.lang);
+const formatMoney = createFormatMoney(() => state, t);
+const { isStoreOwner, hasManagerAccess, can, isOwner, hasInventoryAccess } = createPermissionHelpers(() => state);
+window.isOwner = isOwner;
+
+const getStaffLimitByPlan = (meta = {}) => typeof meta.staffLimit === "number" ? meta.staffLimit : (meta.plan === "scale" || meta.plan === "enterprise") ? 9999 : (meta.plan === "growth" || meta.plan === "pro") ? 15 : 5;
+const getStaffCount = () => Object.values(state.members || {}).filter(m => m.role !== "owner").length;
+const withTimeout = (promise, ms = 25000) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(t("timeoutError"))), ms))]);
+const formatErr = (err, fallback = "حدث خطأ") => `${err?.code ? `[${err.code}] ` : ""}${err?.message || fallback}`;
+
+function showToast(msg, type = "info") {
+  const el = document.createElement("div");
+  const colors = { success: "bg-emerald-600 text-white", error: "bg-rose-600 text-white", info: "bg-slate-900 text-white" };
+  el.className = `${colors[type] || colors.info} px-4 py-3 rounded-2xl shadow-xl text-xs font-bold max-w-sm w-full text-center pointer-events-auto transition-all`;
+  el.textContent = msg;
+  document.getElementById("toast-container").appendChild(el);
+  setTimeout(() => { el.style.opacity = "0"; setTimeout(() => el.remove(), 300); }, 3600);
+}
+window.showToast = showToast;
+
+function maybeNotify(title, body) {
+  if (state.meta?.notificationsEnabled && "Notification" in window && Notification.permission === "granted") { try { new Notification(title, { body }); } catch (_) {} }
+}
+async function writeAuditLog(action, target, details = "") {
+  if (!state.storeId) return;
+  try { await push(ref(db, `commercial_stores/${state.storeId}/auditLogs`), { action, target, details, byUid: state.profile?.uid || "", byName: state.profile?.name || "", ts: Date.now() }); } catch (_) {}
+}
+function setLoading(show, text = "") {
+  const overlay = document.getElementById("loading-overlay");
+  if (text) document.getElementById("loading-text").textContent = text;
+  overlay.classList.toggle("hidden", !show); overlay.classList.toggle("flex", show);
+}
+window.setLoading = setLoading;
+
+function applyDrawerPosition(drawer, isOpen) {
+  const isRtl = document.documentElement.dir === "rtl";
+  drawer.style.left = isRtl ? "0" : "auto"; drawer.style.right = isRtl ? "auto" : "0";
+  drawer.style.transform = isOpen ? "translateX(0)" : (isRtl ? "translateX(-100%)" : "translateX(100%)");
+}
+function syncDrawerPermissions() {
+  const ownerStore = isStoreOwner(), logsBtn = document.getElementById("drawer-logs-btn"), subsBtn = document.getElementById("drawer-subs-btn"), settingsBtn = document.getElementById("drawer-settings-btn");
+  if (logsBtn) logsBtn.classList.toggle("hidden", !can("canViewLogs"));
+  if (subsBtn) subsBtn.classList.toggle("hidden", !ownerStore);
+  if (settingsBtn) { settingsBtn.classList.remove("hidden"); settingsBtn.classList.toggle("is-locked", !can("canManageSettings")); settingsBtn.classList.toggle("bg-indigo-50", state.activeTab === "settings"); settingsBtn.classList.toggle("text-indigo-700", state.activeTab === "settings"); }
+}
+
+window.openDrawer = function() {
+  clearTimeout(drawerCloseTimer);
+  const backdrop = document.getElementById("drawer-backdrop"), drawer = document.getElementById("side-drawer");
+  if (!backdrop || !drawer) return;
+  syncDrawerPermissions();
+  const roleLabel = isStoreOwner() ? t("ownerRole") : (hasManagerAccess() ? t("managerAccessRole") : t("staffRole"));
+  document.getElementById("drawer-store-name").textContent = state.meta?.storeName || state.storeId;
+  document.getElementById("drawer-user-info").textContent = `${state.profile?.name || ""} • ${roleLabel}${state.profile?.jobTitle ? ` • ${state.profile.jobTitle}` : ""}`;
+  backdrop.classList.remove("hidden"); drawer.classList.remove("hidden");
+  applyDrawerPosition(drawer, false); requestAnimationFrame(() => applyDrawerPosition(drawer, true));
+  lucide.createIcons();
+};
+window.closeDrawer = function() {
+  const backdrop = document.getElementById("drawer-backdrop"), drawer = document.getElementById("side-drawer");
+  if (!backdrop || !drawer) return;
+  applyDrawerPosition(drawer, false); backdrop.classList.add("hidden");
+  clearTimeout(drawerCloseTimer);
+  drawerCloseTimer = setTimeout(() => { if (backdrop.classList.contains("hidden")) drawer.classList.add("hidden"); }, 210);
+};
+window.openModal = function(title, htmlContent) {
+  stopBarcodeScanner();
+  document.getElementById("modal-title").textContent = title;
+  document.getElementById("modal-body").innerHTML = htmlContent;
+  const backdrop = document.getElementById("modal-backdrop"); backdrop.classList.remove("hidden"); backdrop.classList.add("flex");
+  lucide.createIcons();
+};
+window.closeModal = function() { stopBarcodeScanner(); const backdrop = document.getElementById("modal-backdrop"); backdrop.classList.add("hidden"); backdrop.classList.remove("flex"); };
+window.openLegalModal = type => openModal(type === "privacy" ? t("privacyPolicy") : t("termsOfUse"), `<p class="text-xs leading-6 text-slate-600">${type === "privacy" ? "البيانات محفوظة لكل متجر بشكل مستقل عبر Firebase." : "يرجى استخدام النظام بمسؤولية."}</p>`);
+
+const tasksLeaveMod = createTasksLeaveModule({ state, t, formatTimeAMPM, formatErr, withTimeout, setLoading, showToast, writeAuditLog, openModal, closeModal, hasManagerAccess, can, syncTasksSectionUI: () => { const host = document.getElementById("tasks-host"); if (host && state.profile) { host.innerHTML = tasksLeaveMod.renderTasksSection(hasManagerAccess()); lucide.createIcons(); } } });
+const inventoryMod = createInventoryModule({ state, t, formatMoney, formatErr, withTimeout, setLoading, showToast, writeAuditLog, openModal, closeModal, renderApp, can, stopBarcodeScanner, setBarcodeScannerRefs: ({ stream, timer, reader }) => { if (stream) barcodeStream = stream; if (timer) barcodeScanTimer = timer; if (reader) zxingReader = reader; } });
+const attendanceMod = createAttendanceModule({ state, t, formatMoney, formatErr, withTimeout, setLoading, showToast, maybeNotify, writeAuditLog, openModal, closeModal, renderApp, isStoreOwner, can, getLeaveInfo, renderEmployeeLeaveCard: tasksLeaveMod.renderEmployeeLeaveCard, renderOwnerLeaveRequestsSection: tasksLeaveMod.renderOwnerLeaveRequestsSection, renderTasksSection: tasksLeaveMod.renderTasksSection, setShiftStripScrollLeft: v => { shiftStripScrollLeft = v; } });
+
+tasksLeaveMod.registerWindowHandlers();
+inventoryMod.registerWindowHandlers();
+attendanceMod.registerWindowHandlers();
+
+function syncLeaveSectionUI() {
+  if (!state.profile) return;
+  const ownerHost = document.getElementById("owner-leave-host"); if (ownerHost && can("canViewTimesheets")) { ownerHost.innerHTML = tasksLeaveMod.renderOwnerLeaveRequestsSection(); lucide.createIcons(); }
+  const empHost = document.getElementById("employee-leave-host"); if (empHost && !hasManagerAccess()) { empHost.innerHTML = tasksLeaveMod.renderEmployeeLeaveCard(state.profile); lucide.createIcons(); }
+}
+
+window.openMyInfoModal = function() {
+  const canEditStore = can("canManageSettings"), curr = state.meta?.currency || "JOD", displayEmail = auth.currentUser?.email || state.profile?.email || "";
+  openModal("معلوماتي", `<form onsubmit="saveMyInfo(event)" class="space-y-3 text-xs">${canEditStore ? `<div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5"><p class="font-extrabold text-slate-800">بيانات الشركة / المتجر</p><input type="text" id="my-store-name" value="${(state.meta?.storeName || "").replace(/"/g, "&quot;")}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" /><select id="my-store-currency" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold">${CURRENCIES.map(c => `<option value="${c.code}" ${curr === c.code ? "selected" : ""}>${c.name}</option>`).join("")}</select></div>` : `<div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2 text-[11px]"><div class="flex justify-between"><span class="text-slate-500">الشركة / المتجر:</span><b class="text-slate-900">${state.meta?.storeName || state.storeId}</b></div><div class="flex justify-between"><span class="text-slate-500">الاسم:</span><b class="text-slate-900">${state.profile?.name || ""}</b></div></div>`}<div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">${canEditStore ? `<div class="grid grid-cols-2 gap-2"><input type="text" id="my-name" value="${(state.profile?.name || "").replace(/"/g, "&quot;")}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" /><input type="text" id="my-job-title" value="${(state.profile?.jobTitle || "").replace(/"/g, "&quot;")}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" /></div>` : ""}<input type="email" id="my-email" value="${displayEmail.replace(/"/g, "&quot;")}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" dir="ltr" /></div><div class="p-3 rounded-2xl bg-amber-50/60 border border-amber-200 space-y-2.5"><input type="password" id="my-current-pass" placeholder="كلمة السر الحالية" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" /><input type="password" id="my-new-pass" minlength="6" placeholder="كلمة السر الجديدة (6 أحرف+)" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" /></div><button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm">حفظ التعديلات</button></form>`);
+};
+window.saveMyInfo = async function(e) {
+  e.preventDefault(); const user = auth.currentUser, uid = state.profile?.uid; if (!user || !uid) return;
+  const canEditStore = can("canManageSettings"), newEmail = document.getElementById("my-email").value.trim(), currentPass = document.getElementById("my-current-pass").value, newPass = document.getElementById("my-new-pass").value;
+  if ((newEmail !== (user.email || "") || Boolean(newPass)) && !currentPass) return showToast("أدخل كلمة السر الحالية لتغيير البريد أو كلمة السر", "error");
+  setLoading(true, "جاري حفظ المعلومات...");
+  try {
+    if (newEmail !== (user.email || "") || Boolean(newPass)) { await withTimeout(reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, currentPass))); if (newEmail !== (user.email || "")) await withTimeout(updateEmail(user, newEmail)); if (newPass) await withTimeout(updatePassword(user, newPass)); }
+    const memberUpdates = { email: newEmail };
+    if (canEditStore) { await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { storeName: document.getElementById("my-store-name").value.trim(), currency: document.getElementById("my-store-currency").value, updatedAt: Date.now() })); memberUpdates.name = document.getElementById("my-name").value.trim(); memberUpdates.jobTitle = document.getElementById("my-job-title").value.trim(); }
+    await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), memberUpdates));
+    await writeAuditLog("profile_update", state.profile?.name || uid, canEditStore ? "تحديث بيانات المتجر والحساب" : "تحديث البريد/كلمة السر");
+    closeModal(); showToast("تم تحديث المعلومات بنجاح", "success");
+  } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
+};
+
+window.setLanguage = function(lang) {
+  state.lang = lang; localStorage.setItem("almudeer_lang", lang); const isAr = lang === "ar";
+  document.documentElement.lang = lang; document.documentElement.dir = isAr ? "rtl" : "ltr";
+  document.body.classList.toggle("font-ar", isAr); document.body.classList.toggle("font-en", !isAr);
+  shiftStripScrollLeft = 0;
+  const drawer = document.getElementById("side-drawer"); if (drawer) applyDrawerPosition(drawer, !document.getElementById("drawer-backdrop").classList.contains("hidden"));
+  document.getElementById("page-title").textContent = t("appName"); document.getElementById("apple-app-title").setAttribute("content", t("appName"));
+  document.getElementById("brand-name-auth").textContent = t("appName"); document.getElementById("brand-sub-auth").textContent = t("appSub");
+  document.getElementById("brand-badge-auth").textContent = t("iconChar"); document.getElementById("brand-badge-app").textContent = t("iconChar");
+  document.getElementById("lang-select-auth").value = lang; document.getElementById("lang-select-app").value = lang;
+  document.querySelectorAll("[data-i18n]").forEach(el => { el.textContent = t(el.getAttribute("data-i18n")); });
+  if (state.profile) renderApp();
+};
+window.switchAuthTab = tab => { const isLogin = tab === "login"; document.getElementById("login-form").classList.toggle("hidden", !isLogin); document.getElementById("register-form").classList.toggle("hidden", isLogin); document.getElementById("tab-login-btn").className = isLogin ? "py-2.5 text-xs font-bold rounded-xl bg-white text-indigo-600 shadow-sm transition" : "py-2.5 text-xs font-bold rounded-xl text-slate-600 transition"; document.getElementById("tab-register-btn").className = !isLogin ? "py-2.5 text-xs font-bold rounded-xl bg-white text-indigo-600 shadow-sm transition" : "py-2.5 text-xs font-bold rounded-xl text-slate-600 transition"; };
+function populateCurrencies() { document.getElementById("reg-currency").innerHTML = CURRENCIES.map(c => `<option value="${c.code}">${c.code} (${c.symbol})</option>`).join(""); }
+function generateStoreId() { const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; let code = ""; for (let i = 0; i < 6; i++) code += chars.charAt(Math.floor(Math.random() * chars.length)); return `ST-${code}`; }
+
+window.handleCreateStore = async function(e) {
+  e.preventDefault(); setLoading(true, "جاري إنشاء المتجر...");
+  try {
+    const cred = await withTimeout(createUserWithEmailAndPassword(auth, document.getElementById("reg-email").value.trim(), document.getElementById("reg-password").value), 25000);
+    const uid = cred.user.uid, storeId = generateStoreId(), now = Date.now(), storeName = document.getElementById("reg-store-name").value.trim(), ownerName = document.getElementById("reg-owner-name").value.trim(), currency = document.getElementById("reg-currency").value;
+    await withTimeout(set(ref(db, `commercial_stores/${storeId}/members/${uid}`), { uid, name: ownerName, jobTitle: t("ownerRole"), email: cred.user.email, role: "owner", status: "active", canAccessInventory: true, permissions: buildPermissionsPreset("full_manager", true), shiftStart: "09:00", graceMinutes: 10, createdAt: now }), 25000);
+    await withTimeout(set(ref(db, `commercial_stores/${storeId}/meta`), { storeId, storeName, currency, ownerUid: uid, plan: "trial", staffLimit: 5, billingStatus: "trialing", trialEndsAt: now + 14 * 86400000, createdAt: now }), 25000);
+    localStorage.setItem("almudeer_store_id", storeId); state.storeId = storeId; await bootWorkspace(uid, storeId);
+  } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
+};
+window.handleLogin = async function(e) {
+  e.preventDefault(); const storeId = document.getElementById("login-store-id").value.trim().toUpperCase(); setLoading(true, "جاري التحقق من الحساب...");
+  try {
+    const cred = await withTimeout(signInWithEmailAndPassword(auth, document.getElementById("login-email").value.trim(), document.getElementById("login-password").value.trim()), 25000);
+    localStorage.setItem("almudeer_store_id", storeId); state.storeId = storeId; setLoading(true, "جاري تحميل بيانات المتجر..."); await bootWorkspace(cred.user.uid, storeId);
+  } catch (err) { showToast(formatErr(err, "فشل الدخول"), "error"); } finally { setLoading(false); }
+};
+
+function detachListeners() { state.listeners.forEach(r => off(r)); state.listeners = []; }
+
+async function bootWorkspace(uid, storeId) {
+  detachListeners();
+  const memberSnap = await withTimeout(get(ref(db, `commercial_stores/${storeId}/members/${uid}`)), 25000);
+  if (!memberSnap.exists()) { await signOut(auth); throw new Error("هذا الحساب غير مسجل في هذا المتجر"); }
+  const metaSnap = await withTimeout(get(ref(db, `commercial_stores/${storeId}/meta`)), 25000);
+  state.profile = memberSnap.val(); state.meta = metaSnap.val() || { storeName: storeId, currency: "USD", plan: "trial", staffLimit: 5 };
+  state.activeTab = hasManagerAccess() ? "overview" : "shift";
+
+  const fullRenderPaths = ["inventory"]; if (can("canViewLogs")) fullRenderPaths.push("logs", "auditLogs");
+  fullRenderPaths.forEach(p => { const r = ref(db, `commercial_stores/${storeId}/${p}`); onValue(r, snap => { state[p] = snap.val() || {}; renderApp(); }); state.listeners.push(r); });
+
+  const taskRef = ref(db, `commercial_stores/${storeId}/tasks`);
+  onValue(taskRef, snap => { state.tasks = snap.val() || {}; const host = document.getElementById("tasks-host"); if (!host) renderApp(); else { host.innerHTML = tasksLeaveMod.renderTasksSection(hasManagerAccess()); lucide.createIcons(); } });
+  state.listeners.push(taskRef);
+
+  const leaveRef = ref(db, `commercial_stores/${storeId}/leaveRequests`);
+  onValue(leaveRef, snap => { state.leaveRequests = snap.val() || {}; if (!(can("canViewTimesheets") ? document.getElementById("owner-leave-host") : document.getElementById("employee-leave-host"))) renderApp(); else syncLeaveSectionUI(); });
+  state.listeners.push(leaveRef);
+
+  const metaRef = ref(db, `commercial_stores/${storeId}/meta`);
+  onValue(metaRef, snap => { if (snap.exists()) { state.meta = { ...(state.meta || {}), ...snap.val() }; renderApp(); } });
+  state.listeners.push(metaRef);
+
+  const selfRef = ref(db, `commercial_stores/${storeId}/members/${uid}`);
+  onValue(selfRef, snap => { if (snap.exists()) { state.profile = snap.val(); renderApp(); syncLeaveSectionUI(); } });
+  state.listeners.push(selfRef);
+
+  if (can("canManageStaff") || can("canViewTimesheets") || can("canViewPayroll")) { const membersRef = ref(db, `commercial_stores/${storeId}/members`); onValue(membersRef, snap => { state.members = snap.val() || {}; renderApp(); }); state.listeners.push(membersRef); }
+  if (can("canViewTimesheets") || can("canViewPayroll")) { const attRef = ref(db, `commercial_stores/${storeId}/attendance`); onValue(attRef, snap => { state.attendance = snap.val() || {}; renderApp(); }); state.listeners.push(attRef); }
+  else { const myAttRef = ref(db, `commercial_stores/${storeId}/attendance/${uid}`); onValue(myAttRef, snap => { state.attendance = { [uid]: snap.val() || {} }; if (state.activeTab === "shift" && document.getElementById("shift-live-timer")) attendanceMod.syncShiftTimerOnly(); else renderApp(); }); state.listeners.push(myAttRef); }
+
+  document.getElementById("auth-screen").classList.add("hidden"); document.getElementById("app-shell").classList.remove("hidden"); renderApp();
+}
+
+window.handleLogout = async function() { stopBarcodeScanner(); detachListeners(); await signOut(auth); state.profile = null; document.getElementById("app-shell").classList.add("hidden"); document.getElementById("auth-screen").classList.remove("hidden"); };
+window.copyStoreId = function() { navigator.clipboard?.writeText(state.storeId); showToast(`${state.storeId} — ${t("copiedStoreId")}`, "success"); };
+window.switchTab = function(tab) {
+  if (tab === "shift" && isStoreOwner()) { state.activeTab = "overview"; return renderApp(); }
+  if (tab === "subscriptions" && !isStoreOwner()) return showToast("إدارة الاشتراكات مخصصة لمالك المتجر فقط", "error");
+  if (tab === "logs" && !can("canViewLogs")) return showToast("لا تملك صلاحية عرض الحركات", "error");
+  if (tab === "timesheets" && !can("canViewTimesheets")) return showToast("لا تملك صلاحية عرض التايم شيت", "error");
+  if (tab === "staff" && !can("canManageStaff") && !can("canViewPayroll")) return showToast("لا تملك صلاحية إدارة الموظفين", "error");
+  if (tab === "inventory" && !hasInventoryAccess()) return showToast("صلاحية الدخول للمخزون غير مفعّلة لحسابك", "error");
+  state.activeTab = tab; renderApp();
+};
+
+function renderPermissionsEditorHtml(prefix = "staff", currentPerms = {}) {
+  const p = { ...buildPermissionsPreset("basic", false), ...(currentPerms || {}) };
+  const labels = [
+    { key: "fullManagerView", title: "وصول كامل مثل المدير", desc: "يرى كل شيء يراه المدير" },
+    { key: "canViewTimesheets", title: "عرض التايم شيت وطلبات العطل", desc: "مراجعة دوام الموظفين والرزنامة الشهرية" },
+    { key: "canEditAttendance", title: "تعديل وإضافة حركات الدوام", desc: "إضافة/تعديل/حذف أوقات الدخول والبريك والخروج" },
+    { key: "canManageStaff", title: "إدارة الموظفين وصلاحياتهم", desc: "إضافة موظف وتعديل بياناته" },
+    { key: "canViewPayroll", title: "حساب وتصدير الرواتب", desc: "عرض الأجور وحساب الراتب وتصدير CSV" },
+    { key: "canViewLogs", title: "عرض الحركات وسجل التدقيق", desc: "الاطلاع على سجل المخزون والعمليات" },
+    { key: "canManageSettings", title: "إدارة إعدادات المتجر وGPS", desc: "تعديل اسم المتجر والعملة والنسخ الاحتياطي" },
+    { key: "canManageInventory", title: "إدارة وتعديل المخزون", desc: "إضافة/تعديل/حذف الأصناف والجرد" }
+  ];
+  return `<div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs"><div class="flex items-center justify-between gap-2 flex-wrap"><p class="font-extrabold text-slate-800">مستوى الصلاحيات</p><div class="flex items-center gap-1"><button type="button" onclick="applyPermPreset('${prefix}', 'basic')" class="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[10px] font-bold">صلاحيات أقل</button><button type="button" onclick="applyPermPreset('${prefix}', 'supervisor')" class="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 text-[10px] font-bold">مشرف</button><button type="button" onclick="applyPermPreset('${prefix}', 'full_manager')" class="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[10px] font-bold">كامل مثل المدير</button></div></div><div class="space-y-1.5">${labels.map(item => `<label class="flex items-start justify-between gap-2.5 p-2 rounded-xl bg-white border border-slate-200/80 cursor-pointer"><div class="min-w-0"><p class="font-bold text-slate-900">${item.title}</p><p class="text-[10px] text-slate-500">${item.desc}</p></div><input type="checkbox" id="${prefix}-perm-${item.key}" ${p[item.key] ? "checked" : ""} onchange="onPermCheckboxChange('${prefix}', '${item.key}')" class="w-4 h-4 accent-indigo-600 mt-0.5 shrink-0" /></label>`).join("")}</div></div>`;
+}
+window.applyPermPreset = (prefix, preset) => { const p = buildPermissionsPreset(preset, preset !== "basic"); PERMISSION_KEYS.forEach(k => { const el = document.getElementById(`${prefix}-perm-${k}`); if (el) el.checked = Boolean(p[k]); }); const invEl = document.getElementById(`${prefix}-can-inv`); if (invEl) invEl.checked = Boolean(p.canManageInventory); };
+window.onPermCheckboxChange = (prefix, key) => { if (key === "fullManagerView" && document.getElementById(`${prefix}-perm-fullManagerView`)?.checked) window.applyPermPreset(prefix, "full_manager"); if (key === "canManageInventory") { const invPerm = document.getElementById(`${prefix}-perm-canManageInventory`), invFlag = document.getElementById(`${prefix}-can-inv`); if (invPerm && invFlag) invFlag.checked = invPerm.checked; } };
+function readPermissionsFromEditor(prefix = "staff") { const perms = {}; PERMISSION_KEYS.forEach(k => { perms[k] = Boolean(document.getElementById(`${prefix}-perm-${k}`)?.checked); }); if (perms.fullManagerView) PERMISSION_KEYS.forEach(k => { perms[k] = true; }); return perms; }
+
+function renderOwnerOverview() {
+  const items = Object.values(state.inventory), totalValue = items.reduce((s, i) => s + (Number(i.qty || 0) * Number(i.cost || 0)), 0), lowStockItems = items.filter(i => Number(i.qty || 0) <= Number(i.minStock || 5));
+  const membersList = Object.values(state.members).filter(m => m.role !== "owner"), activeStaffCount = membersList.filter(m => state.attendance?.[m.uid]?.status === "working").length, pendingTasksCount = Object.values(state.tasks).filter(tk => !tk.done).length, todayKey = getDateKeyFromTs(Date.now());
+  const punctAlerts = membersList.map(m => { const p = evaluatePunctuality(m, computeDaySummary(groupEntriesByDate(state.attendance[m.uid] || {})[todayKey] || []).firstIn, todayKey); return (p.status === "late" || p.status === "early") ? { name: m.name, ...p } : null; }).filter(Boolean);
+  return `<div class="bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white rounded-3xl p-5 shadow-xl"><div class="flex items-start justify-between gap-3"><div><span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/10 text-amber-300 text-[11px] font-bold"><i data-lucide="crown" class="w-3.5 h-3.5"></i>${t("trialActive")}</span><h2 class="text-lg font-extrabold mt-2">${state.meta.storeName}</h2><p class="text-xs text-slate-300 mt-0.5">${state.profile.name}${state.profile.jobTitle ? " • " + state.profile.jobTitle : ""} • ${state.meta.currency}</p></div><button type="button" onclick="copyStoreId()" class="bg-white/10 hover:bg-white/20 px-3 py-2 rounded-2xl text-right transition"><span class="block text-[10px] text-slate-300">Store ID</span><span class="font-mono font-extrabold text-sm tracking-wider text-amber-300">${state.storeId}</span></button></div></div><div class="grid grid-cols-2 gap-3"><button type="button" onclick="switchTab('inventory')" class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm text-start"><div class="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center mb-2"><i data-lucide="boxes" class="w-5 h-5"></i></div><p class="text-xs text-slate-500">${t("totalSkus")}</p><p class="text-xl font-extrabold text-slate-900 mt-0.5">${items.length}</p></button><button type="button" onclick="openStockValueModal()" class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm text-start"><div class="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center mb-2"><i data-lucide="wallet" class="w-5 h-5"></i></div><p class="text-xs text-slate-500">${t("stockValue")}</p><p class="text-lg font-extrabold text-slate-900 mt-0.5 truncate">${formatMoney(totalValue)}</p></button><button type="button" onclick="openActiveStaffModal()" class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm text-start"><div class="w-9 h-9 rounded-xl bg-sky-50 text-sky-600 flex items-center justify-center mb-2"><i data-lucide="user-check" class="w-5 h-5"></i></div><p class="text-xs text-slate-500">${t("activeStaff")}</p><p class="text-xl font-extrabold text-slate-900 mt-0.5" dir="ltr">${activeStaffCount} / ${membersList.length}</p></button><button type="button" onclick="openPendingTasksModal()" class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm text-start"><div class="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center mb-2"><i data-lucide="list-todo" class="w-5 h-5"></i></div><p class="text-xs text-slate-500">${t("pendingTasks")}</p><p class="text-xl font-extrabold text-slate-900 mt-0.5">${pendingTasksCount}</p></button></div>${punctAlerts.length > 0 ? `<div class="bg-white border border-slate-200 rounded-2xl p-3.5 space-y-1.5"><p class="text-xs font-extrabold text-slate-800">تنبيهات الدوام اليوم (${punctAlerts.length})</p><div class="flex flex-wrap gap-1.5">${punctAlerts.map(a => `<span class="px-2.5 py-1 rounded-full text-[11px] font-bold ${a.status === "late" ? "bg-rose-50 text-rose-700" : "bg-sky-50 text-sky-700"}">${a.name}: ${a.label}</span>`).join("")}</div></div>` : ""}${lowStockItems.length > 0 ? `<div class="bg-amber-50 border border-amber-200 rounded-2xl p-4 space-y-2"><div class="flex items-center justify-between"><span class="text-amber-800 font-bold text-xs">${t("lowStock")} (${lowStockItems.length})</span><button type="button" onclick="openRestockListModal()" class="text-[11px] font-extrabold text-amber-900 underline">قائمة التوريد</button></div>${lowStockItems.slice(0, 4).map(item => `<div class="flex items-center justify-between bg-white/80 px-3 py-2 rounded-xl text-xs"><span class="font-bold text-slate-800">${item.name}</span><span class="font-mono font-bold text-rose-600">${item.qty} pcs</span></div>`).join("")}</div>` : ""}<div class="grid grid-cols-2 gap-3">${can("canManageInventory") ? `<button type="button" onclick="openProductModal()" class="p-3.5 rounded-2xl bg-indigo-600 text-white font-bold text-xs">+ ${t("addItem")}</button>` : ""}${can("canManageStaff") ? `<button type="button" onclick="openAddStaffModal()" class="${can("canManageInventory") ? "" : "col-span-2"} p-3.5 rounded-2xl bg-slate-900 text-white font-bold text-xs">+ ${t("addStaff")}</button>` : ""}</div>`;
+}
+window.openStockValueModal = () => { const items = Object.values(state.inventory || {}); openModal(t("stockValue"), `<div class="space-y-3 text-xs"><div class="grid grid-cols-2 gap-2.5"><div class="p-3 rounded-2xl bg-slate-50"><span class="text-slate-400 block">قيمة التكلفة</span><b>${formatMoney(items.reduce((s, i) => s + (Number(i.qty || 0) * Number(i.cost || 0)), 0))}</b></div><div class="p-3 rounded-2xl bg-emerald-50"><span class="text-emerald-700 block">قيمة البيع</span><b>${formatMoney(items.reduce((s, i) => s + (Number(i.qty || 0) * Number(i.sellPrice || i.cost || 0)), 0))}</b></div></div><button type="button" onclick="closeModal(); switchTab('inventory');" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold">فتح المخزون</button></div>`); };
+window.openActiveStaffModal = () => { const members = Object.values(state.members || {}).filter(m => m.role !== "owner"); openModal(t("activeStaff"), `<div class="space-y-2 text-xs">${members.map(m => `<div class="flex items-center justify-between p-3 rounded-2xl bg-slate-50"><span class="font-bold">${m.name}</span><span class="font-bold">${state.attendance?.[m.uid]?.status === "working" ? t("onShift") : state.attendance?.[m.uid]?.status === "break" ? t("onBreak") : t("offShift")}</span></div>`).join("")}</div>`); };
+window.openPendingTasksModal = () => { const tasks = Object.entries(state.tasks || {}).map(([id, v]) => ({ id, ...v })).filter(tk => !tk.done); openModal(`${t("pendingTasks")} (${tasks.length})`, `<div class="space-y-2 text-xs">${tasks.map(tk => `<div class="p-3 rounded-2xl bg-slate-50 flex items-center justify-between gap-2"><span class="font-bold">${tk.title}</span><button type="button" onclick="toggleTask('${tk.id}', true).then(() => openPendingTasksModal());" class="px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white font-bold">${t("markDone")}</button></div>`).join("")}</div>`); };
+
+function renderSubscriptionsSection() {
+  if (!isStoreOwner()) return `<div class="bg-white rounded-3xl p-8 text-center text-xs text-rose-600 font-bold">إدارة الاشتراكات مخصصة لمالك المتجر فقط</div>`;
+  const plan = state.meta?.plan || "trial", staffLimit = getStaffLimitByPlan(state.meta || {}), staffCount = getStaffCount();
+  return `<div class="bg-white rounded-3xl border border-slate-100 p-5 shadow-sm space-y-3"><div class="flex items-center justify-between"><h3 class="text-sm font-extrabold">${t("navSubscriptions")}</h3><span class="px-3 py-1 rounded-full text-xs font-bold bg-indigo-50 text-indigo-700 uppercase">${plan}</span></div><p class="text-xs text-slate-600">Store ID: <span class="font-mono">${state.storeId}</span> • الموظفون: ${staffLimit >= 9999 ? "غير محدود" : `${staffCount} / ${staffLimit}`}</p><div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">${BILLING_CONFIG.plans.map(p => `<div class="p-3.5 rounded-2xl border border-slate-200 bg-slate-50/50 space-y-2"><p class="text-xs font-extrabold">${state.lang === "ar" ? p.nameAr : p.nameEn}</p><button type="button" onclick="prepareSubscriptionPlan('${p.id}')" class="w-full py-2 rounded-xl bg-indigo-600 text-white text-[11px] font-extrabold">اختيار</button></div>`).join("")}</div></div>`;
+}
+window.prepareSubscriptionPlan = async planId => { if (!isStoreOwner()) return; const planObj = BILLING_CONFIG.plans.find(p => p.id === planId); if (!planObj) return; setLoading(true); try { await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { pendingPlan: planObj.id, pendingStaffLimit: planObj.staffLimit, billingProvider: BILLING_CONFIG.provider, updatedAt: Date.now() })); showToast("تم حفظ اختيار الباقة.", "info"); } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); } };
+
+function renderLogsSection() {
+  if (!can("canViewLogs")) return `<div class="bg-white rounded-3xl p-8 text-center text-xs text-rose-600 font-bold">لا تملك صلاحية عرض الحركات</div>`;
+  const list = Object.values(state.logs).sort((a, b) => (b.ts || 0) - (a.ts || 0)), audits = Object.values(state.auditLogs || {}).sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, 15);
+  return `<div class="space-y-2">${list.map(l => `<div class="bg-white rounded-2xl p-3.5 border border-slate-100 flex justify-between text-xs"><span><b>${l.itemName || ""}</b> • ${l.note || ""}</span><span class="text-slate-400 font-mono">${formatTimeAMPM(l.ts)}</span></div>`).join("")}</div>${audits.length ? `<div class="bg-white rounded-3xl p-4 border border-slate-100 space-y-2"><h3 class="text-xs font-extrabold">سجل التدقيق</h3>${audits.map(a => `<div class="p-2.5 rounded-xl bg-slate-50 flex justify-between text-[11px]"><span><b>${a.byName || ""}</b> • ${a.action}</span><span class="text-slate-400 font-mono">${formatTimeAMPM(a.ts)}</span></div>`).join("")}</div>` : ""}`;
+}
+
+function renderStaffAndTasksOwner() {
+  const members = Object.values(state.members || {}), staffLimit = getStaffLimitByPlan(state.meta || {}), staffCount = getStaffCount();
+  return `<div class="bg-white rounded-3xl p-4 border border-slate-100 space-y-3"><div class="flex items-center justify-between gap-2 flex-wrap"><div><h3 class="font-extrabold text-xs">${t("navStaff")} (${members.length})</h3><p class="text-[10px] text-slate-500">حد الموظفين: ${staffLimit >= 9999 ? "غير محدود" : `${staffCount} / ${staffLimit}`}</p></div><div class="flex items-center gap-1.5 flex-wrap">${can("canManageSettings") ? `<button type="button" onclick="openGeoFenceModal()" class="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold">موقع GPS</button>` : ""}${can("canViewPayroll") ? `<button type="button" onclick="openExportPayrollModal()" class="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold">تصدير الرواتب</button>` : ""}${can("canManageStaff") ? `<button type="button" onclick="openAddStaffModal()" class="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-bold">+ ${t("addStaff")}</button>` : ""}</div></div><div class="space-y-2">${members.map(m => { const isOwnerRow = m.role === "owner", sum = computeTimesheetSummary(state.attendance[m.uid] || {}), safeName = (m.name || "").replace(/'/g, "\\'"); return `<div class="p-3 rounded-2xl bg-slate-50 border border-slate-100 flex items-center justify-between gap-2"><div class="min-w-0"><p class="font-bold text-xs text-slate-900 truncate">${m.name}</p><p class="text-[11px] text-slate-500 font-mono">${isOwnerRow ? "مالك المتجر" : `Total: ${formatHM(sum.netWorkedSec)}`}</p></div><div class="flex items-center gap-1.5">${!isOwnerRow && can("canViewPayroll") ? `<button type="button" onclick="openStaffSalaryCalcModal('${m.uid}', '${safeName}')" class="px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white text-[11px] font-bold">الراتب</button>` : ""}${!isOwnerRow && can("canViewTimesheets") ? `<button type="button" onclick="openTimesheetModal('${m.uid}', '${safeName}')" class="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-[11px] font-bold">Timesheet</button>` : ""}${!isOwnerRow && can("canManageStaff") ? `<button type="button" onclick="openEditStaffModal('${m.uid}')" class="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 text-[11px] font-bold">تعديل</button>` : ""}</div></div>`; }).join("")}</div></div>`;
+}
+
+function renderSettingsSection(canManageCfg) {
+  const ownerStore = isStoreOwner();
+  return `<div class="bg-white rounded-3xl p-4 border border-slate-100 space-y-2.5 text-xs"><h3 class="font-extrabold text-sm">${t("navSettings")}</h3><p><b>Name:</b> ${state.profile?.name}</p><p><b>Store ID:</b> <span class="font-mono">${state.storeId}</span></p>${canManageCfg ? `<div class="grid grid-cols-2 gap-2"><button type="button" onclick="openGeoFenceModal()" class="py-2.5 rounded-2xl bg-slate-900 text-white font-bold">موقع GPS</button><button type="button" onclick="enableBrowserNotifications()" class="py-2.5 rounded-2xl bg-indigo-600 text-white font-bold">الإشعارات</button><button type="button" onclick="exportStoreBackupJson()" class="py-2.5 rounded-2xl bg-emerald-50 text-emerald-700 font-bold">نسخة JSON</button><label class="py-2.5 rounded-2xl bg-amber-50 text-amber-800 font-bold text-center cursor-pointer">استعادة JSON<input type="file" accept=".json,application/json" onchange="importStoreBackupJson(this.files[0]); this.value='';" class="hidden" /></label></div>` : ""}<button type="button" onclick="openMyInfoModal()" class="w-full py-3 rounded-2xl bg-indigo-50 text-indigo-700 font-bold">معلوماتي</button><button type="button" onclick="handleLogout()" class="w-full py-3 rounded-2xl bg-slate-100 text-slate-700 font-bold">${t("logoutBtn")}</button>${ownerStore ? `<button type="button" onclick="confirmDeleteAccount()" class="w-full py-3 rounded-2xl bg-rose-50 text-rose-600 font-bold">${t("deleteAccount")}</button>` : ""}</div>`;
+}
+
+window.exportStoreBackupJson = () => { if (!can("canManageSettings")) return; const url = URL.createObjectURL(new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), storeId: state.storeId, meta: state.meta, inventory: state.inventory, tasks: state.tasks, leaveRequests: state.leaveRequests, logs: state.logs, auditLogs: state.auditLogs }, null, 2)], { type: "application/json" })); const a = document.createElement("a"); a.href = url; a.download = `backup_${state.storeId}.json`; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url); showToast("تم تنزيل نسخة احتياطية JSON", "success"); };
+window.importStoreBackupJson = async file => { if (!can("canManageSettings") || !file) return; try { const parsed = JSON.parse(await file.text()); setLoading(true, "جاري استعادة النسخة الاحتياطية..."); if (parsed.inventory) await set(ref(db, `commercial_stores/${state.storeId}/inventory`), parsed.inventory); if (parsed.tasks) await set(ref(db, `commercial_stores/${state.storeId}/tasks`), parsed.tasks); await writeAuditLog("backup_restore", state.storeId, file.name); showToast("تم استعادة النسخة الاحتياطية", "success"); } catch (err) { showToast(formatErr(err, "ملف JSON غير صالح"), "error"); } finally { setLoading(false); } };
+window.enableBrowserNotifications = async () => { if (!("Notification" in window)) return showToast("المتصفح لا يدعم الإشعارات", "error"); if ((await Notification.requestPermission()) !== "granted") return showToast("لم يتم منح صلاحية الإشعارات", "error"); await update(ref(db, `commercial_stores/${state.storeId}/meta`), { notificationsEnabled: true }); showToast("تم تفعيل إشعارات المتصفح", "success"); renderApp(); };
+
+window.openAddStaffModal = () => { if (!can("canManageStaff")) return showToast("لا تملك صلاحية إضافة الموظفين", "error"); if (getStaffCount() >= getStaffLimitByPlan(state.meta || {})) return showToast("تم الوصول للحد الأقصى للموظفين", "error"); openModal(t("addStaff"), `<form onsubmit="createStaffAccount(event)" class="space-y-3 text-xs"><input type="text" id="staff-name" required placeholder="اسم الموظف" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="text" id="staff-job-title" placeholder="${t("jobTitlePlaceholder")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="email" id="staff-email" required placeholder="staff@store.com" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="password" id="staff-password" required minlength="6" placeholder="كلمة مرور" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><div class="grid grid-cols-2 gap-2.5"><select id="staff-pay-type" class="px-3 py-2.5 rounded-xl border border-slate-200 bg-white"><option value="monthly">شهري</option><option value="weekly">أسبوعي</option><option value="hourly">بالساعة</option></select><input type="number" step="0.01" id="staff-pay-rate" value="0" class="px-3 py-2.5 rounded-xl border border-slate-200" /></div><div class="grid grid-cols-2 gap-2.5"><input type="time" id="staff-shift-start" value="09:00" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="number" min="0" max="120" id="staff-grace-min" value="10" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div class="grid grid-cols-3 gap-2"><select id="staff-leave-mode" class="px-2 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="monthly">شهري</option><option value="annual">سنوي</option></select><input type="number" step="0.5" min="0" id="staff-leave-allow" value="0" class="px-2 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="number" step="0.5" min="0" id="staff-leave-used" value="0" class="px-2 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><label class="flex items-center justify-between p-3 rounded-xl bg-slate-50 font-bold"><span>السماح بدخول المخزون</span><input type="checkbox" id="staff-can-inv" class="w-4 h-4 accent-indigo-600" /></label>${renderPermissionsEditorHtml("staff", buildPermissionsPreset("basic", false))}<button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">إنشاء حساب الموظف</button></form>`); };
+window.createStaffAccount = async e => { e.preventDefault(); if (!can("canManageStaff")) return; const name = document.getElementById("staff-name").value.trim(), jobTitle = document.getElementById("staff-job-title").value.trim() || t("staffRole"), email = document.getElementById("staff-email").value.trim(), permissions = readPermissionsFromEditor("staff"); if (document.getElementById("staff-can-inv").checked) permissions.canManageInventory = true; const leaveMode = document.getElementById("staff-leave-mode").value, leaveAllow = Number(document.getElementById("staff-leave-allow").value || 0), leaveUsed = Number(document.getElementById("staff-leave-used").value || 0); setLoading(true, "جاري إنشاء حساب الموظف..."); try { const cred = await withTimeout(createUserWithEmailAndPassword(secondaryAuth, email, document.getElementById("staff-password").value), 25000); await withTimeout(set(ref(db, `commercial_stores/${state.storeId}/members/${cred.user.uid}`), { uid: cred.user.uid, name, jobTitle, email, role: "staff", status: "active", canAccessInventory: Boolean(permissions.canManageInventory), permissions, payType: document.getElementById("staff-pay-type").value, payRate: Number(document.getElementById("staff-pay-rate").value || 0), shiftStart: document.getElementById("staff-shift-start")?.value || "09:00", graceMinutes: Math.max(0, Number(document.getElementById("staff-grace-min")?.value ?? 10)), leaveConfig: { mode: leaveMode, monthlyAllowance: leaveMode === "monthly" ? leaveAllow : 0, monthlyUsed: leaveMode === "monthly" ? leaveUsed : 0, annualAllowance: leaveMode === "annual" ? leaveAllow : 0, annualUsed: leaveMode === "annual" ? leaveUsed : 0 }, createdAt: Date.now() }), 25000); await signOut(secondaryAuth); await writeAuditLog("staff_add", name, jobTitle); closeModal(); showToast("تم إنشاء حساب الموظف بنجاح", "success"); } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); } };
+window.openEditStaffModal = uid => { if (!can("canManageStaff")) return showToast("لا تملك صلاحية تعديل الموظفين", "error"); const m = state.members?.[uid]; if (!m || m.role === "owner") return; const leave = getLeaveInfo(m), perms = normalizeMemberPermissions(m); openModal(`تعديل الموظف — ${m.name}`, `<form onsubmit="saveStaffEdit(event, '${uid}')" class="space-y-3 text-xs"><input type="text" id="edit-staff-name" value="${(m.name || "").replace(/"/g, "&quot;")}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="text" id="edit-staff-job-title" value="${(m.jobTitle || "").replace(/"/g, "&quot;")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><div class="grid grid-cols-2 gap-2.5"><select id="edit-staff-pay-type" class="px-3 py-2.5 rounded-xl border border-slate-200 bg-white"><option value="monthly" ${(m.payType || "monthly") === "monthly" ? "selected" : ""}>شهري</option><option value="weekly" ${m.payType === "weekly" ? "selected" : ""}>أسبوعي</option><option value="hourly" ${m.payType === "hourly" ? "selected" : ""}>بالساعة</option></select><input type="number" step="0.01" id="edit-staff-pay-rate" value="${Number(m.payRate || 0)}" class="px-3 py-2.5 rounded-xl border border-slate-200" /></div><div class="grid grid-cols-2 gap-2.5"><input type="time" id="edit-staff-shift-start" value="${m.shiftStart || "09:00"}" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="number" min="0" max="120" id="edit-staff-grace-min" value="${Number(m.graceMinutes ?? 10)}" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div class="grid grid-cols-3 gap-2"><select id="edit-staff-leave-mode" class="px-2 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="monthly" ${leave.mode === "monthly" ? "selected" : ""}>شهري</option><option value="annual" ${leave.mode === "annual" ? "selected" : ""}>سنوي</option></select><input type="number" step="0.5" min="0" id="edit-staff-leave-allow" value="${leave.allowance}" class="px-2 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="number" step="0.5" min="0" id="edit-staff-leave-used" value="${leave.used}" class="px-2 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><label class="flex items-center justify-between p-3 rounded-xl bg-slate-50 font-bold"><span>السماح بدخول المخزون</span><input type="checkbox" id="edit-staff-can-inv" ${perms.canManageInventory ? "checked" : ""} class="w-4 h-4 accent-indigo-600" /></label>${renderPermissionsEditorHtml("edit-staff", perms)}<button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">حفظ التعديلات</button></form>`); };
+window.saveStaffEdit = async (e, uid) => { e.preventDefault(); if (!can("canManageStaff")) return; const m = state.members?.[uid]; if (!m || m.role === "owner") return; const name = document.getElementById("edit-staff-name").value.trim(), jobTitle = document.getElementById("edit-staff-job-title").value.trim(), permissions = readPermissionsFromEditor("edit-staff"); if (document.getElementById("edit-staff-can-inv").checked) permissions.canManageInventory = true; const prevLeave = getLeaveInfo(m), leaveMode = document.getElementById("edit-staff-leave-mode").value, leaveAllow = Number(document.getElementById("edit-staff-leave-allow").value || 0), leaveUsed = Number(document.getElementById("edit-staff-leave-used").value || 0); setLoading(true); try { await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), { name, jobTitle, payType: document.getElementById("edit-staff-pay-type").value, payRate: Number(document.getElementById("edit-staff-pay-rate").value || 0), canAccessInventory: Boolean(permissions.canManageInventory), permissions, shiftStart: document.getElementById("edit-staff-shift-start")?.value || "09:00", graceMinutes: Math.max(0, Number(document.getElementById("edit-staff-grace-min")?.value ?? 10)), leaveConfig: { mode: leaveMode, monthlyAllowance: leaveMode === "monthly" ? leaveAllow : prevLeave.monthlyAllowance, monthlyUsed: leaveMode === "monthly" ? leaveUsed : prevLeave.monthlyUsed, annualAllowance: leaveMode === "annual" ? leaveAllow : prevLeave.annualAllowance, annualUsed: leaveMode === "annual" ? leaveUsed : prevLeave.annualUsed } })); await writeAuditLog("staff_edit", name, permissions.fullManagerView ? "fullManagerView" : jobTitle); closeModal(); showToast("تم تحديث بيانات وصلاحيات الموظف", "success"); } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); } };
+window.confirmDeleteAccount = () => { if (!isStoreOwner()) return; openModal(t("deleteAccount"), `<div class="space-y-4"><p class="text-xs text-rose-700 font-bold">سيتم حذف الحساب والبيانات نهائياً.</p><button type="button" onclick="executeDeleteAccount()" class="w-full py-3 rounded-2xl bg-rose-600 text-white font-bold text-sm">تأكيد الحذف النهائي</button></div>`); };
+window.executeDeleteAccount = async () => { if (!isStoreOwner()) return; const user = auth.currentUser; if (!user) return; setLoading(true); try { detachListeners(); await withTimeout(remove(ref(db, `commercial_stores/${state.storeId}`)), 25000); await withTimeout(deleteUser(user), 25000); localStorage.removeItem("almudeer_store_id"); closeModal(); document.getElementById("app-shell").classList.add("hidden"); document.getElementById("auth-screen").classList.remove("hidden"); showToast("تم حذف الحساب نهائياً", "info"); } catch (err) { showToast(formatErr(err, "أعد تسجيل الدخول ثم حاول"), "error"); } finally { setLoading(false); } };
+
+function renderApp() {
+  const ownerStore = isStoreOwner(), mgrMode = hasManagerAccess(), canManageInv = can("canManageInventory"), canViewInv = hasInventoryAccess(), canViewTimesheets = can("canViewTimesheets"), canManageStaff = can("canManageStaff"), canViewPayroll = can("canViewPayroll"), canViewLogs = can("canViewLogs"), canManageCfg = can("canManageSettings");
+  document.getElementById("header-store-name").textContent = state.meta?.storeName || state.storeId;
+  document.getElementById("header-store-id").textContent = state.storeId;
+  document.getElementById("header-role-badge").textContent = ownerStore ? t("ownerRole") : (mgrMode ? t("managerAccessRole") : t("staffRole"));
+  syncDrawerPermissions();
+  const navItems = mgrMode ? [{ id: "overview", label: t("navOverview"), icon: "layout-dashboard" }, ...(canViewInv ? [{ id: "inventory", label: t("navInventory"), icon: "boxes" }] : []), ...(canViewTimesheets ? [{ id: "timesheets", label: t("navTimesheets"), icon: "clock" }] : []), ...(canManageStaff || canViewPayroll ? [{ id: "staff", label: t("navStaff"), icon: "users" }] : [])] : [{ id: "shift", label: t("navShift"), icon: "clock" }, ...(canViewInv ? [{ id: "inventory", label: t("navInventory"), icon: "boxes" }] : []), { id: "tasks", label: t("navTasks"), icon: "check-square" }];
+  document.getElementById("bottom-nav-items").innerHTML = navItems.map(n => `<button type="button" onclick="switchTab('${n.id}')" class="flex flex-col items-center gap-0.5 py-1.5 px-3 rounded-2xl text-[11px] font-bold transition ${state.activeTab === n.id ? "text-indigo-600 bg-indigo-50" : "text-slate-500"}"><i data-lucide="${n.icon}" class="w-4 h-4"></i><span>${n.label}</span></button>`).join("");
+  const main = document.getElementById("main-content");
+  if (state.activeTab === "overview") main.innerHTML = mgrMode ? renderOwnerOverview() : attendanceMod.renderEmployeeShiftTab();
+  else if (state.activeTab === "inventory") main.innerHTML = canViewInv ? inventoryMod.renderInventorySection(canManageInv) : attendanceMod.renderEmployeeShiftTab();
+  else if (state.activeTab === "timesheets") main.innerHTML = canViewTimesheets ? attendanceMod.renderTimesheetsTabOwner() : attendanceMod.renderEmployeeShiftTab();
+  else if (state.activeTab === "staff") main.innerHTML = (canManageStaff || canViewPayroll) ? renderStaffAndTasksOwner() : attendanceMod.renderEmployeeShiftTab();
+  else if (state.activeTab === "logs") main.innerHTML = canViewLogs ? renderLogsSection() : attendanceMod.renderEmployeeShiftTab();
+  else if (state.activeTab === "subscriptions") main.innerHTML = ownerStore ? renderSubscriptionsSection() : attendanceMod.renderEmployeeShiftTab();
+  else if (state.activeTab === "settings") main.innerHTML = renderSettingsSection(canManageCfg);
+  else if (state.activeTab === "shift") main.innerHTML = ownerStore ? renderOwnerOverview() : attendanceMod.renderEmployeeShiftTab();
+  else if (state.activeTab === "tasks") main.innerHTML = `<div id="tasks-host">${tasksLeaveMod.renderTasksSection(mgrMode)}</div>`;
+  const strip = document.getElementById("last-7-days-strip"); if (strip && shiftStripScrollLeft > 0) strip.scrollLeft = shiftStripScrollLeft;
+  lucide.createIcons();
+}
+
+setInterval(() => { if (!state.profile || isStoreOwner()) return; if (state.activeTab === "shift" && Date.now() > shiftUserInteractingUntil) attendanceMod.syncShiftTimerOnly(); }, 1000);
+populateCurrencies(); setLanguage(state.lang);
+onAuthStateChanged(auth, async user => { if (user && state.storeId) { try { await bootWorkspace(user.uid, state.storeId); } catch (_) { document.getElementById("auth-screen").classList.remove("hidden"); } } });
