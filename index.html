@@ -518,21 +518,33 @@
       expandedInventoryId: null,
       listeners: []
     };
+    window.state = state;
 
     let shiftStripScrollLeft = 0;
     let shiftUserInteractingUntil = 0;
     let barcodeStream = null;
     let barcodeScanTimer = null;
     let zxingReader = null;
+    let isStoppingBarcode = false;
 
     function stopBarcodeScanner() {
-      if (barcodeScanTimer) { clearInterval(barcodeScanTimer); barcodeScanTimer = null; }
-      if (zxingReader) {
-        try { zxingReader.reset(); } catch (_) {}
-        zxingReader = null;
+      if (isStoppingBarcode) return;
+      isStoppingBarcode = true;
+      try {
+        if (barcodeScanTimer) { clearInterval(barcodeScanTimer); barcodeScanTimer = null; }
+        if (zxingReader) {
+          try { zxingReader.reset(); } catch (_) {}
+          zxingReader = null;
+        }
+        if (barcodeStream) {
+          barcodeStream.getTracks().forEach(tr => { try { tr.stop(); } catch (_) {} });
+          barcodeStream = null;
+        }
+      } finally {
+        isStoppingBarcode = false;
       }
-      if (barcodeStream) { barcodeStream.getTracks().forEach(tr => tr.stop()); barcodeStream = null; }
     }
+    window.__appStopBarcode = stopBarcodeScanner;
 
     function getStaffLimitByPlan(meta = {}) {
       if (typeof meta.staffLimit === "number") return meta.staffLimit;
@@ -577,6 +589,7 @@
       container.appendChild(el);
       setTimeout(() => { el.style.opacity = "0"; setTimeout(() => el.remove(), 300); }, 3600);
     }
+    window.showToast = showToast;
 
     function maybeNotify(title, body) {
       if (state.meta?.notificationsEnabled && "Notification" in window && Notification.permission === "granted") {
@@ -600,6 +613,7 @@
       overlay.classList.toggle("hidden", !show);
       overlay.classList.toggle("flex", show);
     }
+    window.setLoading = setLoading;
 
     let drawerCloseTimer = null;
 
@@ -821,6 +835,8 @@
       document.documentElement.dir = isAr ? "rtl" : "ltr";
       document.body.classList.toggle("font-ar", isAr);
       document.body.classList.toggle("font-en", !isAr);
+
+      shiftStripScrollLeft = 0;
 
       const drawer = document.getElementById("side-drawer");
       if (drawer) {
@@ -2248,7 +2264,7 @@
                   ${tk.dueDate ? `<span class="text-[10px] font-mono text-indigo-700 ms-1">• ${tk.dueDate}</span>` : ""}
                 </div>
                 <div class="flex items-center gap-1.5 shrink-0">
-                  <button type="button" onclick="toggleTask('${tk.id}', true); openPendingTasksModal();" class="px-2.5 py-1.5 rounded-xl bg-white border border-emerald-600 text-emerald-700 hover:bg-emerald-50 text-[11px] font-bold">${t("markDone")}</button>
+                  <button type="button" onclick="toggleTask('${tk.id}', true).then(() => openPendingTasksModal());" class="px-2.5 py-1.5 rounded-xl bg-white border border-emerald-600 text-emerald-700 hover:bg-emerald-50 text-[11px] font-bold">${t("markDone")}</button>
                   <button type="button" onclick="closeModal(); openEditTaskModal('${tk.id}');" class="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 text-[11px] font-bold">${t("editTask")}</button>
                   <button type="button" onclick="deleteTask('${tk.id}').then(() => openPendingTasksModal());" class="px-2.5 py-1.5 rounded-xl bg-rose-50 text-rose-600 text-[11px] font-bold">${t("deleteTask")}</button>
                 </div>
@@ -3562,20 +3578,20 @@
             </div>
           ` : `
             <div class="pt-2 border-t border-slate-100">
-              <button type="button" onclick="openMyInfoModal()" class="w-full py-2.5 rounded-2xl bg-slate-100 text-slate-800 font-bold">عرض معلومات حسابي / تغيير كلمة السر</button>
+              <button type="button" onclick="openMyInfoModal()" class="w-full py-2.5 rounded-2xl bg-slate-100 text-slate-800 font-bold">معلوماتي وتغيير كلمة السر</button>
             </div>
           `}
+          ${ownerStore ? `<button type="button" onclick="handleDeleteAccount()" class="w-full py-3 rounded-2xl bg-rose-600 text-white font-bold text-sm mt-2">${t("deleteAccount")}</button>` : ""}
         </div>
-        ${ownerStore ? `<button type="button" onclick="handleDeleteAccount()" class="w-full py-3.5 rounded-2xl bg-rose-600 text-white font-bold text-xs">${t("deleteAccount")}</button>` : ""}
       `;
     }
 
     window.openAddStaffModal = function() {
-      if (!can("canManageStaff")) return showToast("لا تملك صلاحية إضافة الموظفين", "error");
+      if (!can("canManageStaff")) return showToast("لا تملك صلاحية إضافة موظفين", "error");
       const staffLimit = getStaffLimitByPlan(state.meta || {});
       const staffCount = getStaffCount();
       if (staffCount >= staffLimit) {
-        return showToast(`تم الوصول للحد الأقصى للموظفين في باقتك (${staffLimit}).`, "error");
+        return showToast(`تم الوصول للحد الأقصى للموظفين في باقتك (${staffLimit}). اذهب إلى الاشتراكات لزيادة العدد.`, "error");
       }
       openModal(t("addStaff"), `
         <form onsubmit="createStaffAccount(event)" class="space-y-3 text-xs">
@@ -3584,24 +3600,28 @@
             <input type="text" id="staff-job-title" placeholder="${t("jobTitlePlaceholder")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
           </div>
           <input type="email" id="staff-email" required placeholder="البريد الإلكتروني" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
-          <input type="password" id="staff-password" required minlength="6" placeholder="كلمة السر (6 أحرف+)" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+          <input type="password" id="staff-password" required minlength="6" placeholder="كلمة المرور (6 أحرف+)" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
           <div class="grid grid-cols-2 gap-2.5">
-            <div><label class="block font-bold mb-1">نوع الأجر</label><select id="staff-pay-type" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white"><option value="hourly">بالساعة</option><option value="monthly" selected>شهري</option><option value="weekly">أسبوعي</option></select></div>
-            <div><label class="block font-bold mb-1">قيمة الأجر</label><input type="number" step="0.01" id="staff-pay-rate" value="0" class="w-full px-3 py-2.5 rounded-xl border border-slate-200" /></div>
+            <select id="staff-pay-type" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white"><option value="monthly">شهري</option><option value="hourly">بالساعة</option><option value="weekly">أسبوعي</option></select>
+            <input type="number" step="0.01" id="staff-pay-rate" value="0" placeholder="الأجر" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
           </div>
           <div class="grid grid-cols-2 gap-2.5">
-            <div><label class="block font-bold mb-1">بداية الوردية</label><input type="time" id="staff-shift-start" value="09:00" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
-            <div><label class="block font-bold mb-1">سماح التأخير (د)</label><input type="number" min="0" id="staff-grace-min" value="10" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
+            <div><label class="block font-bold mb-1">بداية الوردية</label><input type="time" id="staff-shift-start" value="09:00" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
+            <div><label class="block font-bold mb-1">سماح التأخير (دقيقة)</label><input type="number" min="0" max="120" id="staff-grace-min" value="10" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
           </div>
-          <div class="grid grid-cols-2 gap-2.5">
-            <div><label class="block font-bold mb-1">نظام العطل</label><select id="staff-leave-mode" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white"><option value="monthly" selected>شهرية</option><option value="annual">سنوية</option></select></div>
-            <div><label class="block font-bold mb-1">رصيد العطل (أيام)</label><input type="number" step="0.5" min="0" id="staff-leave-allowance" value="0" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
+          <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+            <p class="font-extrabold text-slate-800">رصيد العطل</p>
+            <div class="grid grid-cols-3 gap-2">
+              <select id="staff-leave-mode" class="px-2 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="monthly">شهري</option><option value="annual">سنوي</option></select>
+              <input type="number" step="0.5" id="staff-leave-monthly" value="2" placeholder="شهري" class="px-2.5 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" />
+              <input type="number" step="0.5" id="staff-leave-annual" value="14" placeholder="سنوي" class="px-2.5 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" />
+            </div>
           </div>
+          ${renderPermissionsEditorHtml("staff", buildPermissionsPreset("basic", false))}
           <label class="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200 font-bold">
-            <span>السماح بدخول المخزون</span>
+            <span>السماح بالدخول للمخزون</span>
             <input type="checkbox" id="staff-can-inv" class="w-4 h-4 accent-indigo-600" />
           </label>
-          ${renderPermissionsEditorHtml("add-staff", buildPermissionsPreset("basic", false))}
           <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">إنشاء حساب الموظف</button>
         </form>
       `);
@@ -3611,27 +3631,23 @@
       e.preventDefault();
       if (!can("canManageStaff")) return;
       const staffLimit = getStaffLimitByPlan(state.meta || {});
-      if (getStaffCount() >= staffLimit) {
-        return showToast(`تم الوصول للحد الأقصى للموظفين (${staffLimit}).`, "error");
-      }
+      if (getStaffCount() >= staffLimit) return showToast(`تم الوصول للحد الأقصى للموظفين (${staffLimit}).`, "error");
       const name = document.getElementById("staff-name").value.trim();
-      const jobTitle = document.getElementById("staff-job-title")?.value?.trim() || "";
+      const jobTitle = document.getElementById("staff-job-title").value.trim() || t("staffRole");
       const email = document.getElementById("staff-email").value.trim();
       const password = document.getElementById("staff-password").value;
+      const perms = readPermissionsFromEditor("staff");
+      const canAccessInventory = perms.canManageInventory || document.getElementById("staff-can-inv").checked;
+      perms.canManageInventory = canAccessInventory;
       const payType = document.getElementById("staff-pay-type").value;
       const payRate = Number(document.getElementById("staff-pay-rate").value || 0);
       const shiftStart = document.getElementById("staff-shift-start")?.value || "09:00";
-      const graceMinutes = Math.max(0, Number(document.getElementById("staff-grace-min")?.value || 10));
-      const leaveMode = document.getElementById("staff-leave-mode")?.value || "monthly";
-      const leaveAllowance = Math.max(0, Number(document.getElementById("staff-leave-allowance")?.value || 0));
-      const permissions = readPermissionsFromEditor("add-staff");
-      const canAccessInventory = Boolean(document.getElementById("staff-can-inv").checked || permissions.canManageInventory);
-      permissions.canManageInventory = canAccessInventory;
+      const graceMinutes = Number(document.getElementById("staff-grace-min")?.value ?? 10);
       const leaveConfig = {
-        mode: leaveMode,
-        monthlyAllowance: leaveMode === "monthly" ? leaveAllowance : 0,
+        mode: document.getElementById("staff-leave-mode")?.value || "monthly",
+        monthlyAllowance: Number(document.getElementById("staff-leave-monthly")?.value || 0),
         monthlyUsed: 0,
-        annualAllowance: leaveMode === "annual" ? leaveAllowance : 0,
+        annualAllowance: Number(document.getElementById("staff-leave-annual")?.value || 0),
         annualUsed: 0
       };
 
@@ -3640,44 +3656,48 @@
         const cred = await withTimeout(createUserWithEmailAndPassword(secondaryAuth, email, password), 25000);
         const uid = cred.user.uid;
         await withTimeout(set(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), {
-          uid, name, jobTitle, email, role: "staff", status: "active", canAccessInventory,
-          permissions, payType, payRate, shiftStart, graceMinutes, leaveConfig, createdAt: Date.now()
+          uid, name, jobTitle, email, role: "staff", status: "active", canAccessInventory, permissions: perms,
+          payType, payRate, shiftStart, graceMinutes, leaveConfig, createdAt: Date.now()
         }), 25000);
-        await writeAuditLog("staff_add", name, permissions.fullManagerView ? "Full Manager Access" : "Staff");
+        await writeAuditLog("staff_add", name, `${jobTitle} • ${email}`);
         await signOut(secondaryAuth);
-        closeModal(); showToast(`تمت إضافة ${name}`, "success");
+        closeModal(); showToast("تم إنشاء حساب الموظف بنجاح", "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
     window.openEditStaffModal = function(uid) {
       if (!can("canManageStaff")) return showToast("لا تملك صلاحية تعديل الموظفين", "error");
-      const m = state.members[uid]; if (!m) return;
+      const m = state.members?.[uid]; if (!m || m.role === "owner") return;
       const leave = getLeaveInfo(m);
       const perms = normalizeMemberPermissions(m);
-      openModal(`تعديل — ${m.name}`, `
+      openModal(`تعديل الموظف — ${m.name}`, `
         <form onsubmit="saveStaffEdit(event, '${uid}')" class="space-y-3 text-xs">
           <div class="grid grid-cols-2 gap-2.5">
-            <input type="text" id="edit-staff-name" value="${m.name}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
-            <input type="text" id="edit-staff-job-title" value="${m.jobTitle || ""}" placeholder="${t("jobTitlePlaceholder")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+            <div><label class="block font-bold text-slate-700 mb-1">اسم الموظف</label><input type="text" id="edit-staff-name" value="${(m.name || "").replace(/"/g, "&quot;")}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /></div>
+            <div><label class="block font-bold text-slate-700 mb-1">${t("jobTitleLabel")}</label><input type="text" id="edit-staff-job-title" value="${(m.jobTitle || "").replace(/"/g, "&quot;")}" placeholder="${t("jobTitlePlaceholder")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /></div>
           </div>
           <div class="grid grid-cols-2 gap-2.5">
-            <div><label class="block font-bold mb-1">نوع الأجر</label><select id="edit-staff-pay-type" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white"><option value="hourly" ${m.payType === "hourly" ? "selected" : ""}>بالساعة</option><option value="monthly" ${m.payType === "monthly" ? "selected" : ""}>شهري</option><option value="weekly" ${m.payType === "weekly" ? "selected" : ""}>أسبوعي</option></select></div>
-            <div><label class="block font-bold mb-1">قيمة الأجر</label><input type="number" step="0.01" id="edit-staff-pay-rate" value="${m.payRate || 0}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200" /></div>
+            <div><label class="block font-bold text-slate-700 mb-1">نوع الأجر</label><select id="edit-staff-pay-type" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white"><option value="monthly" ${(m.payType || "monthly") === "monthly" ? "selected" : ""}>شهري</option><option value="hourly" ${m.payType === "hourly" ? "selected" : ""}>بالساعة</option><option value="weekly" ${m.payType === "weekly" ? "selected" : ""}>أسبوعي</option></select></div>
+            <div><label class="block font-bold text-slate-700 mb-1">قيمة الأجر</label><input type="number" step="0.01" id="edit-staff-pay-rate" value="${Number(m.payRate || 0)}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /></div>
           </div>
           <div class="grid grid-cols-2 gap-2.5">
-            <div><label class="block font-bold mb-1">بداية الوردية</label><input type="time" id="edit-staff-shift-start" value="${m.shiftStart || "09:00"}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
-            <div><label class="block font-bold mb-1">سماح التأخير (د)</label><input type="number" min="0" id="edit-staff-grace-min" value="${m.graceMinutes ?? 10}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
+            <div><label class="block font-bold mb-1">بداية الوردية</label><input type="time" id="edit-staff-shift-start" value="${m.shiftStart || "09:00"}" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
+            <div><label class="block font-bold mb-1">سماح التأخير (دقيقة)</label><input type="number" min="0" max="120" id="edit-staff-grace-min" value="${Number(m.graceMinutes ?? 10)}" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
           </div>
-          <div class="grid grid-cols-3 gap-2">
-            <div><label class="block font-bold mb-1">نظام العطل</label><select id="edit-leave-mode" class="w-full px-2 py-2.5 rounded-xl border border-slate-200 bg-white"><option value="monthly" ${leave.mode === "monthly" ? "selected" : ""}>شهرية</option><option value="annual" ${leave.mode === "annual" ? "selected" : ""}>سنوية</option></select></div>
-            <div><label class="block font-bold mb-1">الرصيد الكلي</label><input type="number" step="0.5" min="0" id="edit-leave-allowance" value="${leave.allowance}" class="w-full px-2 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
-            <div><label class="block font-bold mb-1">المستخدم</label><input type="number" step="0.5" min="0" id="edit-leave-used" value="${leave.used}" class="w-full px-2 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
+          <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+            <p class="font-extrabold text-slate-800">رصيد العطل</p>
+            <div class="grid grid-cols-2 gap-2">
+              <div><label class="block text-[10px] font-bold mb-1">النظام</label><select id="edit-leave-mode" class="w-full px-2.5 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="monthly" ${leave.mode === "monthly" ? "selected" : ""}>شهري</option><option value="annual" ${leave.mode === "annual" ? "selected" : ""}>سنوي</option></select></div>
+              <div><label class="block text-[10px] font-bold mb-1">مسموح شهري</label><input type="number" step="0.5" id="edit-leave-monthly" value="${leave.monthlyAllowance}" class="w-full px-2.5 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
+              <div><label class="block text-[10px] font-bold mb-1">مسموح سنوي</label><input type="number" step="0.5" id="edit-leave-annual" value="${leave.annualAllowance}" class="w-full px-2.5 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
+              <div><label class="block text-[10px] font-bold mb-1">مستخدم (${leave.mode === "annual" ? "سنوي" : "شهري"})</label><input type="number" step="0.5" id="edit-leave-used" value="${leave.used}" class="w-full px-2.5 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
+            </div>
           </div>
-          <label class="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200 font-bold">
-            <span>السماح بدخول المخزون</span>
-            <input type="checkbox" id="edit-staff-can-inv" ${perms.canManageInventory ? "checked" : ""} class="w-4 h-4 accent-indigo-600" />
-          </label>
           ${renderPermissionsEditorHtml("edit-staff", perms)}
+          <label class="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200 font-bold">
+            <span>السماح بالدخول للمخزون</span>
+            <input type="checkbox" id="edit-staff-can-inv" ${perms.canManageInventory || m.canAccessInventory ? "checked" : ""} class="w-4 h-4 accent-indigo-600" />
+          </label>
           <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">حفظ التعديلات</button>
         </form>
       `);
@@ -3686,52 +3706,60 @@
     window.saveStaffEdit = async function(e, uid) {
       e.preventDefault();
       if (!can("canManageStaff")) return;
-      const prev = state.members?.[uid] || {};
-      const prevLeave = getLeaveInfo(prev);
-      const mode = document.getElementById("edit-leave-mode")?.value || "monthly";
-      const allowance = Math.max(0, Number(document.getElementById("edit-leave-allowance")?.value || 0));
-      const used = Math.max(0, Number(document.getElementById("edit-leave-used")?.value || 0));
-      const permissions = readPermissionsFromEditor("edit-staff");
-      const canAccessInventory = Boolean(document.getElementById("edit-staff-can-inv").checked || permissions.canManageInventory);
-      permissions.canManageInventory = canAccessInventory;
+      const m = state.members?.[uid]; if (!m || m.role === "owner") return;
+      const name = document.getElementById("edit-staff-name").value.trim();
+      const jobTitle = document.getElementById("edit-staff-job-title").value.trim() || t("staffRole");
+      const payType = document.getElementById("edit-staff-pay-type").value;
+      const payRate = Number(document.getElementById("edit-staff-pay-rate").value || 0);
+      const shiftStart = document.getElementById("edit-staff-shift-start")?.value || "09:00";
+      const graceMinutes = Number(document.getElementById("edit-staff-grace-min")?.value ?? 10);
+      const perms = readPermissionsFromEditor("edit-staff");
+      const canAccessInventory = perms.canManageInventory || document.getElementById("edit-staff-can-inv").checked;
+      perms.canManageInventory = canAccessInventory;
+
+      const leaveMode = document.getElementById("edit-leave-mode")?.value || "monthly";
+      const monthlyAllowance = Number(document.getElementById("edit-leave-monthly")?.value || 0);
+      const annualAllowance = Number(document.getElementById("edit-leave-annual")?.value || 0);
+      const usedVal = Number(document.getElementById("edit-leave-used")?.value || 0);
+      const prevLeave = getLeaveInfo(m);
       const leaveConfig = {
-        mode,
-        monthlyAllowance: mode === "monthly" ? allowance : prevLeave.monthlyAllowance,
-        monthlyUsed: mode === "monthly" ? used : prevLeave.monthlyUsed,
-        annualAllowance: mode === "annual" ? allowance : prevLeave.annualAllowance,
-        annualUsed: mode === "annual" ? used : prevLeave.annualUsed
+        mode: leaveMode, monthlyAllowance, annualAllowance,
+        monthlyUsed: leaveMode === "monthly" ? usedVal : prevLeave.monthlyUsed,
+        annualUsed: leaveMode === "annual" ? usedVal : prevLeave.annualUsed
       };
 
       setLoading(true);
       try {
-        const nextName = document.getElementById("edit-staff-name").value.trim();
         await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), {
-          name: nextName,
-          jobTitle: document.getElementById("edit-staff-job-title")?.value?.trim() || "",
-          payType: document.getElementById("edit-staff-pay-type").value,
-          payRate: Number(document.getElementById("edit-staff-pay-rate").value || 0),
-          shiftStart: document.getElementById("edit-staff-shift-start")?.value || "09:00",
-          graceMinutes: Math.max(0, Number(document.getElementById("edit-staff-grace-min")?.value || 10)),
-          canAccessInventory, permissions, leaveConfig
-        }));
-        await writeAuditLog("staff_permissions_update", nextName, permissions.fullManagerView ? "Full Manager Access" : "Custom Permissions");
-        closeModal(); showToast("تم حفظ التعديلات والصلاحيات", "success");
+          name, jobTitle, payType, payRate, shiftStart, graceMinutes, canAccessInventory, permissions: perms, leaveConfig
+        }), 25000);
+        await writeAuditLog("staff_edit", name, `${jobTitle} • perms=${perms.fullManagerView ? "full" : "custom"}`);
+        closeModal(); showToast("تم تحديث بيانات الموظف وصلاحياته", "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
-    window.handleDeleteAccount = async function() {
-      if (!isStoreOwner()) return showToast("حذف الحساب مخصص لمالك المتجر فقط", "error");
-      if (!confirm("هل أنت متأكد من حذف الحساب وبيانات المتجر نهائياً؟")) return;
-      setLoading(true);
+    // ==================== تأكيد حذف الحساب عبر مودال داخل التطبيق (آمن على iOS/PWA) ====================
+    window.handleDeleteAccount = function() {
+      if (!isStoreOwner()) return;
+      openModal("تأكيد حذف الحساب نهائياً", `
+        <div class="space-y-3 text-xs">
+          <p class="text-rose-700 font-bold">سيتم حذف المتجر وجميع بياناته وحسابك نهائياً ولا يمكن التراجع.</p>
+          <div class="flex gap-2">
+            <button type="button" onclick="confirmDeleteAccountNow()" class="flex-1 py-3 rounded-2xl bg-rose-600 text-white font-extrabold">نعم، احذف نهائياً</button>
+            <button type="button" onclick="closeModal()" class="px-4 py-3 rounded-2xl bg-slate-100 text-slate-700 font-bold">إلغاء</button>
+          </div>
+        </div>
+      `);
+    };
+
+    window.confirmDeleteAccountNow = async function() {
+      closeModal();
+      setLoading(true, "جاري حذف الحساب...");
       try {
-        const uid = auth.currentUser.uid;
-        await withTimeout(remove(ref(db, `commercial_stores/${state.storeId}`)));
-        await withTimeout(deleteUser(auth.currentUser));
+        await withTimeout(remove(ref(db, `commercial_stores/${state.storeId}`)), 25000);
+        if (auth.currentUser) await withTimeout(deleteUser(auth.currentUser), 25000);
         localStorage.removeItem("almudeer_store_id");
-        detachListeners();
-        document.getElementById("app-shell").classList.add("hidden");
-        document.getElementById("auth-screen").classList.remove("hidden");
-        showToast("تم حذف الحساب نهائياً", "info");
+        location.reload();
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
@@ -3739,29 +3767,29 @@
       if (!state.profile) return;
       const ownerStore = isStoreOwner();
       const mgrMode = hasManagerAccess();
-      const canInv = hasInventoryAccess();
+      const invAccess = hasInventoryAccess();
       const canTimesheets = can("canViewTimesheets");
       const canStaffTab = can("canManageStaff") || can("canViewPayroll");
+      const canCfg = can("canManageSettings");
 
-      document.getElementById("header-store-name").textContent = state.meta?.storeName || state.storeId;
+      document.getElementById("header-store-name").textContent = state.meta.storeName || state.storeId;
       document.getElementById("header-store-id").textContent = state.storeId;
-      document.getElementById("header-role-badge").textContent = ownerStore
-        ? t("ownerRole")
-        : (mgrMode ? t("managerAccessRole") : (state.profile.jobTitle || t("staffRole")));
-
+      const roleLabel = ownerStore ? t("ownerRole") : (mgrMode ? t("managerAccessRole") : t("staffRole"));
+      const jobSuffix = state.profile.jobTitle ? ` • ${state.profile.jobTitle}` : "";
+      document.getElementById("header-role-badge").textContent = `${roleLabel}${jobSuffix}`;
       syncDrawerPermissions();
 
       const navItems = mgrMode
         ? [
-            { id: "overview", icon: "layout-dashboard", label: t("navOverview") },
-            ...(canInv ? [{ id: "inventory", icon: "boxes", label: t("navInventory") }] : []),
-            ...(canTimesheets ? [{ id: "timesheets", icon: "calendar-clock", label: t("navTimesheets") }] : []),
+            { id: "overview", icon: "layout-grid", label: t("navOverview") },
+            ...(invAccess ? [{ id: "inventory", icon: "boxes", label: t("navInventory") }] : []),
+            ...(canTimesheets ? [{ id: "timesheets", icon: "clock", label: t("navTimesheets") }] : []),
             ...(canStaffTab ? [{ id: "staff", icon: "users", label: t("navStaff") }] : []),
-            { id: "shift", icon: "clock", label: t("navShift") }
+            { id: "shift", icon: "timer", label: t("navShift") }
           ]
         : [
-            { id: "shift", icon: "clock", label: t("navShift") },
-            ...(canInv ? [{ id: "inventory", icon: "boxes", label: t("navInventory") }] : []),
+            { id: "shift", icon: "timer", label: t("navShift") },
+            ...(invAccess ? [{ id: "inventory", icon: "boxes", label: t("navInventory") }] : []),
             { id: "tasks", icon: "check-square", label: t("navTasks") }
           ];
 
@@ -3770,68 +3798,62 @@
       }
 
       document.getElementById("bottom-nav-items").innerHTML = navItems.map(n => `
-        <button type="button" onclick="switchTab('${n.id}')" class="flex-1 py-2 px-1 rounded-2xl flex flex-col items-center gap-0.5 transition ${state.activeTab === n.id ? "text-indigo-600 bg-indigo-50/80 font-extrabold" : "text-slate-500 font-semibold"}">
-          <i data-lucide="${n.icon}" class="w-4 h-4"></i>
-          <span class="text-[10px] truncate max-w-full">${n.label}</span>
+        <button type="button" onclick="switchTab('${n.id}')" class="flex-1 py-2 rounded-xl flex flex-col items-center gap-0.5 text-[11px] font-bold ${state.activeTab === n.id ? "text-indigo-600 bg-indigo-50/80" : "text-slate-500"}">
+          <i data-lucide="${n.icon}" class="w-4 h-4"></i><span>${n.label}</span>
         </button>
       `).join("");
 
       const main = document.getElementById("main-content");
-      if (mgrMode) {
-        if (state.activeTab === "overview") main.innerHTML = renderOwnerOverview();
-        else if (state.activeTab === "inventory") main.innerHTML = canInv ? renderInventorySection(can("canManageInventory")) : "";
-        else if (state.activeTab === "timesheets") main.innerHTML = canTimesheets ? renderTimesheetsTabOwner() : "";
-        else if (state.activeTab === "staff") main.innerHTML = canStaffTab ? renderStaffAndTasksOwner() : "";
-        else if (state.activeTab === "shift") main.innerHTML = renderEmployeeShiftTab();
-        else if (state.activeTab === "logs") main.innerHTML = renderLogsSection();
-        else if (state.activeTab === "subscriptions") main.innerHTML = renderSubscriptionsSection();
-        else if (state.activeTab === "settings") main.innerHTML = renderSettingsSection(can("canManageSettings"));
-      } else {
-        if (state.activeTab === "shift") main.innerHTML = renderEmployeeShiftTab();
-        else if (state.activeTab === "inventory") main.innerHTML = canInv ? renderInventorySection(can("canManageInventory")) : "";
-        else if (state.activeTab === "tasks") main.innerHTML = `<div id="tasks-host">${renderTasksSection(false)}</div>`;
-        else if (state.activeTab === "logs") main.innerHTML = renderLogsSection();
-        else if (state.activeTab === "settings") main.innerHTML = renderSettingsSection(can("canManageSettings"));
-      }
-
-      lucide.createIcons();
+      if (state.activeTab === "overview" && mgrMode) main.innerHTML = renderOwnerOverview();
+      else if (state.activeTab === "inventory" && invAccess) main.innerHTML = renderInventorySection(can("canManageInventory"));
+      else if (state.activeTab === "timesheets" && canTimesheets) main.innerHTML = renderTimesheetsTabOwner();
+      else if (state.activeTab === "staff" && canStaffTab) main.innerHTML = renderStaffAndTasksOwner();
+      else if (state.activeTab === "logs" && can("canViewLogs")) main.innerHTML = renderLogsSection();
+      else if (state.activeTab === "subscriptions" && ownerStore) main.innerHTML = renderSubscriptionsSection();
+      else if (state.activeTab === "settings") main.innerHTML = renderSettingsSection(canCfg);
+      else if (state.activeTab === "tasks") main.innerHTML = `<div id="tasks-host">${renderTasksSection(mgrMode)}</div>`;
+      else main.innerHTML = renderEmployeeShiftTab();
 
       const strip = document.getElementById("last-7-days-strip");
       if (strip && shiftStripScrollLeft > 0) {
         requestAnimationFrame(() => {
           const el = document.getElementById("last-7-days-strip");
-          if (el) el.scrollLeft = shiftStripScrollLeft;
+          if (el && Date.now() > shiftUserInteractingUntil) el.scrollLeft = shiftStripScrollLeft;
         });
       }
+
+      lucide.createIcons();
     }
 
     setInterval(() => {
       if (!state.profile) return;
-      if (Date.now() < shiftUserInteractingUntil) return;
       if (state.activeTab === "shift" && document.getElementById("shift-live-timer")) {
         syncShiftTimerOnly();
       }
     }, 1000);
 
-    function initPwaAssets() {
-      const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" rx="22" fill="#0f172a"/><text x="50" y="66" font-size="52" text-anchor="middle" fill="#ffffff" font-family="Arial, sans-serif" font-weight="bold">م</text></svg>`;
-      const iconUrl = `data:image/svg+xml,${encodeURIComponent(svg)}`;
+    function registerPwaAssets() {
+      const svgIcon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="110" fill="#0f172a"/><text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" fill="#ffffff" font-family="Arial, sans-serif" font-size="250" font-weight="800">M</text></svg>`;
+      const iconUrl = `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(svgIcon)))}`;
       document.getElementById("pwa-icon").href = iconUrl;
       document.getElementById("apple-touch-icon").href = iconUrl;
-      const manifest = { name: "المدير | Manager - Store & Staff", short_name: "المدير", start_url: "./", display: "standalone", background_color: "#0f172a", theme_color: "#0f172a", icons: [{ src: iconUrl, sizes: "192x192", type: "image/svg+xml" }] };
+      const manifest = { name: "المدير | Manager - Store & Staff", short_name: "المدير", start_url: "./", display: "standalone", background_color: "#0f172a", theme_color: "#0f172a", icons: [{ src: iconUrl, sizes: "512x512", type: "image/svg+xml", purpose: "any maskable" }] };
       document.getElementById("pwa-manifest").href = URL.createObjectURL(new Blob([JSON.stringify(manifest)], { type: "application/manifest+json" }));
     }
 
     populateCurrencies();
-    initPwaAssets();
+    registerPwaAssets();
     setLanguage(state.lang);
+    lucide.createIcons();
 
     onAuthStateChanged(auth, async (user) => {
+      state.user = user;
       if (user && state.storeId && !state.profile) {
         setLoading(true, "جاري استعادة الجلسة...");
-        try { await bootWorkspace(user.uid, state.storeId); }
-        catch (_) { document.getElementById("auth-screen").classList.remove("hidden"); document.getElementById("app-shell").classList.add("hidden"); }
-        finally { setLoading(false); }
+        try { await bootWorkspace(user.uid, state.storeId); } catch (_) {
+          document.getElementById("auth-screen").classList.remove("hidden");
+          document.getElementById("app-shell").classList.add("hidden");
+        } finally { setLoading(false); }
       }
     });
   </script>
