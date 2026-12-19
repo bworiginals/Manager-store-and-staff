@@ -20,6 +20,8 @@
   <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest"></script>
+  <!-- ZXing Barcode Fallback (iOS / Safari) -->
+  <script src="https://unpkg.com/@zxing/library@latest"></script>
 
   <script>
     window.addEventListener("error", function(ev) {
@@ -442,9 +444,14 @@
     let shiftUserInteractingUntil = 0;
     let barcodeStream = null;
     let barcodeScanTimer = null;
+    let zxingReader = null;
 
     function stopBarcodeScanner() {
       if (barcodeScanTimer) { clearInterval(barcodeScanTimer); barcodeScanTimer = null; }
+      if (zxingReader) {
+        try { zxingReader.reset(); } catch (_) {}
+        zxingReader = null;
+      }
       if (barcodeStream) { barcodeStream.getTracks().forEach(tr => tr.stop()); barcodeStream = null; }
     }
 
@@ -2423,24 +2430,45 @@
         return;
       }
       try {
-        barcodeStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
+        barcodeStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: "environment" } },
+          audio: false
+        });
         videoEl.srcObject = barcodeStream;
         await videoEl.play();
-        if (!("BarcodeDetector" in window)) {
-          if (statusEl) statusEl.textContent = "المتصفح لا يدعم قراءة الباركود تلقائياً؛ اكتب أو الصق الباركود بالأعلى.";
+
+        if ("BarcodeDetector" in window) {
+          const detector = new window.BarcodeDetector({
+            formats: ["ean_13", "ean_8", "code_128", "code_39", "upc_a", "upc_e", "qr_code"]
+          });
+          if (statusEl) statusEl.textContent = "جاري المسح (BarcodeDetector)...";
+          barcodeScanTimer = setInterval(async () => {
+            if (!videoEl || videoEl.readyState < 2) return;
+            try {
+              const codes = await detector.detect(videoEl);
+              if (codes?.[0]?.rawValue) {
+                stopBarcodeScanner();
+                await handleScannedBarcode(String(codes[0].rawValue).trim(), mode);
+              }
+            } catch (_) {}
+          }, 350);
           return;
         }
-        const detector = new window.BarcodeDetector({ formats: ["ean_13", "ean_8", "code_128", "code_39", "upc_a", "upc_e", "qr_code"] });
-        barcodeScanTimer = setInterval(async () => {
-          if (!videoEl || videoEl.readyState < 2) return;
-          try {
-            const codes = await detector.detect(videoEl);
-            if (codes?.[0]?.rawValue) {
+
+        if (window.ZXing?.BrowserMultiFormatReader) {
+          zxingReader = new window.ZXing.BrowserMultiFormatReader();
+          if (statusEl) statusEl.textContent = "جاري المسح عبر ZXing (iOS/Safari)...";
+          zxingReader.decodeFromVideoElementContinuously(videoEl, async (result) => {
+            if (result?.getText) {
+              const code = String(result.getText()).trim();
               stopBarcodeScanner();
-              await handleScannedBarcode(String(codes[0].rawValue).trim(), mode);
+              await handleScannedBarcode(code, mode);
             }
-          } catch (_) {}
-        }, 350);
+          });
+          return;
+        }
+
+        if (statusEl) statusEl.textContent = "المتصفح لا يدعم قراءة الباركود تلقائياً؛ استخدم الإدخال اليدوي.";
       } catch (_) {
         if (statusEl) statusEl.textContent = "تعذر فتح الكاميرا (تحقق من الصلاحية). يمكنك الإدخال يدوياً.";
       }
@@ -3498,8 +3526,7 @@
           payType: document.getElementById("edit-staff-pay-type").value,
           leaveConfig
         }));
-        await writeAuditLog("staff_edit", staffUid, "تحديث بيانات الموظف والوردية");
-        closeModal(); showToast("تم تحديث بيانات الموظف", "success");
+        closeModal(); showToast("تم حفظ التعديلات", "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
@@ -3507,52 +3534,61 @@
       if (!state.profile) return;
       const ownerMode = isOwner();
       const invAllowed = hasInventoryAccess();
-      const stripEl = document.getElementById("last-7-days-strip");
-      const prevStripScroll = stripEl ? stripEl.scrollLeft : shiftStripScrollLeft;
-
+      const appName = t("appName");
+      const iconChar = t("iconChar");
+      document.title = appName;
+      document.getElementById("brand-badge-app").textContent = iconChar;
       document.getElementById("header-store-name").textContent = state.meta?.storeName || state.storeId;
       document.getElementById("header-store-id").textContent = state.storeId;
-      document.getElementById("header-role-badge").textContent = ownerMode ? t("ownerRole") : (state.profile?.jobTitle || t("staffRole"));
-      syncDrawerPermissions();
+      document.getElementById("header-role-badge").textContent = ownerMode ? t("ownerRole") : (state.profile.jobTitle || t("staffRole"));
 
       const navItems = ownerMode
         ? [
-            { id: "overview", label: t("navOverview"), icon: "layout-dashboard" },
-            { id: "inventory", label: t("navInventory"), icon: "boxes" },
-            { id: "timesheets", label: t("navTimesheets"), icon: "clock" },
-            { id: "staff", label: t("navStaff"), icon: "users" }
+            { id: "overview", icon: "layout-dashboard", label: t("navOverview") },
+            { id: "inventory", icon: "boxes", label: t("navInventory") },
+            { id: "timesheets", icon: "clock", label: t("navTimesheets") },
+            { id: "staff", icon: "users", label: t("navStaff") }
           ]
         : [
-            { id: "shift", label: t("navShift"), icon: "clock" },
-            ...(invAllowed ? [{ id: "inventory", label: t("navInventory"), icon: "boxes" }] : []),
-            { id: "tasks", label: t("navTasks"), icon: "check-square" }
+            { id: "shift", icon: "clock", label: t("navShift") },
+            ...(invAllowed ? [{ id: "inventory", icon: "boxes", label: t("navInventory") }] : []),
+            { id: "tasks", icon: "check-square", label: t("navTasks") }
           ];
 
-      document.getElementById("bottom-nav-items").innerHTML = navItems.map(n => `
-        <button type="button" onclick="switchTab('${n.id}')" class="flex-1 flex flex-col items-center py-1.5 rounded-xl text-[11px] font-bold ${state.activeTab === n.id ? "text-indigo-600 bg-indigo-50/70" : "text-slate-500"}">
-          <i data-lucide="${n.icon}" class="w-4 h-4 mb-0.5"></i><span>${n.label}</span>
+      if (!navItems.some(n => n.id === state.activeTab) && !["logs", "subscriptions", "settings"].includes(state.activeTab)) {
+        state.activeTab = navItems[0].id;
+      }
+
+      document.getElementById("bottom-nav-items").innerHTML = navItems.map(item => `
+        <button type="button" onclick="switchTab('${item.id}')" class="flex-1 flex flex-col items-center gap-0.5 py-1.5 rounded-xl text-[11px] font-bold ${state.activeTab === item.id ? "text-indigo-600 bg-indigo-50/70" : "text-slate-500"}">
+          <i data-lucide="${item.icon}" class="w-4 h-4"></i><span>${item.label}</span>
         </button>
       `).join("");
 
+      syncDrawerPermissions();
+
       const main = document.getElementById("main-content");
-      if (state.activeTab === "overview" && ownerMode) main.innerHTML = renderOwnerOverview();
-      else if (state.activeTab === "inventory" && invAllowed) main.innerHTML = renderInventorySection(ownerMode);
-      else if (state.activeTab === "logs" && ownerMode) main.innerHTML = renderLogsSection();
-      else if (state.activeTab === "subscriptions" && ownerMode) main.innerHTML = renderSubscriptionsSection();
-      else if (state.activeTab === "timesheets" && ownerMode) main.innerHTML = renderTimesheetsTabOwner();
-      else if (state.activeTab === "staff" && ownerMode) main.innerHTML = renderStaffAndTasksOwner();
-      else if (state.activeTab === "settings") main.innerHTML = renderSettingsSection(ownerMode);
-      else if (state.activeTab === "tasks") main.innerHTML = `<div id="tasks-host">${renderTasksSection(false)}</div>`;
-      else main.innerHTML = renderEmployeeShiftTab();
-
-      const nextStrip = document.getElementById("last-7-days-strip");
-      if (nextStrip) {
-        const targetScroll = Date.now() < shiftUserInteractingUntil ? shiftStripScrollLeft : prevStripScroll;
-        nextStrip.scrollLeft = targetScroll;
-        shiftStripScrollLeft = targetScroll;
+      if (ownerMode) {
+        if (state.activeTab === "overview") main.innerHTML = renderOwnerOverview();
+        else if (state.activeTab === "inventory") main.innerHTML = renderInventorySection(true);
+        else if (state.activeTab === "logs") main.innerHTML = renderLogsSection();
+        else if (state.activeTab === "subscriptions") main.innerHTML = renderSubscriptionsSection();
+        else if (state.activeTab === "timesheets") main.innerHTML = renderTimesheetsTabOwner();
+        else if (state.activeTab === "staff") main.innerHTML = renderStaffAndTasksOwner();
+        else if (state.activeTab === "settings") main.innerHTML = renderSettingsSection(true);
+      } else {
+        if (state.activeTab === "shift") main.innerHTML = renderEmployeeShiftTab();
+        else if (state.activeTab === "inventory") main.innerHTML = invAllowed ? renderInventorySection(false) : renderEmployeeShiftTab();
+        else if (state.activeTab === "tasks") main.innerHTML = `<div id="tasks-host">${renderTasksSection(false)}</div>`;
+        else if (state.activeTab === "settings") main.innerHTML = renderSettingsSection(false);
+        else main.innerHTML = renderEmployeeShiftTab();
       }
-
       lucide.createIcons();
+
+      const strip = document.getElementById("last-7-days-strip");
+      if (strip && shiftStripScrollLeft > 0) {
+        requestAnimationFrame(() => { strip.scrollLeft = shiftStripScrollLeft; });
+      }
     }
 
     setInterval(() => {
@@ -3566,12 +3602,13 @@
     setLanguage(state.lang);
 
     onAuthStateChanged(auth, async (user) => {
-      state.user = user;
       if (user && state.storeId && !state.profile) {
         setLoading(true, "جاري استعادة الجلسة...");
-        try { await bootWorkspace(user.uid, state.storeId); } catch (_) {
-          document.getElementById("auth-screen").classList.remove("hidden");
+        try { await bootWorkspace(user.uid, state.storeId); }
+        catch (_) {
+          await signOut(auth);
           document.getElementById("app-shell").classList.add("hidden");
+          document.getElementById("auth-screen").classList.remove("hidden");
         } finally { setLoading(false); }
       }
     });
