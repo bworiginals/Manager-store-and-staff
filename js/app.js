@@ -6,7 +6,25 @@ import { PERMISSION_KEYS, buildPermissionsPreset, normalizeMemberPermissions, cr
 import { createTasksLeaveModule, getLeaveInfo } from "./tasks-leave.js";
 import { createInventoryModule } from "./inventory.js";
 import { createAttendanceModule, formatTimeAMPM, formatHM, getDateKeyFromTs, groupEntriesByDate, computeDaySummary, computeTimesheetSummary, evaluatePunctuality } from "./attendance.js";
-import { SUPPORT_CATEGORIES, submitSupportTicket } from "./modules/support.js";
+
+const FALLBACK_SUPPORT_CATEGORIES = [
+  { id: "bug", labelAr: "عطل أو خطأ في النظام", labelEn: "Bug / System Error" },
+  { id: "billing", labelAr: "الاشتراكات والفوترة", labelEn: "Billing & Subscriptions" },
+  { id: "permissions", labelAr: "الصلاحيات والدخول", labelEn: "Access & Permissions" },
+  { id: "feature", labelAr: "اقتراح ميزة", labelEn: "Feature Request" },
+  { id: "other", labelAr: "استفسار عام", labelEn: "General Inquiry" },
+];
+
+let supportModuleCache = null;
+async function loadSupportModule() {
+  if (supportModuleCache) return supportModuleCache;
+  try {
+    supportModuleCache = await import("./modules/support.js");
+    return supportModuleCache;
+  } catch (_) {
+    return null;
+  }
+}
 
 const state = {
   lang: localStorage.getItem("almudeer_lang") || "ar", user: null, storeId: localStorage.getItem("almudeer_store_id") || "",
@@ -116,13 +134,15 @@ window.openModal = function(title, htmlContent) {
 window.closeModal = function() { stopBarcodeScanner(); const backdrop = document.getElementById("modal-backdrop"); backdrop.classList.add("hidden"); backdrop.classList.remove("flex"); };
 window.openLegalModal = type => openModal(type === "privacy" ? t("privacyPolicy") : t("termsOfUse"), `<p class="text-xs leading-6 text-slate-600">${type === "privacy" ? "البيانات محفوظة لكل متجر بشكل مستقل عبر Firebase." : "يرجى استخدام النظام بمسؤولية."}</p>`);
 
-window.openContactModal = function() {
+window.openContactModal = async function() {
   const user = auth.currentUser || state.user;
   if (!user) {
     return showToast("سجّل الدخول أولاً لإرسال طلب الدعم.", "error");
   }
 
-  const categoryOptions = SUPPORT_CATEGORIES
+  const mod = await loadSupportModule();
+  const categories = mod?.SUPPORT_CATEGORIES || FALLBACK_SUPPORT_CATEGORIES;
+  const categoryOptions = categories
     .map(c => `<option value="${escapeSupportHtml(c.id)}">${escapeSupportHtml(c.labelAr)}</option>`)
     .join("");
 
@@ -155,14 +175,42 @@ window.openContactModal = function() {
 
 window.submitPlatformSupportTicket = async function(e) {
   e.preventDefault();
+  const user = auth.currentUser || state.user;
+  if (!user) return showToast("سجّل الدخول أولاً لإرسال طلب الدعم.", "error");
+
   const category = document.getElementById("ticket-category")?.value || "bug";
   const subject = (document.getElementById("ticket-subject")?.value || "").trim();
   const message = (document.getElementById("ticket-message")?.value || "").trim();
+  if (!subject || !message) return showToast("أدخل عنوان المشكلة والتفاصيل.", "error");
 
   setLoading(true, "جاري إرسال طلب الدعم...");
   try {
-    const ok = await submitSupportTicket({ category, subject, message, user: auth.currentUser || state.user });
-    if (ok) closeModal();
+    const mod = await loadSupportModule();
+    if (mod?.submitSupportTicket) {
+      const ok = await mod.submitSupportTicket({ category, subject, message, user });
+      if (ok) closeModal();
+      return;
+    }
+    const ticketRef = push(ref(db, "platform_support_tickets"));
+    await set(ticketRef, {
+      ticketId: ticketRef.key,
+      uid: user.uid,
+      email: user.email || "",
+      displayName: state.profile?.name || user.displayName || "",
+      storeId: state.storeId || "",
+      storeName: state.meta?.storeName || state.storeId || "",
+      category,
+      subject,
+      message,
+      status: "open",
+      adminReply: "",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    showToast("تم إرسال تذكرة الدعم بنجاح.", "success");
+    closeModal();
+  } catch (err) {
+    showToast(formatErr(err, "تعذر إرسال التذكرة."), "error");
   } finally {
     setLoading(false);
   }
