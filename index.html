@@ -166,7 +166,11 @@
           <i data-lucide="credit-card" class="w-4 h-4"></i><span data-i18n="navSubscriptions">الاشتراكات</span>
         </button>
         <button type="button" id="drawer-settings-btn" onclick="closeDrawer(); switchTab('settings');" class="w-full px-3.5 py-2.5 rounded-xl hover:bg-slate-50 flex items-center gap-2.5 text-slate-700">
-          <i data-lucide="settings" class="w-4 h-4"></i><span data-i18n="navSettings">الإعدادات</span>
+              <button id="drawer-contact-btn" type="button" onclick="closeDrawer(); openContactModal();" class="w-full flex items-center gap-3 px-3.5 py-3 rounded-2xl text-xs font-bold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 transition">
+        <i data-lucide="life-buoy" class="w-4 h-4"></i>
+        <span>تواصل معنا</span>
+      </button>
+            <i data-lucide="settings" class="w-4 h-4"></i><span data-i18n="navSettings">الإعدادات</span>
         </button>
       </div>
     </div>
