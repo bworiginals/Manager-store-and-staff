@@ -126,7 +126,10 @@ export function evaluatePunctuality(member, firstInTs, dateKey) {
 }
 export function getDefaultPayrollRange() {
   const now = new Date();
-  return { start: new Date(now.getFullYear(), now.getMonth(), 1).toISOString().slice(0, 10), end: now.toISOString().slice(0, 10) };
+  const p = n => String(n).padStart(2, "0");
+  const start = `${now.getFullYear()}-${p(now.getMonth() + 1)}-01`;
+  const end = `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
+  return { start, end };
 }
 export function normalizePayType(payType) {
   return payType === "hourly" ? "hourly" : "fixed";
@@ -141,13 +144,24 @@ export function getEffectiveOffDays(member = {}, storeMeta = {}) {
   if (mode === "custom") return normalizeOffDays(member?.weeklyOffDays);
   return normalizeOffDays(storeMeta?.weeklyOffDays);
 }
+function parseLocalDateStart(val) {
+  if (typeof val === "string" && /^\d{4}-\d{2}-\d{2}$/.test(val.trim())) {
+    const [y, m, d] = val.trim().split("-").map(Number);
+    return new Date(y, m - 1, d, 0, 0, 0, 0);
+  }
+  const d = new Date(Number(val || Date.now()));
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0);
+}
 function countDaysBreakdown(startMs, endMs, offDaysSet) {
-  const cur = new Date(startMs);
-  cur.setHours(12, 0, 0, 0);
-  const end = new Date(endMs);
-  end.setHours(12, 0, 0, 0);
+  const startDay = parseLocalDateStart(startMs);
+  const endDay = parseLocalDateStart(endMs);
+  if (endDay.getTime() < startDay.getTime()) {
+    return { totalDays: 1, offDaysCount: 0, workingDaysCount: 1 };
+  }
+  const cur = new Date(startDay.getFullYear(), startDay.getMonth(), startDay.getDate(), 12, 0, 0, 0);
+  const endNoon = new Date(endDay.getFullYear(), endDay.getMonth(), endDay.getDate(), 12, 0, 0, 0);
   let totalDays = 0, offDaysCount = 0, workingDaysCount = 0;
-  while (cur.getTime() <= end.getTime()) {
+  while (cur.getTime() <= endNoon.getTime()) {
     totalDays += 1;
     if (offDaysSet.has(cur.getDay())) offDaysCount += 1;
     else workingDaysCount += 1;
@@ -156,7 +170,9 @@ function countDaysBreakdown(startMs, endMs, offDaysSet) {
   return { totalDays: Math.max(1, totalDays), offDaysCount, workingDaysCount: Math.max(0, workingDaysCount) };
 }
 export function calcMemberPayrollForRange(member, att = {}, startMs, endMs, overtimeMult = 1.5, options = {}) {
-  const entries = Object.values(att.entries || {}).filter(e => Number(e?.ts || 0) >= startMs && Number(e?.ts || 0) <= endMs);
+  const rangeStart = Number.isFinite(Number(startMs)) ? Number(startMs) : parseLocalDateStart(startMs).getTime();
+  const rangeEnd = Number.isFinite(Number(endMs)) ? Number(endMs) : (parseLocalDateStart(endMs).getTime() + 86399999);
+  const entries = Object.values(att.entries || {}).filter(e => Number(e?.ts || 0) >= rangeStart && Number(e?.ts || 0) <= rangeEnd);
   let grossSec = 0, breakSec = 0;
   if (entries.length > 0) {
     const sorted = [...entries].sort((a, b) => Number(a.ts) - Number(b.ts));
@@ -167,13 +183,13 @@ export function calcMemberPayrollForRange(member, att = {}, startMs, endMs, over
       else if (e.type === "break") { if (workStart !== null) { grossSec += Math.max(0, Math.floor((ts - workStart) / 1000)); workStart = null; } breakStart = ts; }
       else if (e.type === "out") { if (workStart !== null) { grossSec += Math.max(0, Math.floor((ts - workStart) / 1000)); workStart = null; } if (breakStart !== null) { breakSec += Math.max(0, Math.floor((ts - breakStart) / 1000)); breakStart = null; } }
     }
-    const capNow = Math.min(Date.now(), endMs);
+    const capNow = Math.min(Date.now(), rangeEnd);
     if (workStart !== null && capNow > workStart) grossSec += Math.floor((capNow - workStart) / 1000);
     if (breakStart !== null && capNow > breakStart) breakSec += Math.floor((capNow - breakStart) / 1000);
   }
   const workedHours = grossSec / 3600;
   const offDaysSet = new Set(getEffectiveOffDays(member, options.storeMeta || {}));
-  const stats = countDaysBreakdown(startMs, endMs, offDaysSet);
+  const stats = countDaysBreakdown(rangeStart, rangeEnd, offDaysSet);
   const payOffDays = typeof options.payOffDays === "boolean" ? options.payOffDays : (member?.payOffDays !== false);
   const effectiveDays = payOffDays ? stats.totalDays : stats.workingDaysCount;
   const standardHours = Math.max(1, effectiveDays) * 8;
@@ -187,7 +203,7 @@ export function calcMemberPayrollForRange(member, att = {}, startMs, endMs, over
     basePay = regularHours * payRate;
     overtimePay = overtimeHours * payRate * overtimeMult;
   } else if (workedHours > 0) {
-    const denom = payOffDays ? 30 : Math.max(1, stats.totalDays - stats.offDaysCount);
+    const denom = payOffDays ? 30 : Math.max(1, stats.workingDaysCount);
     const ratio = payOffDays && stats.totalDays >= 28 ? 1 : Math.min(1, effectiveDays / denom);
     basePay = payRate * ratio;
   }
@@ -421,13 +437,17 @@ export function createAttendanceModule(ctx) {
     };
     window.recalcStaffSalaryUI = function(uid) {
       const member = state.members?.[uid], box = document.getElementById("sal-result-box"); if (!member || !box) return;
-      const startMs = new Date(`${document.getElementById("sal-start")?.value}T00:00:00`).getTime(), endMs = new Date(`${document.getElementById("sal-end")?.value}T23:59:59.999`).getTime(), mult = Number(document.getElementById("sal-mult")?.value || 1.5), payOffDays = document.getElementById("sal-off-paid")?.value !== "0";
+      const startMs = parseLocalDateStart(document.getElementById("sal-start")?.value).getTime();
+      const endMs = parseLocalDateStart(document.getElementById("sal-end")?.value).getTime() + 86399999;
+      const mult = Number(document.getElementById("sal-mult")?.value || 1.5), payOffDays = document.getElementById("sal-off-paid")?.value !== "0";
       const calc = calcMemberPayrollForRange({ ...member, payType: normalizePayType(document.getElementById("sal-type")?.value || member.payType), payRate: Number(document.getElementById("sal-rate")?.value || 0), payOffDays }, state.attendance?.[uid] || {}, startMs, endMs, mult, { storeMeta: state.meta || {}, payOffDays });
       box.innerHTML = `<div class="flex justify-between"><span>أيام العطلة / العمل:</span><b>${calc.offDaysCount} / ${calc.workingDaysCount}</b></div><div class="flex justify-between"><span>ساعات العمل الصافية:</span><b>${calc.workedHours}h</b></div><div class="flex justify-between"><span>أساسي / إضافي:</span><b>${calc.regularHours}h / ${calc.overtimeHours}h</b></div><div class="flex justify-between"><span>الأجر الأساسي:</span><b>${formatMoney(calc.basePay)}</b></div><div class="flex justify-between"><span>أجر الإضافي (${mult}x):</span><b>${formatMoney(calc.overtimePay)}</b></div><div class="flex justify-between pt-1.5 border-t border-slate-200 text-emerald-700 text-sm"><span>الإجمالي:</span><b>${formatMoney(calc.totalPay)}</b></div>`;
     };
     window.saveStaffSalaryCalcLog = async function(uid, displayName) {
       const member = state.members?.[uid]; if (!member || member.role === "owner" || !can("canViewPayroll")) return;
-      const s = document.getElementById("sal-start")?.value, e = document.getElementById("sal-end")?.value, startMs = new Date(`${s}T00:00:00`).getTime(), endMs = new Date(`${e}T23:59:59.999`).getTime(), mult = Number(document.getElementById("sal-mult")?.value || 1.5), payType = normalizePayType(document.getElementById("sal-type")?.value || member.payType), payRate = Number(document.getElementById("sal-rate")?.value || 0), payOffDays = document.getElementById("sal-off-paid")?.value !== "0";
+      const s = document.getElementById("sal-start")?.value, e = document.getElementById("sal-end")?.value;
+      const startMs = parseLocalDateStart(s).getTime(), endMs = parseLocalDateStart(e).getTime() + 86399999;
+      const mult = Number(document.getElementById("sal-mult")?.value || 1.5), payType = normalizePayType(document.getElementById("sal-type")?.value || member.payType), payRate = Number(document.getElementById("sal-rate")?.value || 0), payOffDays = document.getElementById("sal-off-paid")?.value !== "0";
       const calc = calcMemberPayrollForRange({ ...member, payType, payRate, payOffDays }, state.attendance?.[uid] || {}, startMs, endMs, mult, { storeMeta: state.meta || {}, payOffDays });
       setLoading(true);
       try { await update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), { payType, payRate, payOffDays }); await push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "salary_calc", itemName: displayName, user: state.profile?.name || "", note: `راتب (${s} → ${e}) • ${calc.totalPay} ${state.meta?.currency || ""} (${mult}x)`, ts: Date.now() }); await writeAuditLog("salary_calc", displayName, `${calc.totalPay} ${state.meta?.currency || ""}`); closeModal(); showToast("تم اعتماد وحفظ حساب الراتب", "success"); } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
@@ -449,7 +469,7 @@ export function createAttendanceModule(ctx) {
       const selectedUids = Array.from(document.querySelectorAll(".payroll-staff-cb:checked")).map(cb => cb.value).filter(uid => state.members?.[uid]?.role !== "owner");
       if (!selectedUids.length) return showToast("اختر موظفاً واحداً على الأقل للتصدير", "error");
       const startStr = document.getElementById("payroll-start")?.value, endStr = document.getElementById("payroll-end")?.value, overtimeMult = Number(document.getElementById("payroll-ot-mult")?.value || 1.5);
-      const startMs = new Date(`${startStr}T00:00:00`).getTime(), endMs = new Date(`${endStr}T23:59:59.999`).getTime(), currency = state.meta?.currency || "USD";
+      const startMs = parseLocalDateStart(startStr).getTime(), endMs = parseLocalDateStart(endStr).getTime() + 86399999, currency = state.meta?.currency || "USD";
       const headers = ["Store ID", "Store Name", "From", "To", "Staff Name", "Role", "Job Title", "Pay Type", "Pay Rate", "Off Days Paid", "Off Days Count", "Working Days Count", "Gross Hours", "Break Hours", "Total Worked Hours", "Regular Hours", "Overtime Hours", "Base Pay", "Overtime Pay", "Total Pay", "Currency"];
       let grandTotal = 0;
       const rows = selectedUids.map(uid => state.members?.[uid]).filter(Boolean).map(m => { const calc = calcMemberPayrollForRange(m, state.attendance?.[m.uid] || {}, startMs, endMs, overtimeMult, { storeMeta: state.meta || {} }); grandTotal += Number(calc.totalPay || 0); return [state.storeId, state.meta?.storeName || "", startStr, endStr, m.name || "", m.role || "staff", m.jobTitle || "", calc.payType, Number(m.payRate || 0).toFixed(2), calc.payOffDays ? "yes" : "no", calc.offDaysCount, calc.workingDaysCount, calc.grossHours, calc.breakHours, calc.workedHours, calc.regularHours, calc.overtimeHours, calc.basePay, calc.overtimePay, calc.totalPay, currency].map(escapeCsvCell).join(","); });
@@ -469,7 +489,7 @@ export function createAttendanceModule(ctx) {
       e.preventDefault(); if (!can("canViewPayroll")) return;
       const member = state.members?.[uid]; if (!member || member.role === "owner") return;
       const startStr = document.getElementById("single-payroll-start")?.value, endStr = document.getElementById("single-payroll-end")?.value, overtimeMult = Number(document.getElementById("single-payroll-ot-mult")?.value || 1.5);
-      const startMs = new Date(`${startStr}T00:00:00`).getTime(), endMs = new Date(`${endStr}T23:59:59.999`).getTime(), currency = state.meta?.currency || "USD";
+      const startMs = parseLocalDateStart(startStr).getTime(), endMs = parseLocalDateStart(endStr).getTime() + 86399999, currency = state.meta?.currency || "USD";
       const calc = calcMemberPayrollForRange(member, state.attendance?.[uid] || {}, startMs, endMs, overtimeMult, { storeMeta: state.meta || {} });
       const headers = ["Store ID", "Store Name", "From", "To", "Staff Name", "Role", "Job Title", "Pay Type", "Pay Rate", "Off Days Paid", "Off Days Count", "Working Days Count", "Gross Hours", "Break Hours", "Total Worked Hours", "Regular Hours", "Overtime Hours", "Base Pay", "Overtime Pay", "Total Pay", "Currency"];
       const row = [state.storeId, state.meta?.storeName || "", startStr, endStr, member.name || memberName || "", member.role || "staff", member.jobTitle || "", calc.payType, Number(member.payRate || 0).toFixed(2), calc.payOffDays ? "yes" : "no", calc.offDaysCount, calc.workingDaysCount, calc.grossHours, calc.breakHours, calc.workedHours, calc.regularHours, calc.overtimeHours, calc.basePay, calc.overtimePay, calc.totalPay, currency].map(escapeCsvCell).join(",");
