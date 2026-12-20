@@ -166,11 +166,10 @@
           <i data-lucide="credit-card" class="w-4 h-4"></i><span data-i18n="navSubscriptions">الاشتراكات</span>
         </button>
         <button type="button" id="drawer-settings-btn" onclick="closeDrawer(); switchTab('settings');" class="w-full px-3.5 py-2.5 rounded-xl hover:bg-slate-50 flex items-center gap-2.5 text-slate-700">
-              <button id="drawer-contact-btn" type="button" onclick="closeDrawer(); openContactModal();" class="w-full flex items-center gap-3 px-3.5 py-3 rounded-2xl text-xs font-bold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 transition">
-        <i data-lucide="life-buoy" class="w-4 h-4"></i>
-        <span>تواصل معنا</span>
-      </button>
-            <i data-lucide="settings" class="w-4 h-4"></i><span data-i18n="navSettings">الإعدادات</span>
+          <i data-lucide="settings" class="w-4 h-4"></i><span data-i18n="navSettings">الإعدادات</span>
+        </button>
+        <button type="button" id="drawer-contact-btn" onclick="closeDrawer(); openContactModal();" class="w-full px-3.5 py-2.5 rounded-xl hover:bg-indigo-50 hover:text-indigo-700 flex items-center gap-2.5 text-slate-700 transition">
+          <i data-lucide="life-buoy" class="w-4 h-4"></i><span>تواصل معنا</span>
         </button>
       </div>
     </div>
@@ -194,5 +193,96 @@
 
   <!-- Single Module Entry Point -->
   <script type="module" src="js/app.js"></script>
+  <script type="module">
+    import { SUPPORT_CATEGORIES, submitSupportTicket } from "./js/modules/support.js";
+
+    function escapeSupportHtml(str = "") {
+      return String(str)
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;")
+        .replaceAll("'", "&#39;");
+    }
+
+    function refreshIcons() {
+      try { window.lucide?.createIcons?.(); } catch (_) {}
+    }
+
+    window.openContactModal = function () {
+      const currentState = window.state || {};
+      const user = currentState.user || window.auth?.currentUser;
+      if (!user) {
+        if (typeof window.showToast === "function") {
+          window.showToast("سجّل الدخول أولاً لإرسال طلب الدعم.", "error");
+        }
+        return;
+      }
+
+      const categoryOptions = SUPPORT_CATEGORIES
+        .map((c) => `<option value="${escapeSupportHtml(c.id)}">${escapeSupportHtml(c.labelAr)}</option>`)
+        .join("");
+
+      const html = `
+        <form onsubmit="submitPlatformSupportTicket(event)" class="space-y-3 text-xs">
+          <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-1 text-[11px] text-slate-600">
+            <div>المتجر: <b class="text-slate-900">${escapeSupportHtml(currentState.meta?.storeName || currentState.storeId || "—")}</b></div>
+            <div>الحساب: <b class="text-slate-900">${escapeSupportHtml(user.email || user.uid)}</b></div>
+          </div>
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">نوع المشكلة</label>
+            <select id="ticket-category" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm">
+              ${categoryOptions}
+            </select>
+          </div>
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">عنوان المشكلة</label>
+            <input type="text" id="ticket-subject" maxlength="140" required placeholder="ملخص قصير للمشكلة..." class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+          </div>
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">تفاصيل المشكلة</label>
+            <textarea id="ticket-message" rows="4" maxlength="2000" required placeholder="اشرح شو صار بالضبط أو اكتب نص الخطأ..." class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm"></textarea>
+          </div>
+          <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm">
+            إرسال التذكرة
+          </button>
+        </form>
+      `;
+
+      if (typeof window.openModal === "function") {
+        window.openModal("تواصل معنا — دعم المشتركين", html);
+      } else {
+        const backdrop = document.getElementById("modal-backdrop");
+        document.getElementById("modal-title").textContent = "تواصل معنا — دعم المشتركين";
+        document.getElementById("modal-body").innerHTML = html;
+        backdrop?.classList.remove("hidden");
+        backdrop?.classList.add("flex");
+      }
+      refreshIcons();
+    };
+
+    window.submitPlatformSupportTicket = async function (e) {
+      e.preventDefault();
+      const category = document.getElementById("ticket-category")?.value || "bug";
+      const subject = (document.getElementById("ticket-subject")?.value || "").trim();
+      const message = (document.getElementById("ticket-message")?.value || "").trim();
+
+      window.setLoading?.(true, "جاري إرسال طلب الدعم...");
+      try {
+        const ok = await submitSupportTicket({ category, subject, message });
+        if (ok) {
+          if (typeof window.closeModal === "function") {
+            window.closeModal();
+          } else {
+            const backdrop = document.getElementById("modal-backdrop");
+            backdrop?.classList.add("hidden");
+            backdrop?.classList.remove("flex");
+          }
+        }
+      } finally {
+        window.setLoading?.(false);
+      }
+    };
+  </script>
 </body>
 </html>
