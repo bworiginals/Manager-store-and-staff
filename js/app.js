@@ -12,7 +12,7 @@ const state = {
   lang: localStorage.getItem("almudeer_lang") || "ar", user: null, storeId: localStorage.getItem("almudeer_store_id") || "",
   profile: null, meta: null, inventory: {}, logs: {}, auditLogs: {}, members: {}, attendance: {}, tasks: {}, leaveRequests: {},
   activeTab: "overview", selectedShiftDate: new Date().toISOString().slice(0, 10), timesheetViewMode: "daily",
-  timesheetSearch: "", timesheetMonth: new Date().toISOString().slice(0, 7), searchQuery: "", expandedInventoryId: null, listeners: []
+  timesheetSearch: "", timesheetMonth: new Date().toISOString().slice(0, 7), searchQuery: "", expandedInventoryId: null, listeners: [], unsubscribers: []
 };
 window.state = state;
 window.auth = auth;
@@ -161,7 +161,7 @@ window.submitPlatformSupportTicket = async function(e) {
 
   setLoading(true, "جاري إرسال طلب الدعم...");
   try {
-    const ok = await submitSupportTicket({ category, subject, message });
+    const ok = await submitSupportTicket({ category, subject, message, user: auth.currentUser || state.user });
     if (ok) closeModal();
   } finally {
     setLoading(false);
@@ -225,18 +225,21 @@ window.handleCreateStore = async function(e) {
     const uid = cred.user.uid, storeId = generateStoreId(), now = Date.now(), storeName = document.getElementById("reg-store-name").value.trim(), ownerName = document.getElementById("reg-owner-name").value.trim(), currency = document.getElementById("reg-currency").value;
     await withTimeout(set(ref(db, `commercial_stores/${storeId}/members/${uid}`), { uid, name: ownerName, jobTitle: t("ownerRole"), email: cred.user.email, role: "owner", status: "active", canAccessInventory: true, permissions: buildPermissionsPreset("full_manager", true), shiftStart: "09:00", graceMinutes: 10, createdAt: now }), 25000);
     await withTimeout(set(ref(db, `commercial_stores/${storeId}/meta`), { storeId, storeName, currency, ownerUid: uid, plan: "trial", staffLimit: 5, billingStatus: "trialing", trialEndsAt: now + 14 * 86400000, createdAt: now }), 25000);
-    localStorage.setItem("almudeer_store_id", storeId); state.storeId = storeId; await bootWorkspace(uid, storeId);
+    localStorage.setItem("almudeer_store_id", storeId); state.storeId = storeId; state.user = cred.user; await bootWorkspace(uid, storeId);
   } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
 };
 window.handleLogin = async function(e) {
   e.preventDefault(); const storeId = document.getElementById("login-store-id").value.trim().toUpperCase(); setLoading(true, "جاري التحقق من الحساب...");
   try {
     const cred = await withTimeout(signInWithEmailAndPassword(auth, document.getElementById("login-email").value.trim(), document.getElementById("login-password").value.trim()), 25000);
-    localStorage.setItem("almudeer_store_id", storeId); state.storeId = storeId; setLoading(true, "جاري تحميل بيانات المتجر..."); await bootWorkspace(cred.user.uid, storeId);
+    localStorage.setItem("almudeer_store_id", storeId); state.storeId = storeId; state.user = cred.user; setLoading(true, "جاري تحميل بيانات المتجر..."); await bootWorkspace(cred.user.uid, storeId);
   } catch (err) { showToast(formatErr(err, "فشل الدخول"), "error"); } finally { setLoading(false); }
 };
 
-function detachListeners() { state.listeners.forEach(r => off(r)); state.listeners = []; }
+function detachListeners() {
+  state.listeners.forEach(r => off(r)); state.listeners = [];
+  if (Array.isArray(state.unsubscribers)) { state.unsubscribers.forEach(fn => { try { fn(); } catch (_) {} }); state.unsubscribers = []; }
+}
 
 async function bootWorkspace(uid, storeId) {
   detachListeners();
@@ -272,7 +275,7 @@ async function bootWorkspace(uid, storeId) {
   document.getElementById("auth-screen").classList.add("hidden"); document.getElementById("app-shell").classList.remove("hidden"); renderApp();
 }
 
-window.handleLogout = async function() { stopBarcodeScanner(); detachListeners(); await signOut(auth); state.profile = null; document.getElementById("app-shell").classList.add("hidden"); document.getElementById("auth-screen").classList.remove("hidden"); };
+window.handleLogout = async function() { stopBarcodeScanner(); detachListeners(); await signOut(auth); state.user = null; state.profile = null; document.getElementById("app-shell").classList.add("hidden"); document.getElementById("auth-screen").classList.remove("hidden"); };
 window.copyStoreId = function() { navigator.clipboard?.writeText(state.storeId); showToast(`${state.storeId} — ${t("copiedStoreId")}`, "success"); };
 window.switchTab = function(tab) {
   if (tab === "shift" && isStoreOwner()) { state.activeTab = "overview"; return renderApp(); }
@@ -370,4 +373,10 @@ function renderApp() {
 
 setInterval(() => { if (!state.profile || isStoreOwner()) return; if (state.activeTab === "shift" && Date.now() > shiftUserInteractingUntil) attendanceMod.syncShiftTimerOnly(); }, 1000);
 populateCurrencies(); setLanguage(state.lang);
-onAuthStateChanged(auth, async user => { if (user && state.storeId) { try { await bootWorkspace(user.uid, state.storeId); } catch (_) { document.getElementById("auth-screen").classList.remove("hidden"); } } });
+onAuthStateChanged(auth, async user => {
+  state.user = user || null;
+  if (user && state.storeId) {
+    try { await bootWorkspace(user.uid, state.storeId); }
+    catch (_) { document.getElementById("auth-screen").classList.remove("hidden"); }
+  }
+});
