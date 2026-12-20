@@ -24,11 +24,16 @@ function renderStaffOffDaysControls(prefix = "staff", member = null) {
   const mode = member?.offDayMode || "inherit";
   const selectedDays = new Set(normalizeOffDaysList(member?.weeklyOffDays));
   const payOff = member?.payOffDays !== false;
+  const cfg = member?.leaveConfig || {};
+  const leave = getLeaveInfo(member || {});
+  const monthlyAllow = Number(cfg.monthlyAllowance ?? (leave.mode === "monthly" ? leave.allowance : 0) ?? 0);
+  const annualAllow = Number(cfg.annualAllowance ?? (leave.mode === "annual" ? leave.allowance : 0) ?? 0);
+  const usedDays = Number(leave.used ?? 0);
   return `
     <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs">
       <div class="flex items-center justify-between">
-        <span class="font-extrabold text-slate-800">تفاصيل العطل الأسبوعية</span>
-        <span class="text-[10px] text-slate-500">إدارة / بدون / مخصص</span>
+        <span class="font-extrabold text-slate-800">تفاصيل العطل والإجازات</span>
+        <span class="text-[10px] text-slate-500">أسبوعية • شهرية • سنوية</span>
       </div>
       <div class="grid grid-cols-2 gap-2">
         <select id="${prefix}-off-mode" onchange="toggleStaffOffDaysBox('${prefix}')" class="px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold">
@@ -52,6 +57,20 @@ function renderStaffOffDaysControls(prefix = "staff", member = null) {
           `).join("")}
         </div>
       </div>
+      <div class="grid grid-cols-3 gap-2 pt-1 border-t border-slate-200/80">
+        <div>
+          <label class="block text-[10px] font-bold text-slate-600 mb-1">إجازات شهرية</label>
+          <input type="number" step="0.5" min="0" id="${prefix}-leave-monthly" value="${monthlyAllow}" class="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white font-mono" dir="ltr" />
+        </div>
+        <div>
+          <label class="block text-[10px] font-bold text-slate-600 mb-1">إجازات سنوية</label>
+          <input type="number" step="0.5" min="0" id="${prefix}-leave-annual" value="${annualAllow}" class="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white font-mono" dir="ltr" />
+        </div>
+        <div>
+          <label class="block text-[10px] font-bold text-slate-600 mb-1">المستخدم</label>
+          <input type="number" step="0.5" min="0" id="${prefix}-leave-used" value="${usedDays}" class="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white font-mono" dir="ltr" />
+        </div>
+      </div>
     </div>
   `;
 }
@@ -60,14 +79,26 @@ window.toggleStaffOffDaysBox = function(prefix = "staff") {
   const box = document.getElementById(`${prefix}-off-days-box`);
   if (box) box.classList.toggle("hidden", mode !== "custom");
 };
-function readStaffOffDaysFromForm(prefix = "staff") {
+function readStaffOffDaysFromForm(prefix = "staff", prevMember = null) {
   const rawMode = document.getElementById(`${prefix}-off-mode`)?.value;
   const offDayMode = rawMode === "custom" || rawMode === "none" ? rawMode : "inherit";
   const payOffDays = document.getElementById(`${prefix}-pay-off`)?.value !== "0";
   const weeklyOffDays = offDayMode === "custom"
     ? normalizeOffDaysList(Array.from(document.querySelectorAll(`.${prefix}-off-day-cb:checked`)).map(cb => cb.value))
     : [];
-  return { offDayMode, weeklyOffDays, payOffDays };
+  const monthlyAllowance = Math.max(0, Number(document.getElementById(`${prefix}-leave-monthly`)?.value ?? 0));
+  const annualAllowance = Math.max(0, Number(document.getElementById(`${prefix}-leave-annual`)?.value ?? 0));
+  const usedInput = Math.max(0, Number(document.getElementById(`${prefix}-leave-used`)?.value ?? 0));
+  const prevCfg = prevMember?.leaveConfig || {};
+  const mode = annualAllowance > 0 && monthlyAllowance === 0 ? "annual" : "monthly";
+  const leaveConfig = {
+    mode,
+    monthlyAllowance,
+    monthlyUsed: mode === "monthly" ? usedInput : Number(prevCfg.monthlyUsed || 0),
+    annualAllowance,
+    annualUsed: mode === "annual" ? usedInput : Number(prevCfg.annualUsed || 0)
+  };
+  return { offDayMode, weeklyOffDays, payOffDays, leaveConfig };
 }
 
 let supportModuleCache = null;
@@ -404,8 +435,8 @@ function renderPermissionsEditorHtml(prefix = "staff", currentPerms = {}) {
   ];
   return `<div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs"><div class="flex items-center justify-between gap-2 flex-wrap"><p class="font-extrabold text-slate-800">مستوى الصلاحيات</p><div class="flex items-center gap-1"><button type="button" onclick="applyPermPreset('${prefix}', 'basic')" class="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[10px] font-bold">صلاحيات أقل</button><button type="button" onclick="applyPermPreset('${prefix}', 'supervisor')" class="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 text-[10px] font-bold">مشرف</button><button type="button" onclick="applyPermPreset('${prefix}', 'full_manager')" class="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[10px] font-bold">كامل مثل المدير</button></div></div><div class="space-y-1.5">${labels.map(item => `<label class="flex items-start justify-between gap-2.5 p-2 rounded-xl bg-white border border-slate-200/80 cursor-pointer"><div class="min-w-0"><p class="font-bold text-slate-900">${item.title}</p><p class="text-[10px] text-slate-500">${item.desc}</p></div><input type="checkbox" id="${prefix}-perm-${item.key}" ${p[item.key] ? "checked" : ""} onchange="onPermCheckboxChange('${prefix}', '${item.key}')" class="w-4 h-4 accent-indigo-600 mt-0.5 shrink-0" /></label>`).join("")}</div></div>`;
 }
-window.applyPermPreset = (prefix, preset) => { const p = buildPermissionsPreset(preset, preset !== "basic"); PERMISSION_KEYS.forEach(k => { const el = document.getElementById(`${prefix}-perm-${k}`); if (el) el.checked = Boolean(p[k]); }); const invEl = document.getElementById(`${prefix}-can-inv`); if (invEl) invEl.checked = Boolean(p.canManageInventory); };
-window.onPermCheckboxChange = (prefix, key) => { if (key === "fullManagerView" && document.getElementById(`${prefix}-perm-fullManagerView`)?.checked) window.applyPermPreset(prefix, "full_manager"); if (key === "canManageInventory") { const invPerm = document.getElementById(`${prefix}-perm-canManageInventory`), invFlag = document.getElementById(`${prefix}-can-inv`); if (invPerm && invFlag) invFlag.checked = invPerm.checked; } };
+window.applyPermPreset = (prefix, preset) => { const p = buildPermissionsPreset(preset, preset !== "basic"); PERMISSION_KEYS.forEach(k => { const el = document.getElementById(`${prefix}-perm-${k}`); if (el) el.checked = Boolean(p[k]); }); };
+window.onPermCheckboxChange = (prefix, key) => { if (key === "fullManagerView" && document.getElementById(`${prefix}-perm-fullManagerView`)?.checked) window.applyPermPreset(prefix, "full_manager"); };
 function readPermissionsFromEditor(prefix = "staff") { const perms = {}; PERMISSION_KEYS.forEach(k => { perms[k] = Boolean(document.getElementById(`${prefix}-perm-${k}`)?.checked); }); if (perms.fullManagerView) PERMISSION_KEYS.forEach(k => { perms[k] = true; }); return perms; }
 
 function renderOwnerOverview() {
@@ -448,37 +479,33 @@ window.enableBrowserNotifications = async () => { if (!("Notification" in window
 window.openAddStaffModal = () => {
   if (!can("canManageStaff")) return showToast("لا تملك صلاحية إضافة الموظفين", "error");
   if (getStaffCount() >= getStaffLimitByPlan(state.meta || {})) return showToast("تم الوصول للحد الأقصى للموظفين", "error");
-  openModal(t("addStaff"), `<form onsubmit="createStaffAccount(event)" class="space-y-3 text-xs"><input type="text" id="staff-name" required placeholder="اسم الموظف" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="text" id="staff-job-title" placeholder="${t("jobTitlePlaceholder")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="email" id="staff-email" required placeholder="staff@store.com" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="password" id="staff-password" required minlength="6" placeholder="كلمة مرور" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><div class="grid grid-cols-2 gap-2.5"><select id="staff-pay-type" class="px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="fixed">راتب ثابت</option><option value="hourly">حسب عدد الساعات</option></select><input type="number" step="0.01" id="staff-pay-rate" value="0" class="px-3 py-2.5 rounded-xl border border-slate-200" /></div><div class="grid grid-cols-2 gap-2.5"><input type="time" id="staff-shift-start" value="09:00" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="number" min="0" max="120" id="staff-grace-min" value="10" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>${renderStaffOffDaysControls("add-staff", null)}<div class="grid grid-cols-3 gap-2"><select id="staff-leave-mode" class="px-2 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="monthly">شهري</option><option value="annual">سنوي</option></select><input type="number" step="0.5" min="0" id="staff-leave-allow" value="0" class="px-2 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="number" step="0.5" min="0" id="staff-leave-used" value="0" class="px-2 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><label class="flex items-center justify-between p-3 rounded-xl bg-slate-50 font-bold"><span>السماح بدخول المخزون</span><input type="checkbox" id="staff-can-inv" class="w-4 h-4 accent-indigo-600" /></label>${renderPermissionsEditorHtml("staff", buildPermissionsPreset("basic", false))}<button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">إنشاء حساب الموظف</button></form>`);
+  openModal(t("addStaff"), `<form onsubmit="createStaffAccount(event)" class="space-y-3 text-xs"><input type="text" id="staff-name" required placeholder="اسم الموظف" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="text" id="staff-job-title" placeholder="${t("jobTitlePlaceholder")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="email" id="staff-email" required placeholder="staff@store.com" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="password" id="staff-password" required minlength="6" placeholder="كلمة مرور" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><div class="grid grid-cols-2 gap-2.5"><select id="staff-pay-type" class="px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="fixed">راتب ثابت</option><option value="hourly">حسب عدد الساعات</option></select><input type="number" step="0.01" id="staff-pay-rate" value="0" class="px-3 py-2.5 rounded-xl border border-slate-200" /></div><div class="grid grid-cols-2 gap-2.5"><input type="time" id="staff-shift-start" value="09:00" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="number" min="0" max="120" id="staff-grace-min" value="10" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>${renderStaffOffDaysControls("add-staff", null)}${renderPermissionsEditorHtml("staff", buildPermissionsPreset("basic", false))}<button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">إنشاء حساب الموظف</button></form>`);
 };
 window.createStaffAccount = async e => {
   e.preventDefault(); if (!can("canManageStaff")) return;
   const name = document.getElementById("staff-name").value.trim(), jobTitle = document.getElementById("staff-job-title").value.trim() || t("staffRole"), email = document.getElementById("staff-email").value.trim(), permissions = readPermissionsFromEditor("staff");
-  if (document.getElementById("staff-can-inv").checked) permissions.canManageInventory = true;
-  const leaveMode = document.getElementById("staff-leave-mode").value, leaveAllow = Number(document.getElementById("staff-leave-allow").value || 0), leaveUsed = Number(document.getElementById("staff-leave-used").value || 0);
-  const offCfg = readStaffOffDaysFromForm("add-staff");
+  const { offDayMode, weeklyOffDays, payOffDays, leaveConfig } = readStaffOffDaysFromForm("add-staff", null);
   setLoading(true, "جاري إنشاء حساب الموظف...");
   try {
     const cred = await withTimeout(createUserWithEmailAndPassword(secondaryAuth, email, document.getElementById("staff-password").value), 25000);
-    await withTimeout(set(ref(db, `commercial_stores/${state.storeId}/members/${cred.user.uid}`), { uid: cred.user.uid, name, jobTitle, email, role: "staff", status: "active", canAccessInventory: Boolean(permissions.canManageInventory), permissions, payType: document.getElementById("staff-pay-type").value === "hourly" ? "hourly" : "fixed", payRate: Number(document.getElementById("staff-pay-rate").value || 0), shiftStart: document.getElementById("staff-shift-start")?.value || "09:00", graceMinutes: Math.max(0, Number(document.getElementById("staff-grace-min")?.value ?? 10)), ...offCfg, leaveConfig: { mode: leaveMode, monthlyAllowance: leaveMode === "monthly" ? leaveAllow : 0, monthlyUsed: leaveMode === "monthly" ? leaveUsed : 0, annualAllowance: leaveMode === "annual" ? leaveAllow : 0, annualUsed: leaveMode === "annual" ? leaveUsed : 0 }, createdAt: Date.now() }), 25000);
+    await withTimeout(set(ref(db, `commercial_stores/${state.storeId}/members/${cred.user.uid}`), { uid: cred.user.uid, name, jobTitle, email, role: "staff", status: "active", canAccessInventory: Boolean(permissions.canManageInventory), permissions, payType: document.getElementById("staff-pay-type").value === "hourly" ? "hourly" : "fixed", payRate: Number(document.getElementById("staff-pay-rate").value || 0), shiftStart: document.getElementById("staff-shift-start")?.value || "09:00", graceMinutes: Math.max(0, Number(document.getElementById("staff-grace-min")?.value ?? 10)), offDayMode, weeklyOffDays, payOffDays, leaveConfig, createdAt: Date.now() }), 25000);
     await signOut(secondaryAuth); await writeAuditLog("staff_add", name, jobTitle); closeModal(); showToast("تم إنشاء حساب الموظف بنجاح", "success");
   } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
 };
 window.openEditStaffModal = uid => {
   if (!can("canManageStaff")) return showToast("لا تملك صلاحية تعديل الموظفين", "error");
   const m = state.members?.[uid]; if (!m || m.role === "owner") return;
-  const leave = getLeaveInfo(m), perms = normalizeMemberPermissions(m);
-  openModal(`تعديل الموظف — ${m.name}`, `<form onsubmit="saveStaffEdit(event, '${uid}')" class="space-y-3 text-xs"><input type="text" id="edit-staff-name" value="${(m.name || "").replace(/"/g, "&quot;")}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="text" id="edit-staff-job-title" value="${(m.jobTitle || "").replace(/"/g, "&quot;")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><div class="grid grid-cols-2 gap-2.5"><select id="edit-staff-pay-type" class="px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="fixed" ${m.payType !== "hourly" ? "selected" : ""}>راتب ثابت</option><option value="hourly" ${m.payType === "hourly" ? "selected" : ""}>حسب عدد الساعات</option></select><input type="number" step="0.01" id="edit-staff-pay-rate" value="${Number(m.payRate || 0)}" class="px-3 py-2.5 rounded-xl border border-slate-200" /></div><div class="grid grid-cols-2 gap-2.5"><input type="time" id="edit-staff-shift-start" value="${m.shiftStart || "09:00"}" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="number" min="0" max="120" id="edit-staff-grace-min" value="${Number(m.graceMinutes ?? 10)}" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>${renderStaffOffDaysControls("edit-staff", m)}<div class="grid grid-cols-3 gap-2"><select id="edit-staff-leave-mode" class="px-2 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="monthly" ${leave.mode === "monthly" ? "selected" : ""}>شهري</option><option value="annual" ${leave.mode === "annual" ? "selected" : ""}>سنوي</option></select><input type="number" step="0.5" min="0" id="edit-staff-leave-allow" value="${leave.allowance}" class="px-2 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="number" step="0.5" min="0" id="edit-staff-leave-used" value="${leave.used}" class="px-2 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><label class="flex items-center justify-between p-3 rounded-xl bg-slate-50 font-bold"><span>السماح بدخول المخزون</span><input type="checkbox" id="edit-staff-can-inv" ${perms.canManageInventory ? "checked" : ""} class="w-4 h-4 accent-indigo-600" /></label>${renderPermissionsEditorHtml("edit-staff", perms)}<button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">حفظ التعديلات</button></form>`);
+  const perms = normalizeMemberPermissions(m);
+  openModal(`تعديل الموظف — ${m.name}`, `<form onsubmit="saveStaffEdit(event, '${uid}')" class="space-y-3 text-xs"><input type="text" id="edit-staff-name" value="${(m.name || "").replace(/"/g, "&quot;")}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="text" id="edit-staff-job-title" value="${(m.jobTitle || "").replace(/"/g, "&quot;")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><div class="grid grid-cols-2 gap-2.5"><select id="edit-staff-pay-type" class="px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="fixed" ${m.payType !== "hourly" ? "selected" : ""}>راتب ثابت</option><option value="hourly" ${m.payType === "hourly" ? "selected" : ""}>حسب عدد الساعات</option></select><input type="number" step="0.01" id="edit-staff-pay-rate" value="${Number(m.payRate || 0)}" class="px-3 py-2.5 rounded-xl border border-slate-200" /></div><div class="grid grid-cols-2 gap-2.5"><input type="time" id="edit-staff-shift-start" value="${m.shiftStart || "09:00"}" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="number" min="0" max="120" id="edit-staff-grace-min" value="${Number(m.graceMinutes ?? 10)}" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>${renderStaffOffDaysControls("edit-staff", m)}${renderPermissionsEditorHtml("edit-staff", perms)}<button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">حفظ التعديلات</button></form>`);
 };
 window.saveStaffEdit = async (e, uid) => {
   e.preventDefault(); if (!can("canManageStaff")) return;
   const m = state.members?.[uid]; if (!m || m.role === "owner") return;
   const name = document.getElementById("edit-staff-name").value.trim(), jobTitle = document.getElementById("edit-staff-job-title").value.trim(), permissions = readPermissionsFromEditor("edit-staff");
-  if (document.getElementById("edit-staff-can-inv").checked) permissions.canManageInventory = true;
-  const prevLeave = getLeaveInfo(m), leaveMode = document.getElementById("edit-staff-leave-mode").value, leaveAllow = Number(document.getElementById("edit-staff-leave-allow").value || 0), leaveUsed = Number(document.getElementById("edit-staff-leave-used").value || 0);
-  const offCfg = readStaffOffDaysFromForm("edit-staff");
+  const { offDayMode, weeklyOffDays, payOffDays, leaveConfig } = readStaffOffDaysFromForm("edit-staff", m);
   setLoading(true);
   try {
-    await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), { name, jobTitle, payType: document.getElementById("edit-staff-pay-type").value === "hourly" ? "hourly" : "fixed", payRate: Number(document.getElementById("edit-staff-pay-rate").value || 0), canAccessInventory: Boolean(permissions.canManageInventory), permissions, shiftStart: document.getElementById("edit-staff-shift-start")?.value || "09:00", graceMinutes: Math.max(0, Number(document.getElementById("edit-staff-grace-min")?.value ?? 10)), ...offCfg, leaveConfig: { mode: leaveMode, monthlyAllowance: leaveMode === "monthly" ? leaveAllow : prevLeave.monthlyAllowance, monthlyUsed: leaveMode === "monthly" ? leaveUsed : prevLeave.monthlyUsed, annualAllowance: leaveMode === "annual" ? leaveAllow : prevLeave.annualAllowance, annualUsed: leaveMode === "annual" ? leaveUsed : prevLeave.annualUsed } }));
+    await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), { name, jobTitle, payType: document.getElementById("edit-staff-pay-type").value === "hourly" ? "hourly" : "fixed", payRate: Number(document.getElementById("edit-staff-pay-rate").value || 0), canAccessInventory: Boolean(permissions.canManageInventory), permissions, shiftStart: document.getElementById("edit-staff-shift-start")?.value || "09:00", graceMinutes: Math.max(0, Number(document.getElementById("edit-staff-grace-min")?.value ?? 10)), offDayMode, weeklyOffDays, payOffDays, leaveConfig }));
     await writeAuditLog("staff_edit", name, permissions.fullManagerView ? "fullManagerView" : jobTitle); closeModal(); showToast("تم تحديث بيانات وصلاحيات الموظف", "success");
   } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
 };
