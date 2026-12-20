@@ -1,6 +1,5 @@
-import { state } from "../config.js";
-import { db, ref, push, set, update, onValue } from "../firebase-core.js";
-import { showToast, escapeHtml, toDateKey } from "../utils.js";
+import { ref, push, set, update, onValue } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { db } from "../firebase.js";
 
 const TICKETS_PATH = "platform_support_tickets";
 
@@ -12,16 +11,47 @@ export const SUPPORT_CATEGORIES = [
   { id: "other", labelAr: "استفسار عام", labelEn: "General Inquiry" },
 ];
 
-function getActiveStoreName() {
+function escapeHtml(str = "") {
+  return String(str)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function toDateKey(dateObj) {
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, "0");
+  const d = String(dateObj.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function getCurrentState() {
+  return window.state || {};
+}
+
+function notifyToast(msg, type = "info") {
+  if (typeof window.showToast === "function") {
+    window.showToast(msg, type);
+  }
+}
+
+function getActiveStoreName(state) {
+  if (state.meta?.storeName) return state.meta.storeName;
   const store = state.stores?.[state.storeId];
   if (!store) return "";
   if (typeof store === "string") return store;
   return store.name || store.title || "";
 }
 
-export async function submitSupportTicket({ category = "bug", subject, message }) {
-  if (!state.user) {
-    showToast(state.lang === "en" ? "Please sign in first." : "سجّل الدخول أولاً لإرسال طلب الدعم.");
+export async function submitSupportTicket({ category = "bug", subject, message, user = null }) {
+  const state = getCurrentState();
+  const lang = state.lang || "ar";
+  const activeUser = user || state.user || window.auth?.currentUser;
+
+  if (!activeUser) {
+    notifyToast(lang === "en" ? "Please sign in first." : "سجّل الدخول أولاً لإرسال طلب الدعم.", "error");
     return false;
   }
 
@@ -29,18 +59,19 @@ export async function submitSupportTicket({ category = "bug", subject, message }
   const cleanMessage = String(message || "").trim();
 
   if (!cleanSubject || !cleanMessage) {
-    showToast(state.lang === "en" ? "Enter a subject and description." : "أدخل عنوان المشكلة والتفاصيل.");
+    notifyToast(lang === "en" ? "Enter a subject and description." : "أدخل عنوان المشكلة والتفاصيل.", "error");
     return false;
   }
 
   const ticketRef = push(ref(db, TICKETS_PATH));
   const payload = {
     ticketId: ticketRef.key,
-    uid: state.user.uid,
-    email: state.user.email || "",
-    displayName: state.profile?.name || state.user.displayName || "",
+    uid: activeUser.uid,
+    email: activeUser.email || "",
+    displayName: state.profile?.name || activeUser.displayName || "",
     storeId: state.storeId || "",
-    storeName: getActiveStoreName(),
+    storeName: getActiveStoreName(state),
+    plan: state.meta?.plan || "",
     category,
     subject: cleanSubject,
     message: cleanMessage,
@@ -53,15 +84,19 @@ export async function submitSupportTicket({ category = "bug", subject, message }
 
   try {
     await set(ticketRef, payload);
-    showToast(state.lang === "en" ? "Support ticket submitted." : "تم إرسال تذكرة الدعم بنجاح.");
+    notifyToast(lang === "en" ? "Support ticket submitted." : "تم إرسال تذكرة الدعم بنجاح.", "success");
     return true;
   } catch (err) {
-    showToast(err?.message || (state.lang === "en" ? "Failed to send ticket." : "تعذر إرسال التذكرة."));
+    notifyToast(
+      err?.message || (lang === "en" ? "Failed to send ticket." : "تعذر إرسال التذكرة."),
+      "error"
+    );
     return false;
   }
 }
 
 export function subscribeSupportTickets(onData) {
+  const state = getCurrentState();
   const ticketsRef = ref(db, TICKETS_PATH);
   const unsub = onValue(ticketsRef, (snap) => {
     const raw = snap.val() || {};
@@ -70,11 +105,14 @@ export function subscribeSupportTickets(onData) {
       .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
     onData(list);
   });
-  state.unsubscribers.push(unsub);
+  if (Array.isArray(state.unsubscribers)) {
+    state.unsubscribers.push(unsub);
+  }
   return unsub;
 }
 
 export async function updateSupportTicketStatus(ticketId, status, adminReply = "") {
+  const lang = getCurrentState().lang || "ar";
   if (!ticketId) return false;
   const updates = {
     status,
@@ -86,15 +124,15 @@ export async function updateSupportTicketStatus(ticketId, status, adminReply = "
 
   try {
     await update(ref(db, `${TICKETS_PATH}/${ticketId}`), updates);
-    showToast(state.lang === "en" ? "Ticket updated." : "تم تحديث حالة التذكرة.");
+    notifyToast(lang === "en" ? "Ticket updated." : "تم تحديث حالة التذكرة.", "success");
     return true;
   } catch (err) {
-    showToast(err?.message || (state.lang === "en" ? "Update failed." : "فشل تحديث التذكرة."));
+    notifyToast(lang === "en" ? "Update failed." : "فشل تحديث التذكرة.", "error");
     return false;
   }
 }
 
-export function renderSupportTicketFormHtml(lang = state.lang) {
+export function renderSupportTicketFormHtml(lang = getCurrentState().lang || "ar") {
   const isEn = lang === "en";
   const options = SUPPORT_CATEGORIES.map(
     (c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(isEn ? c.labelEn : c.labelAr)}</option>`
@@ -125,7 +163,7 @@ export function renderSupportTicketFormHtml(lang = state.lang) {
   `;
 }
 
-export function renderSupportTicketsTableHtml(tickets = [], filterStatus = "all", lang = state.lang) {
+export function renderSupportTicketsTableHtml(tickets = [], filterStatus = "all", lang = getCurrentState().lang || "ar") {
   const isEn = lang === "en";
   const filtered =
     filterStatus === "all" ? tickets : tickets.filter((t) => (t.status || "open") === filterStatus);
