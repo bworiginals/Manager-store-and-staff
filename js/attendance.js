@@ -128,7 +128,34 @@ export function getDefaultPayrollRange() {
   const now = new Date();
   return { start: new Date(now.getFullYear(), now.getMonth(), 1).toISOString().slice(0, 10), end: now.toISOString().slice(0, 10) };
 }
-export function calcMemberPayrollForRange(member, att = {}, startMs, endMs, overtimeMult = 1.5) {
+export function normalizePayType(payType) {
+  return payType === "hourly" ? "hourly" : "fixed";
+}
+export function normalizeOffDays(days) {
+  if (!Array.isArray(days)) return [];
+  return [...new Set(days.map(Number).filter(d => Number.isInteger(d) && d >= 0 && d <= 6))];
+}
+export function getEffectiveOffDays(member = {}, storeMeta = {}) {
+  const mode = member?.offDayMode || "inherit";
+  if (mode === "none") return [];
+  if (mode === "custom") return normalizeOffDays(member?.weeklyOffDays);
+  return normalizeOffDays(storeMeta?.weeklyOffDays);
+}
+function countDaysBreakdown(startMs, endMs, offDaysSet) {
+  const cur = new Date(startMs);
+  cur.setHours(12, 0, 0, 0);
+  const end = new Date(endMs);
+  end.setHours(12, 0, 0, 0);
+  let totalDays = 0, offDaysCount = 0, workingDaysCount = 0;
+  while (cur.getTime() <= end.getTime()) {
+    totalDays += 1;
+    if (offDaysSet.has(cur.getDay())) offDaysCount += 1;
+    else workingDaysCount += 1;
+    cur.setDate(cur.getDate() + 1);
+  }
+  return { totalDays: Math.max(1, totalDays), offDaysCount, workingDaysCount: Math.max(0, workingDaysCount) };
+}
+export function calcMemberPayrollForRange(member, att = {}, startMs, endMs, overtimeMult = 1.5, options = {}) {
   const entries = Object.values(att.entries || {}).filter(e => Number(e?.ts || 0) >= startMs && Number(e?.ts || 0) <= endMs);
   let grossSec = 0, breakSec = 0;
   if (entries.length > 0) {
@@ -143,20 +170,28 @@ export function calcMemberPayrollForRange(member, att = {}, startMs, endMs, over
     const capNow = Math.min(Date.now(), endMs);
     if (workStart !== null && capNow > workStart) grossSec += Math.floor((capNow - workStart) / 1000);
     if (breakStart !== null && capNow > breakStart) breakSec += Math.floor((capNow - breakStart) / 1000);
-  } else {
-    grossSec = Number(att.grossSeconds || att.totalSeconds || 0);
-    breakSec = Number(att.breakSeconds || 0);
   }
   const workedHours = grossSec / 3600;
-  const daysCount = Math.max(1, Math.round((endMs - startMs) / 86400000) + 1);
-  const standardHours = daysCount * 8;
+  const offDaysSet = new Set(getEffectiveOffDays(member, options.storeMeta || {}));
+  const stats = countDaysBreakdown(startMs, endMs, offDaysSet);
+  const payOffDays = typeof options.payOffDays === "boolean" ? options.payOffDays : (member?.payOffDays !== false);
+  const effectiveDays = payOffDays ? stats.totalDays : stats.workingDaysCount;
+  const standardHours = Math.max(1, effectiveDays) * 8;
   const regularHours = Math.min(workedHours, standardHours);
   const overtimeHours = Math.max(0, workedHours - standardHours);
   const payRate = Number(member.payRate || 0);
-  const payType = member.payType || "monthly";
-  const basePay = payType === "hourly" ? regularHours * payRate : payType === "weekly" ? payRate * (daysCount / 7) : payRate * (daysCount / 30);
-  const overtimePay = payType === "hourly" ? overtimeHours * payRate * overtimeMult : 0;
-  return { grossHours: (grossSec / 3600).toFixed(2), breakHours: (breakSec / 3600).toFixed(2), workedHours: workedHours.toFixed(2), regularHours: regularHours.toFixed(2), overtimeHours: overtimeHours.toFixed(2), basePay: basePay.toFixed(2), overtimePay: overtimePay.toFixed(2), totalPay: (basePay + overtimePay).toFixed(2) };
+  const payType = normalizePayType(member.payType);
+
+  let basePay = 0, overtimePay = 0;
+  if (payType === "hourly") {
+    basePay = regularHours * payRate;
+    overtimePay = overtimeHours * payRate * overtimeMult;
+  } else if (workedHours > 0) {
+    const denom = payOffDays ? 30 : Math.max(1, stats.totalDays - stats.offDaysCount);
+    const ratio = payOffDays && stats.totalDays >= 28 ? 1 : Math.min(1, effectiveDays / denom);
+    basePay = payRate * ratio;
+  }
+  return { payType, payOffDays, offDaysCount: stats.offDaysCount, workingDaysCount: stats.workingDaysCount, grossHours: (grossSec / 3600).toFixed(2), breakHours: (breakSec / 3600).toFixed(2), workedHours: workedHours.toFixed(2), regularHours: regularHours.toFixed(2), overtimeHours: overtimeHours.toFixed(2), basePay: basePay.toFixed(2), overtimePay: overtimePay.toFixed(2), totalPay: (basePay + overtimePay).toFixed(2) };
 }
 function distanceMeters(lat1, lon1, lat2, lon2) {
   const R = 6371000, toRad = d => (d * Math.PI) / 180;
@@ -268,7 +303,9 @@ export function createAttendanceModule(ctx) {
     window.openGeoFenceModal = function() {
       if (!can("canManageSettings")) return showToast("لا تملك صلاحية تعديل موقع GPS", "error");
       const geo = state.meta?.geoFence || {};
-      openModal("تحديد موقع GPS للدوام", `<form onsubmit="saveGeoFenceSettings(event)" class="space-y-3 text-xs"><label class="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200 font-bold"><span>تفعيل شرط الموقع للـ Clock In</span><input type="checkbox" id="geo-enabled" ${geo.enabled ? "checked" : ""} class="w-4 h-4 accent-indigo-600" /></label><div class="grid grid-cols-2 gap-2.5"><div><label class="block font-bold mb-1">Latitude</label><input type="number" step="any" id="geo-lat" value="${geo.lat ?? ""}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div><label class="block font-bold mb-1">Longitude</label><input type="number" step="any" id="geo-lng" value="${geo.lng ?? ""}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div></div><div><label class="block font-bold mb-1">نطاق السماح (بالمتر)</label><input type="number" min="10" max="2000" id="geo-radius" value="${geo.radiusMeters ?? 100}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><button type="button" onclick="fillCurrentLocationToGeoModal()" class="w-full py-2.5 rounded-xl bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-bold">التقاط موقعي الحالي الآن</button><button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm">حفظ الموقع</button></form>`);
+      const storeOff = new Set(normalizeOffDays(state.meta?.weeklyOffDays));
+      const dayNames = ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
+      openModal("تحديد موقع GPS والعطل الثابتة", `<form onsubmit="saveGeoFenceSettings(event)" class="space-y-3 text-xs"><label class="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200 font-bold"><span>تفعيل شرط الموقع للـ Clock In</span><input type="checkbox" id="geo-enabled" ${geo.enabled ? "checked" : ""} class="w-4 h-4 accent-indigo-600" /></label><div class="grid grid-cols-2 gap-2.5"><div><label class="block font-bold mb-1">Latitude</label><input type="number" step="any" id="geo-lat" value="${geo.lat ?? ""}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div><label class="block font-bold mb-1">Longitude</label><input type="number" step="any" id="geo-lng" value="${geo.lng ?? ""}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div></div><div><label class="block font-bold mb-1">نطاق السماح (بالمتر)</label><input type="number" min="10" max="2000" id="geo-radius" value="${geo.radiusMeters ?? 100}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2"><span class="block font-bold">أيام العطلة الثابتة للمتجر (اختياري)</span><div class="grid grid-cols-4 gap-1.5">${dayNames.map((lbl, idx) => `<label class="flex items-center gap-1.5 p-1.5 rounded-lg bg-white border border-slate-200 font-bold cursor-pointer"><input type="checkbox" class="store-off-day-cb w-3.5 h-3.5 accent-indigo-600" value="${idx}" ${storeOff.has(idx) ? "checked" : ""} /><span>${lbl}</span></label>`).join("")}</div></div><button type="button" onclick="fillCurrentLocationToGeoModal()" class="w-full py-2.5 rounded-xl bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-bold">التقاط موقعي الحالي الآن</button><button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm">حفظ الموقع والعطل</button></form>`);
     };
     window.fillCurrentLocationToGeoModal = function() {
       if (!navigator.geolocation) return showToast("GPS غير مدعوم على هذا الجهاز", "error");
@@ -277,8 +314,9 @@ export function createAttendanceModule(ctx) {
     window.saveGeoFenceSettings = async function(e) {
       e.preventDefault(); if (!can("canManageSettings")) return;
       const geoFence = { enabled: Boolean(document.getElementById("geo-enabled")?.checked), lat: Number(document.getElementById("geo-lat")?.value), lng: Number(document.getElementById("geo-lng")?.value), radiusMeters: Math.max(10, Number(document.getElementById("geo-radius")?.value || 100)) };
+      const weeklyOffDays = Array.from(document.querySelectorAll(".store-off-day-cb:checked")).map(cb => Number(cb.value));
       setLoading(true);
-      try { await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { geoFence, updatedAt: Date.now() })); await writeAuditLog("geofence_update", state.storeId, geoFence.enabled ? `مفعّل (${geoFence.radiusMeters}m)` : "معطّل"); closeModal(); showToast("تم حفظ إعدادات GPS للمتجر", "success"); } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
+      try { await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { geoFence, weeklyOffDays, updatedAt: Date.now() })); await writeAuditLog("geofence_update", state.storeId, geoFence.enabled ? `مفعّل (${geoFence.radiusMeters}m)` : "معطّل"); closeModal(); showToast("تم حفظ إعدادات GPS والعطل للمتجر", "success"); } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
     window.setShiftAction = async function(action) {
       const uid = state.profile?.uid; if (!uid || isStoreOwner()) return;
@@ -315,10 +353,12 @@ export function createAttendanceModule(ctx) {
       const now = Date.now(), todayKey = getDateKeyFromTs(now), activeMonth = monthKey || state.timesheetMonth || todayKey.slice(0, 7);
       state.timesheetMonth = activeMonth;
       const cells = getMonthCalendarCells(activeMonth), weekHeaders = ["أح", "إث", "ث", "أر", "خ", "ج", "س"], memberGrouped = uid ? groupEntriesByDate(state.attendance[uid] || {}) : null;
+      const member = uid ? (state.members?.[uid] || state.profile || {}) : null;
+      const offDaysSet = new Set(uid ? getEffectiveOffDays(member, state.meta || {}) : normalizeOffDays(state.meta?.weeklyOffDays));
       const getDayNetSec = (dk) => uid ? computeDaySummary(memberGrouped[dk] || []).netWorkedSec : Object.values(state.members || {}).filter(m => m.role !== "owner").reduce((sum, m) => sum + computeDaySummary(groupEntriesByDate(state.attendance[m.uid] || {})[dk] || []).netWorkedSec, 0);
       const monthTotalSec = cells.filter(Boolean).reduce((acc, cell) => acc + getDayNetSec(cell.key), 0);
       const staffFilterHtml = can("canViewTimesheets") ? `<select onchange="openFullShiftCalendarModal('${activeMonth}', this.value || null)" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold"><option value="" ${!uid ? "selected" : ""}>كل الموظفين (مجموع الساعات الصافية)</option>${Object.values(state.members || {}).filter(m => m.role !== "owner").map(m => `<option value="${m.uid}" ${uid === m.uid ? "selected" : ""}>${m.name}</option>`).join("")}</select>` : "";
-      openModal(uid ? `رزنامة ${state.members?.[uid]?.name || state.profile?.name || ""} — ${activeMonth}` : `رزنامة الفريق الكاملة — ${activeMonth}`, `<div class="space-y-3 text-xs">${staffFilterHtml}<div class="flex items-center justify-between gap-2 bg-slate-50 p-3 rounded-2xl border border-slate-100"><input type="month" value="${activeMonth}" onchange="openFullShiftCalendarModal(this.value, ${uid ? `'${uid}'` : "null"})" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-mono font-bold" dir="ltr" /><div class="text-end font-mono"><span class="text-[10px] text-slate-500 block">مجموع الشهر الصافي</span><b class="text-emerald-700">${formatHM(monthTotalSec)}</b></div></div><div class="grid grid-cols-7 gap-1 text-center text-[10px] font-bold text-slate-400">${weekHeaders.map(h => `<div class="py-1">${h}</div>`).join("")}</div><div class="grid grid-cols-7 gap-1.5">${cells.map(cell => { if (!cell) return `<div class="h-14 rounded-xl bg-slate-50/40"></div>`; const netSec = getDayNetSec(cell.key), hasWork = netSec > 0, isToday = cell.key === todayKey, isSelected = cell.key === state.selectedShiftDate; return `<button type="button" onclick="closeModal(); selectShiftDate('${cell.key}', ${uid ? `'${uid}'` : "null"});" class="h-14 rounded-xl border p-1 flex flex-col items-center justify-between transition ${isSelected ? "bg-indigo-600 text-white border-indigo-600" : isToday ? "bg-indigo-50 text-indigo-900 border-indigo-300" : hasWork ? "bg-emerald-50/70 text-slate-900 border-emerald-200 hover:border-emerald-400" : "bg-white text-slate-500 border-slate-100 hover:border-slate-300"}"><span class="text-[11px] font-extrabold font-mono">${cell.day}</span><span class="text-[9px] font-mono font-bold leading-tight ${isSelected ? "text-indigo-100" : hasWork ? "text-emerald-700" : "text-slate-300"}">${hasWork ? formatHM(netSec) : "—"}</span></button>`; }).join("")}</div></div>`);
+      openModal(uid ? `رزنامة ${state.members?.[uid]?.name || state.profile?.name || ""} — ${activeMonth}` : `رزنامة الفريق الكاملة — ${activeMonth}`, `<div class="space-y-3 text-xs">${staffFilterHtml}<div class="flex items-center justify-between gap-2 bg-slate-50 p-3 rounded-2xl border border-slate-100"><input type="month" value="${activeMonth}" onchange="openFullShiftCalendarModal(this.value, ${uid ? `'${uid}'` : "null"})" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-mono font-bold" dir="ltr" /><div class="text-end font-mono"><span class="text-[10px] text-slate-500 block">مجموع الشهر الصافي</span><b class="text-emerald-700">${formatHM(monthTotalSec)}</b></div></div><div class="grid grid-cols-7 gap-1 text-center text-[10px] font-bold text-slate-400">${weekHeaders.map(h => `<div class="py-1">${h}</div>`).join("")}</div><div class="grid grid-cols-7 gap-1.5">${cells.map(cell => { if (!cell) return `<div class="h-14 rounded-xl bg-slate-50/40"></div>`; const netSec = getDayNetSec(cell.key), hasWork = netSec > 0, isToday = cell.key === todayKey, isSelected = cell.key === state.selectedShiftDate, isOff = offDaysSet.has(new Date(`${cell.key}T12:00:00`).getDay()); return `<button type="button" onclick="closeModal(); selectShiftDate('${cell.key}', ${uid ? `'${uid}'` : "null"});" class="h-14 rounded-xl border p-1 flex flex-col items-center justify-between transition ${isSelected ? "bg-indigo-600 text-white border-indigo-600" : isToday ? "bg-indigo-50 text-indigo-900 border-indigo-300" : hasWork ? "bg-emerald-50/70 text-slate-900 border-emerald-200 hover:border-emerald-400" : isOff ? "bg-amber-50/80 text-amber-800 border-amber-200" : "bg-white text-slate-500 border-slate-100 hover:border-slate-300"}"><span class="text-[11px] font-extrabold font-mono">${cell.day}</span><span class="text-[9px] font-mono font-bold leading-tight ${isSelected ? "text-indigo-100" : hasWork ? "text-emerald-700" : isOff ? "text-amber-700" : "text-slate-300"}">${hasWork ? formatHM(netSec) : (isOff ? "عطلة" : "—")}</span></button>`; }).join("")}</div></div>`);
     };
     window.openShiftDateModal = function(dateKey, targetUid = null, memberName = "") {
       const uid = targetUid || state.profile?.uid; if (!uid) return;
@@ -375,22 +415,22 @@ export function createAttendanceModule(ctx) {
     window.openStaffSalaryCalcModal = function(uid, memberName = "") {
       if (!can("canViewPayroll")) return showToast("لا تملك صلاحية حساب الرواتب", "error");
       const member = state.members?.[uid]; if (!member || member.role === "owner") return;
-      const { start, end } = getDefaultPayrollRange(), displayName = memberName || member.name || uid;
-      openModal(`حساب راتب — ${displayName}`, `<div class="space-y-3 text-xs"><div class="grid grid-cols-2 gap-2.5"><input type="date" id="sal-start" value="${start}" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="date" id="sal-end" value="${end}" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div class="grid grid-cols-2 gap-2.5"><select id="sal-type" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="hourly" ${(member.payType || "monthly") === "hourly" ? "selected" : ""}>بالساعة</option><option value="monthly" ${(member.payType || "monthly") === "monthly" ? "selected" : ""}>شهري</option><option value="weekly" ${(member.payType || "monthly") === "weekly" ? "selected" : ""}>أسبوعي</option></select><input type="number" step="0.01" id="sal-rate" value="${Number(member.payRate || 0)}" oninput="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><select id="sal-mult" onchange="recalcStaffSalaryUI('${uid}')" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="1">1x</option><option value="1.25">1.25x</option><option value="1.5" selected>1.5x</option><option value="2">2x</option></select><div id="sal-result-box" class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 font-mono space-y-1.5"></div><button type="button" onclick="saveStaffSalaryCalcLog('${uid}', '${displayName.replace(/'/g, "\\'")}')" class="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm">اعتماد وتسجيل في السجل</button></div>`);
+      const { start, end } = getDefaultPayrollRange(), displayName = memberName || member.name || uid, payType = normalizePayType(member.payType), offPaidDefault = member.payOffDays !== false;
+      openModal(`حساب راتب — ${displayName}`, `<div class="space-y-3 text-xs"><div class="grid grid-cols-2 gap-2.5"><input type="date" id="sal-start" value="${start}" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="date" id="sal-end" value="${end}" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div class="grid grid-cols-2 gap-2.5"><select id="sal-type" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="fixed" ${payType === "fixed" ? "selected" : ""}>راتب ثابت</option><option value="hourly" ${payType === "hourly" ? "selected" : ""}>حسب عدد الساعات</option></select><input type="number" step="0.01" id="sal-rate" value="${Number(member.payRate || 0)}" oninput="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div class="grid grid-cols-2 gap-2.5"><select id="sal-mult" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="1">إضافي 1x</option><option value="1.25">إضافي 1.25x</option><option value="1.5" selected>إضافي 1.5x</option><option value="2">إضافي 2x</option></select><select id="sal-off-paid" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="1" ${offPaidDefault ? "selected" : ""}>العطلة: مدفوعة</option><option value="0" ${!offPaidDefault ? "selected" : ""}>العطلة: غير مدفوعة</option></select></div><div id="sal-result-box" class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 font-mono space-y-1.5"></div><button type="button" onclick="saveStaffSalaryCalcLog('${uid}', '${displayName.replace(/'/g, "\\'")}')" class="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm">اعتماد وتسجيل في السجل</button></div>`);
       window.recalcStaffSalaryUI(uid);
     };
     window.recalcStaffSalaryUI = function(uid) {
       const member = state.members?.[uid], box = document.getElementById("sal-result-box"); if (!member || !box) return;
-      const startMs = new Date(`${document.getElementById("sal-start")?.value}T00:00:00`).getTime(), endMs = new Date(`${document.getElementById("sal-end")?.value}T23:59:59.999`).getTime(), mult = Number(document.getElementById("sal-mult")?.value || 1.5);
-      const calc = calcMemberPayrollForRange({ ...member, payType: document.getElementById("sal-type")?.value || member.payType || "monthly", payRate: Number(document.getElementById("sal-rate")?.value || 0) }, state.attendance?.[uid] || {}, startMs, endMs, mult);
-      box.innerHTML = `<div class="flex justify-between"><span>ساعات العمل الصافية:</span><b>${calc.workedHours}h</b></div><div class="flex justify-between"><span>أساسي / إضافي:</span><b>${calc.regularHours}h / ${calc.overtimeHours}h</b></div><div class="flex justify-between"><span>الأجر الأساسي:</span><b>${formatMoney(calc.basePay)}</b></div><div class="flex justify-between"><span>أجر الإضافي (${mult}x):</span><b>${formatMoney(calc.overtimePay)}</b></div><div class="flex justify-between pt-1.5 border-t border-slate-200 text-emerald-700 text-sm"><span>الإجمالي:</span><b>${formatMoney(calc.totalPay)}</b></div>`;
+      const startMs = new Date(`${document.getElementById("sal-start")?.value}T00:00:00`).getTime(), endMs = new Date(`${document.getElementById("sal-end")?.value}T23:59:59.999`).getTime(), mult = Number(document.getElementById("sal-mult")?.value || 1.5), payOffDays = document.getElementById("sal-off-paid")?.value !== "0";
+      const calc = calcMemberPayrollForRange({ ...member, payType: normalizePayType(document.getElementById("sal-type")?.value || member.payType), payRate: Number(document.getElementById("sal-rate")?.value || 0), payOffDays }, state.attendance?.[uid] || {}, startMs, endMs, mult, { storeMeta: state.meta || {}, payOffDays });
+      box.innerHTML = `<div class="flex justify-between"><span>أيام العطلة / العمل:</span><b>${calc.offDaysCount} / ${calc.workingDaysCount}</b></div><div class="flex justify-between"><span>ساعات العمل الصافية:</span><b>${calc.workedHours}h</b></div><div class="flex justify-between"><span>أساسي / إضافي:</span><b>${calc.regularHours}h / ${calc.overtimeHours}h</b></div><div class="flex justify-between"><span>الأجر الأساسي:</span><b>${formatMoney(calc.basePay)}</b></div><div class="flex justify-between"><span>أجر الإضافي (${mult}x):</span><b>${formatMoney(calc.overtimePay)}</b></div><div class="flex justify-between pt-1.5 border-t border-slate-200 text-emerald-700 text-sm"><span>الإجمالي:</span><b>${formatMoney(calc.totalPay)}</b></div>`;
     };
     window.saveStaffSalaryCalcLog = async function(uid, displayName) {
       const member = state.members?.[uid]; if (!member || member.role === "owner" || !can("canViewPayroll")) return;
-      const s = document.getElementById("sal-start")?.value, e = document.getElementById("sal-end")?.value, startMs = new Date(`${s}T00:00:00`).getTime(), endMs = new Date(`${e}T23:59:59.999`).getTime(), mult = Number(document.getElementById("sal-mult")?.value || 1.5), payType = document.getElementById("sal-type")?.value || member.payType || "monthly", payRate = Number(document.getElementById("sal-rate")?.value || 0);
-      const calc = calcMemberPayrollForRange({ ...member, payType, payRate }, state.attendance?.[uid] || {}, startMs, endMs, mult);
+      const s = document.getElementById("sal-start")?.value, e = document.getElementById("sal-end")?.value, startMs = new Date(`${s}T00:00:00`).getTime(), endMs = new Date(`${e}T23:59:59.999`).getTime(), mult = Number(document.getElementById("sal-mult")?.value || 1.5), payType = normalizePayType(document.getElementById("sal-type")?.value || member.payType), payRate = Number(document.getElementById("sal-rate")?.value || 0), payOffDays = document.getElementById("sal-off-paid")?.value !== "0";
+      const calc = calcMemberPayrollForRange({ ...member, payType, payRate, payOffDays }, state.attendance?.[uid] || {}, startMs, endMs, mult, { storeMeta: state.meta || {}, payOffDays });
       setLoading(true);
-      try { await update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), { payType, payRate }); await push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "salary_calc", itemName: displayName, user: state.profile?.name || "", note: `راتب (${s} → ${e}) • ${calc.totalPay} ${state.meta?.currency || ""} (${mult}x)`, ts: Date.now() }); await writeAuditLog("salary_calc", displayName, `${calc.totalPay} ${state.meta?.currency || ""}`); closeModal(); showToast("تم اعتماد وحفظ حساب الراتب", "success"); } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
+      try { await update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), { payType, payRate, payOffDays }); await push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "salary_calc", itemName: displayName, user: state.profile?.name || "", note: `راتب (${s} → ${e}) • ${calc.totalPay} ${state.meta?.currency || ""} (${mult}x)`, ts: Date.now() }); await writeAuditLog("salary_calc", displayName, `${calc.totalPay} ${state.meta?.currency || ""}`); closeModal(); showToast("تم اعتماد وحفظ حساب الراتب", "success"); } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
     window.togglePayrollSelectAll = function(checked) { document.querySelectorAll(".payroll-staff-cb").forEach(cb => { cb.checked = Boolean(checked); }); window.updatePayrollSelectedCount(); };
     window.updatePayrollSelectedCount = function() {
@@ -410,10 +450,10 @@ export function createAttendanceModule(ctx) {
       if (!selectedUids.length) return showToast("اختر موظفاً واحداً على الأقل للتصدير", "error");
       const startStr = document.getElementById("payroll-start")?.value, endStr = document.getElementById("payroll-end")?.value, overtimeMult = Number(document.getElementById("payroll-ot-mult")?.value || 1.5);
       const startMs = new Date(`${startStr}T00:00:00`).getTime(), endMs = new Date(`${endStr}T23:59:59.999`).getTime(), currency = state.meta?.currency || "USD";
-      const headers = ["Store ID", "Store Name", "From", "To", "Staff Name", "Role", "Job Title", "Pay Type", "Pay Rate", "Gross Hours", "Break Hours", "Total Worked Hours", "Regular Hours", "Overtime Hours", "Base Pay", "Overtime Pay", "Total Pay", "Currency"];
+      const headers = ["Store ID", "Store Name", "From", "To", "Staff Name", "Role", "Job Title", "Pay Type", "Pay Rate", "Off Days Paid", "Off Days Count", "Working Days Count", "Gross Hours", "Break Hours", "Total Worked Hours", "Regular Hours", "Overtime Hours", "Base Pay", "Overtime Pay", "Total Pay", "Currency"];
       let grandTotal = 0;
-      const rows = selectedUids.map(uid => state.members?.[uid]).filter(Boolean).map(m => { const calc = calcMemberPayrollForRange(m, state.attendance?.[m.uid] || {}, startMs, endMs, overtimeMult); grandTotal += Number(calc.totalPay || 0); return [state.storeId, state.meta?.storeName || "", startStr, endStr, m.name || "", m.role || "staff", m.jobTitle || "", m.payType || "monthly", Number(m.payRate || 0).toFixed(2), calc.grossHours, calc.breakHours, calc.workedHours, calc.regularHours, calc.overtimeHours, calc.basePay, calc.overtimePay, calc.totalPay, currency].map(escapeCsvCell).join(","); });
-      rows.push(["", "", "", "", "TOTAL", "", "", "", "", "", "", "", "", "", "", "", grandTotal.toFixed(2), currency].map(escapeCsvCell).join(","));
+      const rows = selectedUids.map(uid => state.members?.[uid]).filter(Boolean).map(m => { const calc = calcMemberPayrollForRange(m, state.attendance?.[m.uid] || {}, startMs, endMs, overtimeMult, { storeMeta: state.meta || {} }); grandTotal += Number(calc.totalPay || 0); return [state.storeId, state.meta?.storeName || "", startStr, endStr, m.name || "", m.role || "staff", m.jobTitle || "", calc.payType, Number(m.payRate || 0).toFixed(2), calc.payOffDays ? "yes" : "no", calc.offDaysCount, calc.workingDaysCount, calc.grossHours, calc.breakHours, calc.workedHours, calc.regularHours, calc.overtimeHours, calc.basePay, calc.overtimePay, calc.totalPay, currency].map(escapeCsvCell).join(","); });
+      rows.push(["", "", "", "", "TOTAL", "", "", "", "", "", "", "", "", "", "", "", "", "", "", grandTotal.toFixed(2), currency].map(escapeCsvCell).join(","));
       const url = URL.createObjectURL(new Blob(["\uFEFF" + [headers.map(escapeCsvCell).join(","), ...rows].join("\n")], { type: "text/csv;charset=utf-8;" }));
       const a = document.createElement("a"); a.href = url; a.download = `payroll_${state.storeId}_${startStr}_to_${endStr}.csv`; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
       try { await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "payroll_export", itemName: `رواتب ${selectedUids.length} موظف`, user: state.profile?.name || "", note: `تصدير CSV (${startStr} → ${endStr}) • الإجمالي: ${grandTotal.toFixed(2)} ${currency}`, ts: Date.now() })); } catch (_) {}
@@ -430,9 +470,9 @@ export function createAttendanceModule(ctx) {
       const member = state.members?.[uid]; if (!member || member.role === "owner") return;
       const startStr = document.getElementById("single-payroll-start")?.value, endStr = document.getElementById("single-payroll-end")?.value, overtimeMult = Number(document.getElementById("single-payroll-ot-mult")?.value || 1.5);
       const startMs = new Date(`${startStr}T00:00:00`).getTime(), endMs = new Date(`${endStr}T23:59:59.999`).getTime(), currency = state.meta?.currency || "USD";
-      const calc = calcMemberPayrollForRange(member, state.attendance?.[uid] || {}, startMs, endMs, overtimeMult);
-      const headers = ["Store ID", "Store Name", "From", "To", "Staff Name", "Role", "Job Title", "Pay Type", "Pay Rate", "Gross Hours", "Break Hours", "Total Worked Hours", "Regular Hours", "Overtime Hours", "Base Pay", "Overtime Pay", "Total Pay", "Currency"];
-      const row = [state.storeId, state.meta?.storeName || "", startStr, endStr, member.name || memberName || "", member.role || "staff", member.jobTitle || "", member.payType || "monthly", Number(member.payRate || 0).toFixed(2), calc.grossHours, calc.breakHours, calc.workedHours, calc.regularHours, calc.overtimeHours, calc.basePay, calc.overtimePay, calc.totalPay, currency].map(escapeCsvCell).join(",");
+      const calc = calcMemberPayrollForRange(member, state.attendance?.[uid] || {}, startMs, endMs, overtimeMult, { storeMeta: state.meta || {} });
+      const headers = ["Store ID", "Store Name", "From", "To", "Staff Name", "Role", "Job Title", "Pay Type", "Pay Rate", "Off Days Paid", "Off Days Count", "Working Days Count", "Gross Hours", "Break Hours", "Total Worked Hours", "Regular Hours", "Overtime Hours", "Base Pay", "Overtime Pay", "Total Pay", "Currency"];
+      const row = [state.storeId, state.meta?.storeName || "", startStr, endStr, member.name || memberName || "", member.role || "staff", member.jobTitle || "", calc.payType, Number(member.payRate || 0).toFixed(2), calc.payOffDays ? "yes" : "no", calc.offDaysCount, calc.workingDaysCount, calc.grossHours, calc.breakHours, calc.workedHours, calc.regularHours, calc.overtimeHours, calc.basePay, calc.overtimePay, calc.totalPay, currency].map(escapeCsvCell).join(",");
       const url = URL.createObjectURL(new Blob(["\uFEFF" + [headers.map(escapeCsvCell).join(","), row].join("\n")], { type: "text/csv;charset=utf-8;" }));
       const a = document.createElement("a"); a.href = url; a.download = `payroll_${state.storeId}_${String(member.name || uid).replace(/[^\w\u0600-\u06FF-]+/g, "_")}_${startStr}_to_${endStr}.csv`; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
       try { await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "payroll_export_single", itemName: member.name || memberName || uid, user: state.profile?.name || "", note: `تصدير راتب فردي (${startStr} → ${endStr}) • ${calc.totalPay} ${currency}`, ts: Date.now() })); } catch (_) {}
