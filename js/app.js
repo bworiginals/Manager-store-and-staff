@@ -6,6 +6,7 @@ import { PERMISSION_KEYS, buildPermissionsPreset, normalizeMemberPermissions, cr
 import { createTasksLeaveModule, getLeaveInfo } from "./tasks-leave.js";
 import { createInventoryModule } from "./inventory.js";
 import { createAttendanceModule, formatTimeAMPM, formatHM, getDateKeyFromTs, groupEntriesByDate, computeDaySummary, computeTimesheetSummary, evaluatePunctuality } from "./attendance.js";
+import { SUPPORT_CATEGORIES, submitSupportTicket } from "./modules/support.js";
 
 const state = {
   lang: localStorage.getItem("almudeer_lang") || "ar", user: null, storeId: localStorage.getItem("almudeer_store_id") || "",
@@ -14,6 +15,7 @@ const state = {
   timesheetSearch: "", timesheetMonth: new Date().toISOString().slice(0, 7), searchQuery: "", expandedInventoryId: null, listeners: []
 };
 window.state = state;
+window.auth = auth;
 
 let shiftStripScrollLeft = 0, shiftUserInteractingUntil = 0, drawerCloseTimer = null;
 let barcodeStream = null, barcodeScanTimer = null, zxingReader = null, isStoppingBarcode = false;
@@ -39,6 +41,15 @@ const getStaffLimitByPlan = (meta = {}) => typeof meta.staffLimit === "number" ?
 const getStaffCount = () => Object.values(state.members || {}).filter(m => m.role !== "owner").length;
 const withTimeout = (promise, ms = 25000) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(t("timeoutError"))), ms))]);
 const formatErr = (err, fallback = "حدث خطأ") => `${err?.code ? `[${err.code}] ` : ""}${err?.message || fallback}`;
+
+function escapeSupportHtml(str = "") {
+  return String(str)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
 
 function showToast(msg, type = "info") {
   const el = document.createElement("div");
@@ -104,6 +115,58 @@ window.openModal = function(title, htmlContent) {
 };
 window.closeModal = function() { stopBarcodeScanner(); const backdrop = document.getElementById("modal-backdrop"); backdrop.classList.add("hidden"); backdrop.classList.remove("flex"); };
 window.openLegalModal = type => openModal(type === "privacy" ? t("privacyPolicy") : t("termsOfUse"), `<p class="text-xs leading-6 text-slate-600">${type === "privacy" ? "البيانات محفوظة لكل متجر بشكل مستقل عبر Firebase." : "يرجى استخدام النظام بمسؤولية."}</p>`);
+
+window.openContactModal = function() {
+  const user = auth.currentUser || state.user;
+  if (!user) {
+    return showToast("سجّل الدخول أولاً لإرسال طلب الدعم.", "error");
+  }
+
+  const categoryOptions = SUPPORT_CATEGORIES
+    .map(c => `<option value="${escapeSupportHtml(c.id)}">${escapeSupportHtml(c.labelAr)}</option>`)
+    .join("");
+
+  openModal("تواصل معنا — دعم المشتركين", `
+    <form onsubmit="submitPlatformSupportTicket(event)" class="space-y-3 text-xs">
+      <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-1 text-[11px] text-slate-600">
+        <div>المتجر: <b class="text-slate-900">${escapeSupportHtml(state.meta?.storeName || state.storeId || "—")}</b></div>
+        <div>الحساب: <b class="text-slate-900">${escapeSupportHtml(user.email || user.uid)}</b></div>
+      </div>
+      <div>
+        <label class="block font-bold text-slate-700 mb-1">نوع المشكلة</label>
+        <select id="ticket-category" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm">
+          ${categoryOptions}
+        </select>
+      </div>
+      <div>
+        <label class="block font-bold text-slate-700 mb-1">عنوان المشكلة</label>
+        <input type="text" id="ticket-subject" maxlength="140" required placeholder="ملخص قصير للمشكلة..." class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+      </div>
+      <div>
+        <label class="block font-bold text-slate-700 mb-1">تفاصيل المشكلة</label>
+        <textarea id="ticket-message" rows="4" maxlength="2000" required placeholder="اشرح شو صار بالضبط أو اكتب نص الخطأ..." class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm"></textarea>
+      </div>
+      <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm">
+        إرسال التذكرة
+      </button>
+    </form>
+  `);
+};
+
+window.submitPlatformSupportTicket = async function(e) {
+  e.preventDefault();
+  const category = document.getElementById("ticket-category")?.value || "bug";
+  const subject = (document.getElementById("ticket-subject")?.value || "").trim();
+  const message = (document.getElementById("ticket-message")?.value || "").trim();
+
+  setLoading(true, "جاري إرسال طلب الدعم...");
+  try {
+    const ok = await submitSupportTicket({ category, subject, message });
+    if (ok) closeModal();
+  } finally {
+    setLoading(false);
+  }
+};
 
 const tasksLeaveMod = createTasksLeaveModule({ state, t, formatTimeAMPM, formatErr, withTimeout, setLoading, showToast, writeAuditLog, openModal, closeModal, hasManagerAccess, can, syncTasksSectionUI: () => { const host = document.getElementById("tasks-host"); if (host && state.profile) { host.innerHTML = tasksLeaveMod.renderTasksSection(hasManagerAccess()); lucide.createIcons(); } } });
 const inventoryMod = createInventoryModule({ state, t, formatMoney, formatErr, withTimeout, setLoading, showToast, writeAuditLog, openModal, closeModal, renderApp, can, stopBarcodeScanner, setBarcodeScannerRefs: ({ stream, timer, reader }) => { if (stream) barcodeStream = stream; if (timer) barcodeScanTimer = timer; if (reader) zxingReader = reader; } });
