@@ -189,9 +189,10 @@ function setLoading(show, text = "") {
 window.setLoading = setLoading;
 
 function applyDrawerPosition(drawer, isOpen) {
-  const isRtl = document.documentElement.dir === "rtl";
-  drawer.style.left = isRtl ? "0" : "auto"; drawer.style.right = isRtl ? "auto" : "0";
-  drawer.style.transform = isOpen ? "translateX(0)" : (isRtl ? "translateX(-100%)" : "translateX(100%)");
+  // الشريط الجانبي يتبع مكان زر (☰) المثبت على اليسار في الهيدر
+  drawer.style.left = "0";
+  drawer.style.right = "auto";
+  drawer.style.transform = isOpen ? "translateX(0)" : "translateX(-100%)";
 }
 function syncDrawerPermissions() {
   const ownerStore = isStoreOwner(), logsBtn = document.getElementById("drawer-logs-btn"), subsBtn = document.getElementById("drawer-subs-btn"), settingsBtn = document.getElementById("drawer-settings-btn");
@@ -354,7 +355,11 @@ window.setLanguage = function(lang) {
   document.getElementById("brand-name-auth").textContent = t("appName"); document.getElementById("brand-sub-auth").textContent = t("appSub");
   document.getElementById("brand-badge-auth").textContent = t("iconChar"); document.getElementById("brand-badge-app").textContent = t("iconChar");
   document.getElementById("lang-select-auth").value = lang; document.getElementById("lang-select-app").value = lang;
-  document.querySelectorAll("[data-i18n]").forEach(el => { el.textContent = t(el.getAttribute("data-i18n")); });
+  document.querySelectorAll("[data-i18n]").forEach(el => {
+    const key = el.getAttribute("data-i18n");
+    const val = t(key);
+    if (val && val !== key) el.textContent = val;
+  });
   if (state.profile) renderApp();
 };
 window.switchAuthTab = tab => { const isLogin = tab === "login"; document.getElementById("login-form").classList.toggle("hidden", !isLogin); document.getElementById("register-form").classList.toggle("hidden", isLogin); document.getElementById("tab-login-btn").className = isLogin ? "py-2.5 text-xs font-bold rounded-xl bg-white text-indigo-600 shadow-sm transition" : "py-2.5 text-xs font-bold rounded-xl text-slate-600 transition"; document.getElementById("tab-register-btn").className = !isLogin ? "py-2.5 text-xs font-bold rounded-xl bg-white text-indigo-600 shadow-sm transition" : "py-2.5 text-xs font-bold rounded-xl text-slate-600 transition"; };
@@ -488,7 +493,7 @@ window.enableBrowserNotifications = async () => { if (!("Notification" in window
 window.openAddStaffModal = () => {
   if (!can("canManageStaff")) return showToast("لا تملك صلاحية إضافة الموظفين", "error");
   if (getStaffCount() >= getStaffLimitByPlan(state.meta || {})) return showToast("تم الوصول للحد الأقصى للموظفين", "error");
-  openModal(t("addStaff"), `<form onsubmit="createStaffAccount(event)" class="space-y-3 text-xs"><input type="text" id="staff-name" required placeholder="اسم الموظف" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="text" id="staff-job-title" placeholder="${t("jobTitlePlaceholder")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="email" id="staff-email" required placeholder="staff@store.com" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="password" id="staff-password" required minlength="6" placeholder="كلمة مرور" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><div class="grid grid-cols-2 gap-2.5"><select id="staff-pay-type" class="px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="fixed">راتب ثابت</option><option value="hourly">حسب عدد الساعات</option></select><input type="number" step="0.01" id="staff-pay-rate" value="0" class="px-3 py-2.5 rounded-xl border border-slate-200" /></div><div class="grid grid-cols-2 gap-2.5"><input type="time" id="staff-shift-start" value="09:00" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="number" min="0" max="120" id="staff-grace-min" value="10" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>${renderStaffOffDaysControls("add-staff", null)}${renderPermissionsEditorHtml("staff", buildPermissionsPreset("basic", false))}<button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">إنشاء حساب الموظف</button></form>`);
+  openModal(t("addStaff"), `<form onsubmit="createStaffAccount(event)" class="space-y-3 text-xs"><input type="text" id="staff-name" required placeholder="اسم الموظف" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="text" id="staff-job-title" placeholder="${t("jobTitlePlaceholder")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="email" id="staff-email" required placeholder="staff@store.com" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="password" id="staff-password" required minlength="6" placeholder="كلمة مرور" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><div class="grid grid-cols-2 gap-2.5"><select id="staff-pay-type" class="px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="fixed">راتب ثابت</option><option value="hourly">حسب عدد الساعات</option></select><input type="number" step="0.01" id="staff-pay-rate" value="0" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200" /></div><div class="grid grid-cols-2 gap-2.5"><input type="time" id="staff-shift-start" value="09:00" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="number" min="0" max="120" id="staff-grace-min" value="10" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>${renderStaffOffDaysControls("add-staff", null)}${renderPermissionsEditorHtml("staff", buildPermissionsPreset("basic", false))}<button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">إنشاء حساب الموظف</button></form>`);
 };
 window.createStaffAccount = async e => {
   e.preventDefault(); if (!can("canManageStaff")) return;
