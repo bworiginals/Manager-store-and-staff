@@ -321,9 +321,6 @@ export function createAttendanceModule(ctx) {
       <div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm space-y-3">
         <div class="flex items-center justify-between gap-2"><span class="text-xs font-extrabold text-slate-800">${t("dailyTimesheetTitle")}${state.profile?.jobTitle ? " • " + state.profile.jobTitle : ""}</span><div class="flex items-center gap-1.5"><button type="button" onclick="openFullShiftCalendarModal('${activeDate.slice(0, 7)}', '${uid}')" class="px-2.5 py-1 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold flex items-center gap-1"><i data-lucide="calendar-days" class="w-3.5 h-3.5"></i><span>${t("calendarLabel")}</span></button><span class="text-[11px] font-bold px-2.5 py-0.5 rounded-full ${att.status === "working" ? "bg-emerald-50 text-emerald-700" : att.status === "break" ? "bg-amber-50 text-amber-700" : "bg-slate-100 text-slate-600"}">${att.status === "working" ? t("onShift") : att.status === "break" ? t("onBreak") : t("offShift")}</span></div></div>
         ${punct.status !== "none" ? `<div class="px-3 py-1.5 rounded-xl text-[11px] font-bold ${punct.status === "late" ? "bg-rose-50 text-rose-700" : "bg-emerald-50 text-emerald-700"}">${t("shiftLabel")} ${state.profile.shiftStart || "09:00"}: ${punct.label}</div>` : ""}
-        <div id="last-7-days-strip" onscroll="window.__setShiftStrip(this.scrollLeft, 900)" ontouchstart="window.__setShiftStrip(this.scrollLeft, 1500)" ontouchend="window.__setShiftStrip(this.scrollLeft, 900)" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
-          ${lastWeekKeys.map(dk => { const isSelected = dk === activeDate, dSum = computeDaySummary(grouped[dk] || []); return `<button type="button" onclick="window.__setShiftStrip(document.getElementById('last-7-days-strip')?.scrollLeft || 0, 0); selectShiftDate('${dk}');" class="px-3 py-2 rounded-2xl text-start shrink-0 border transition min-w-[84px] ${isSelected ? "bg-indigo-600 text-white border-indigo-600" : "bg-slate-50 text-slate-700 border-slate-200 hover:border-indigo-300"}"><span class="block text-[10px] font-mono font-bold ${isSelected ? "text-indigo-100" : "text-slate-500"}">${dk === todayKey ? t("todayLabel") : dk.slice(5)}</span><span class="block text-[11px] font-mono font-extrabold mt-0.5 ${isSelected ? "text-white" : dSum.netWorkedSec > 0 ? "text-emerald-700" : "text-slate-400"}">${dSum.netWorkedSec > 0 ? formatHM(dSum.netWorkedSec) : "—"}</span></button>`; }).join("")}
-        </div>
         <div class="text-center py-3 rounded-2xl bg-slate-50 border border-slate-100 space-y-1">
           <div id="shift-timer-mode" class="text-[10px] font-bold text-slate-500">${timerSnap.mode}</div>
           <div id="shift-live-timer" class="text-3xl font-extrabold font-mono ${att.status === "break" ? "text-amber-600" : "text-slate-900"}" dir="ltr">${timerSnap.text}</div>
@@ -331,10 +328,40 @@ export function createAttendanceModule(ctx) {
           <div class="text-[11px] text-slate-400 pt-1">${t("firstInLabel")}: ${formatTimeAMPM(daySum.firstIn)} • ${t("lastOutLabel")}: ${formatTimeAMPM(daySum.lastOut)}</div>
         </div>
         ${shiftButtonsHtml}
-        ${att.status === "working" ? `<button type="button" onclick="openEarlyLeaveModal()" class="w-full py-2.5 rounded-2xl bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 font-extrabold text-xs flex items-center justify-center gap-1.5 transition"><i data-lucide="log-out" class="w-4 h-4"></i><span>${t("earlyLeaveBtn")}</span></button>` : ""}
       </div>
-      <div id="employee-leave-host">${renderEmployeeLeaveCard(state.profile)}</div>
-      <div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm space-y-2"><div class="flex items-center justify-between"><h3 class="text-xs font-extrabold text-slate-800">${t("timeEntriesTitle")} (${list.length})</h3><button type="button" onclick="openShiftDateModal('${activeDate}')" class="text-[11px] font-bold text-indigo-600 hover:underline">${t("summaryForDate", { date: activeDate })}</button></div>${list.length === 0 ? `<p class="text-xs text-slate-400 text-center py-3">${t("noData")}</p>` : list.map(e => `<div class="w-full p-3 rounded-2xl bg-slate-50 border border-slate-100 flex items-center justify-between text-start"><div><b class="text-xs font-mono text-slate-900">${formatTimeAMPM(e.ts)}</b><span class="ms-2 px-2 py-0.5 rounded-full text-[10px] font-bold bg-white border border-slate-200 text-slate-700">${e.type.toUpperCase()}${e.earlyLeave ? " • " + t("earlyLeaveTag") : ""}</span><p class="text-[11px] text-slate-500 mt-0.5">${e.location || ""} ${e.note ? "• " + e.note : ""}</p></div></div>`).join("")}</div>
+
+      <div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm space-y-3">
+        <div class="flex items-center justify-between">
+          <h3 class="text-xs font-extrabold text-slate-800">${t("dailyTimesheetTitle")} & ${t("timeEntriesTitle")} (${list.length})</h3>
+          <button type="button" onclick="openShiftDateModal('${activeDate}')" class="text-[11px] font-bold text-indigo-600 hover:underline">${t("summaryForDate", { date: activeDate })}</button>
+        </div>
+        <div id="last-7-days-strip" onscroll="window.__setShiftStrip(this.scrollLeft, 900)" ontouchstart="window.__setShiftStrip(this.scrollLeft, 1500)" ontouchend="window.__setShiftStrip(this.scrollLeft, 900)" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+          ${lastWeekKeys.map(dk => { const isSelected = dk === activeDate, dSum = computeDaySummary(grouped[dk] || []); return `<button type="button" onclick="window.__setShiftStrip(document.getElementById('last-7-days-strip')?.scrollLeft || 0, 0); selectShiftDate('${dk}');" class="px-3 py-2 rounded-2xl text-start shrink-0 border transition min-w-[84px] ${isSelected ? "bg-indigo-600 text-white border-indigo-600" : "bg-slate-50 text-slate-700 border-slate-200 hover:border-indigo-300"}"><span class="block text-[10px] font-mono font-bold ${isSelected ? "text-indigo-100" : "text-slate-500"}">${dk === todayKey ? t("todayLabel") : dk.slice(5)}</span><span class="block text-[11px] font-mono font-extrabold mt-0.5 ${isSelected ? "text-white" : dSum.netWorkedSec > 0 ? "text-emerald-700" : "text-slate-400"}">${dSum.netWorkedSec > 0 ? formatHM(dSum.netWorkedSec) : "—"}</span></button>`; }).join("")}
+        </div>
+        ${list.length === 0 ? `<p class="text-xs text-slate-400 text-center py-3">${t("noData")}</p>` : `<div class="space-y-2">${list.map(e => `<div class="w-full p-3 rounded-2xl bg-slate-50 border border-slate-100 flex items-center justify-between text-start"><div><b class="text-xs font-mono text-slate-900">${formatTimeAMPM(e.ts)}</b><span class="ms-2 px-2 py-0.5 rounded-full text-[10px] font-bold bg-white border border-slate-200 text-slate-700">${e.type.toUpperCase()}${e.earlyLeave ? " • " + t("earlyLeaveTag") : ""}</span><p class="text-[11px] text-slate-500 mt-0.5">${e.location || ""} ${e.note ? "• " + e.note : ""}</p></div></div>`).join("")}</div>`}
+      </div>
+    `;
+  }
+
+  function renderEmployeeLeavesTab() {
+    const uid = state.profile?.uid; if (!uid || isStoreOwner()) return "";
+    const att = state.attendance[uid] || {};
+    const isWorking = att.status === "working";
+    return `
+      <div class="space-y-3">
+        <div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm space-y-2">
+          <div class="flex items-center justify-between">
+            <h3 class="text-xs font-extrabold text-slate-800">${t("earlyLeaveTitle")}</h3>
+            <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${isWorking ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-500"}">${isWorking ? t("onShift") : t("offShift")}</span>
+          </div>
+          <button type="button" onclick="openEarlyLeaveModal()" ${!isWorking ? "disabled" : ""} class="w-full py-3 rounded-2xl font-extrabold text-xs flex items-center justify-center gap-1.5 transition ${isWorking ? "bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300" : "bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed"}">
+            <i data-lucide="log-out" class="w-4 h-4"></i>
+            <span>${t("earlyLeaveBtn")}</span>
+          </button>
+          ${!isWorking ? `<p class="text-[11px] text-slate-400 text-center">${t("earlyLeaveMustBeWorking")}</p>` : ""}
+        </div>
+        <div id="employee-leave-host">${renderEmployeeLeaveCard(state.profile)}</div>
+      </div>
     `;
   }
 
@@ -774,5 +801,5 @@ export function createAttendanceModule(ctx) {
     };
   }
 
-  return { getShiftTimerSnapshot, syncShiftTimerOnly, renderEmployeeShiftTab, renderTimesheetsBoardOwner, renderTimesheetsTabOwner, registerWindowHandlers };
+  return { getShiftTimerSnapshot, syncShiftTimerOnly, renderEmployeeShiftTab, renderEmployeeLeavesTab, renderTimesheetsBoardOwner, renderTimesheetsTabOwner, registerWindowHandlers };
 }
