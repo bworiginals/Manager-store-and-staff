@@ -277,7 +277,7 @@ export function createAttendanceModule(ctx) {
   async function recomputeAndSaveAttendance(uid, entriesObj, extraFields = {}) {
     const sum = computeTimesheetSummary({ entries: entriesObj || {} });
     const payload = { entries: entriesObj || {}, status: sum.status, totalSeconds: sum.netWorkedSec, totalMinutes: Math.floor(sum.netWorkedSec / 60), grossSeconds: sum.grossWorkedSec, breakSeconds: sum.breakSec, checkInTime: sum.firstIn || null, checkOutTime: sum.lastOut || null, lastCheckIn: sum.workStart || null, currentBreakStart: sum.breakStart || null, updatedAt: Date.now(), ...extraFields };
-    state.attendance[uid] = { ...(state.attendance[uid] || {}), ...payload };
+    state.attendance = { ...(state.attendance || {}), [uid]: { ...(state.attendance?.[uid] || {}), ...payload } };
     if (state.storeId) await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/attendance/${uid}`), payload));
   }
 
@@ -438,7 +438,7 @@ export function createAttendanceModule(ctx) {
         const history = { ...(userAtt.history || {}), [`h_${now}`]: { action: "early_leave", ts: now } };
         state.selectedShiftDate = todayKey;
 
-        await recomputeAndSaveAttendance(uid, entries, { history, cycleResetAt: now });
+        await recomputeAndSaveAttendance(uid, entries, { history, cycleResetAt: now, breakCycleResetAt: null });
 
         let balanceSaved = false;
         if (deductDays > 0 && Number.isFinite(newAnnualUsed) && newAnnualUsed > prevAnnualUsed) {
@@ -482,7 +482,7 @@ export function createAttendanceModule(ctx) {
       entries[id] = { id, type: typeMap[action] || "in", ts: now, source: "iPhone", location: state.meta?.storeName || "", note: action };
       const history = { ...(current.history || {}), [`h_${now}`]: { action, ts: now } };
       const cycleResetAt = (action === "end_work" || action === "start_work") ? now : (current.cycleResetAt || null);
-      const breakCycleResetAt = action === "start_break" ? now : (current.breakCycleResetAt || null);
+      const breakCycleResetAt = action === "start_break" ? now : null;
       const todayKey = getDateKeyFromTs(now); state.selectedShiftDate = todayKey;
       setLoading(true);
       try {
