@@ -11,8 +11,14 @@ export function getLeaveInfo(member = {}) {
   const allowance = mode === "annual" ? annualAllowance : monthlyAllowance;
   const used = mode === "annual" ? annualUsed : monthlyUsed;
   return {
-    mode, monthlyAllowance, monthlyUsed, annualAllowance, annualUsed,
-    allowance, used, remaining: Math.max(0, allowance - used)
+    mode,
+    monthlyAllowance,
+    monthlyUsed,
+    annualAllowance,
+    annualUsed,
+    allowance,
+    used,
+    remaining: Math.max(0, Number((allowance - used).toFixed(2)))
   };
 }
 
@@ -53,6 +59,8 @@ const FALLBACK = {
   taskLabel: { ar: "المهمة", en: "Task", tr: "Görev", es: "Tarea", fr: "Tâche" },
   taskCompletedToast: { ar: "تم تسجيل إنجاز المهمة", en: "Task completed", tr: "Görev tamamlandı", es: "Tarea completada", fr: "Tâche terminée" },
   taskReopenedToast: { ar: "تمت إعادة فتح المهمة", en: "Task reopened", tr: "Görev yeniden açıldı", es: "Tarea reabierta", fr: "Tâche rouverte" },
+  invalidDateRange: { ar: "تاريخ النهاية يجب أن يكون بعد أو مساوياً لتاريخ البداية", en: "End date must be on or after start date", tr: "Bitiş tarihi başlangıçtan önce olamaz", es: "La fecha final debe ser igual o posterior", fr: "La date de fin doit être postérieure ou égale" },
+  invalidDaysCount: { ar: "أدخل عدد أيام صحيح أكبر من 0", en: "Enter a valid number of days greater than 0", tr: "0'dan büyük geçerli bir gün sayısı girin", es: "Ingrese un número de días válido", fr: "Entrez un nombre de jours valide" },
 };
 
 export function createTasksLeaveModule(ctx) {
@@ -68,6 +76,7 @@ export function createTasksLeaveModule(ctx) {
   const escapeAttr = v => String(v ?? "")
     .replaceAll("&", "&amp;")
     .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;")
     .replaceAll("<", "&lt;");
 
   function renderStatusBadge(status) {
@@ -102,8 +111,8 @@ export function createTasksLeaveModule(ctx) {
             ${myReqs.slice(0, 5).map(r => `
               <div class="p-2.5 rounded-xl bg-slate-50 flex items-center justify-between gap-2 text-[11px]">
                 <div class="min-w-0">
-                  <span class="font-mono font-bold text-slate-800" dir="ltr">${r.fromDate} → ${r.toDate}</span>
-                  <span class="text-slate-500 ms-1">(${r.days} ${escapeAttr(tr("dayUnit"))})</span>
+                  <span class="font-mono font-bold text-slate-800" dir="ltr">${escapeAttr(r.fromDate)} → ${escapeAttr(r.toDate)}</span>
+                  <span class="text-slate-500 ms-1">(${escapeAttr(r.days)} ${escapeAttr(tr("dayUnit"))})</span>
                   ${r.reason ? `<p class="text-[10px] text-slate-400 truncate">${escapeAttr(r.reason)}</p>` : ""}
                 </div>
                 ${renderStatusBadge(r.status)}
@@ -136,16 +145,16 @@ export function createTasksLeaveModule(ctx) {
             <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200/70 space-y-2 text-xs">
               <div class="flex items-start justify-between gap-2">
                 <div class="min-w-0">
-                  <p class="font-bold text-slate-900">${escapeAttr(name)} <span class="text-[10px] font-normal text-slate-500">• ${r.days} ${escapeAttr(tr("dayUnit"))} (${escapeAttr(modeLabel)})</span></p>
-                  <p class="text-[11px] font-mono text-slate-500 mt-0.5" dir="ltr">${r.fromDate} → ${r.toDate}</p>
+                  <p class="font-bold text-slate-900">${escapeAttr(name)} <span class="text-[10px] font-normal text-slate-500">• ${escapeAttr(r.days)} ${escapeAttr(tr("dayUnit"))} (${escapeAttr(modeLabel)})</span></p>
+                  <p class="text-[11px] font-mono text-slate-500 mt-0.5" dir="ltr">${escapeAttr(r.fromDate)} → ${escapeAttr(r.toDate)}</p>
                   ${r.reason ? `<p class="text-[11px] text-slate-600 mt-0.5">${escapeAttr(r.reason)}</p>` : ""}
                 </div>
                 ${renderStatusBadge(r.status)}
               </div>
               ${r.status === "pending" ? `
                 <div class="flex gap-2 pt-1">
-                  <button type="button" onclick="reviewLeaveRequest('${r.id}', true)" class="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px]">${escapeAttr(tr("approveDeduct"))}</button>
-                  <button type="button" onclick="reviewLeaveRequest('${r.id}', false)" class="px-4 py-2 rounded-xl bg-rose-50 text-rose-600 hover:bg-rose-100 font-bold text-[11px]">${escapeAttr(tr("reject"))}</button>
+                  <button type="button" onclick="reviewLeaveRequest('${escapeAttr(r.id)}', true)" class="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px]">${escapeAttr(tr("approveDeduct"))}</button>
+                  <button type="button" onclick="reviewLeaveRequest('${escapeAttr(r.id)}', false)" class="px-4 py-2 rounded-xl bg-rose-50 text-rose-600 hover:bg-rose-100 font-bold text-[11px]">${escapeAttr(tr("reject"))}</button>
                 </div>
               ` : ""}
             </div>
@@ -185,7 +194,7 @@ export function createTasksLeaveModule(ctx) {
             ? `<span class="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[10px] font-bold">${escapeAttr(tk.repeat === "daily" ? tr("dailyRepeat") : tr("weeklyRepeat"))}</span>`
             : "";
           const completedInfo = tk.done && tk.completedByName
-            ? `<span class="text-[10px] text-emerald-700 font-bold block mt-0.5">${escapeAttr(t("completedByLabel"))}: ${escapeAttr(tk.completedByName)} • ${formatTimeAMPM(tk.completedAt)}${tk.proofNote ? " — " + escapeAttr(tk.proofNote) : ""}</span>`
+            ? `<span class="text-[10px] text-emerald-700 font-bold block mt-0.5">${escapeAttr(t("completedByLabel"))}: ${escapeAttr(tk.completedByName)} • ${escapeAttr(formatTimeAMPM(tk.completedAt))}${tk.proofNote ? " — " + escapeAttr(tk.proofNote) : ""}</span>`
             : "";
 
           return `
@@ -197,17 +206,17 @@ export function createTasksLeaveModule(ctx) {
                     ${statusBadge}
                     ${repeatBadge}
                   </div>
-                  <p class="text-[10px] text-slate-500 mt-0.5">${escapeAttr(assigneeLabel)}${tk.dueDate ? ` • ${escapeAttr(tr("dueLabel"))}: <span class="font-mono">${tk.dueDate}</span>` : ""}</p>
+                  <p class="text-[10px] text-slate-500 mt-0.5">${escapeAttr(assigneeLabel)}${tk.dueDate ? ` • ${escapeAttr(tr("dueLabel"))}: <span class="font-mono">${escapeAttr(tk.dueDate)}</span>` : ""}</p>
                   ${completedInfo}
                 </div>
-                <button type="button" onclick="${tk.done ? `toggleTask('${tk.id}', false)` : `openTaskCompleteModal('${tk.id}')`}" class="px-3.5 py-2 rounded-xl text-xs font-extrabold shrink-0 transition ${tk.done ? "bg-white border border-slate-200 text-slate-600 hover:bg-slate-100" : "bg-white border border-emerald-600 text-emerald-700 hover:bg-emerald-50"}">
+                <button type="button" onclick="${tk.done ? `toggleTask('${escapeAttr(tk.id)}', false)` : `openTaskCompleteModal('${escapeAttr(tk.id)}')`}" class="px-3.5 py-2 rounded-xl text-xs font-extrabold shrink-0 transition ${tk.done ? "bg-white border border-slate-200 text-slate-600 hover:bg-slate-100" : "bg-white border border-emerald-600 text-emerald-700 hover:bg-emerald-50"}">
                   ${escapeAttr(tk.done ? t("undoDone") : t("markDone"))}
                 </button>
               </div>
               ${mgrMode ? `
                 <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-200/60">
-                  <button type="button" onclick="openEditTaskModal('${tk.id}')" class="px-3 py-1 rounded-lg bg-white border border-slate-200 text-slate-700 text-[11px] font-bold hover:bg-slate-50">${escapeAttr(t("editTask"))}</button>
-                  <button type="button" onclick="deleteTask('${tk.id}')" class="px-3 py-1 rounded-lg bg-rose-50 text-rose-600 text-[11px] font-bold hover:bg-rose-100">${escapeAttr(t("deleteTask"))}</button>
+                  <button type="button" onclick="openEditTaskModal('${escapeAttr(tk.id)}')" class="px-3 py-1 rounded-lg bg-white border border-slate-200 text-slate-700 text-[11px] font-bold hover:bg-slate-50">${escapeAttr(t("editTask"))}</button>
+                  <button type="button" onclick="deleteTask('${escapeAttr(tk.id)}')" class="px-3 py-1 rounded-lg bg-rose-50 text-rose-600 text-[11px] font-bold hover:bg-rose-100">${escapeAttr(t("deleteTask"))}</button>
                 </div>
               ` : ""}
             </div>
@@ -237,18 +246,32 @@ export function createTasksLeaveModule(ctx) {
       e.preventDefault();
       const uid = state.profile?.uid;
       if (!uid) return;
+      const fromDate = document.getElementById("leave-from")?.value || "";
+      const toDate = document.getElementById("leave-to")?.value || "";
+      const days = Number(document.getElementById("leave-days")?.value || 0);
+      if (fromDate && toDate && toDate < fromDate) {
+        return showToast(tr("invalidDateRange"), "error");
+      }
+      if (!Number.isFinite(days) || days <= 0) {
+        return showToast(tr("invalidDaysCount"), "error");
+      }
       const info = getLeaveInfo(state.profile);
-      const days = Number(document.getElementById("leave-days").value || 0);
       setLoading(true);
       try {
         await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/leaveRequests`), {
-          uid, memberName: state.profile.name || "", mode: info.mode, days,
-          fromDate: document.getElementById("leave-from").value,
-          toDate: document.getElementById("leave-to").value,
-          reason: document.getElementById("leave-reason").value.trim(),
-          status: "pending", createdAt: Date.now()
+          uid,
+          memberName: state.profile.name || "",
+          mode: info.mode,
+          days,
+          fromDate,
+          toDate,
+          reason: document.getElementById("leave-reason")?.value?.trim() || "",
+          status: "pending",
+          createdAt: Date.now()
         }));
-        closeModal(); showToast(tr("leaveSubmitted"), "success");
+        closeModal();
+        showToast(tr("leaveSubmitted"), "success");
+        ctx.renderApp?.();
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
@@ -258,29 +281,35 @@ export function createTasksLeaveModule(ctx) {
       if (!reqObj || reqObj.status !== "pending") return;
       const member = state.members?.[reqObj.uid] || {};
       const info = getLeaveInfo(member);
-      const days = Number(reqObj.days || 0);
+      const days = Math.max(0, Number(reqObj.days || 0));
       setLoading(true);
       try {
         await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/leaveRequests/${reqId}`), {
-          status: approve ? "approved" : "rejected", reviewedBy: state.profile.name, reviewedAt: Date.now()
+          status: approve ? "approved" : "rejected",
+          reviewedBy: state.profile.name,
+          reviewedAt: Date.now()
         }));
         if (approve) {
           const nextConfig = {
-            mode: info.mode, monthlyAllowance: info.monthlyAllowance, annualAllowance: info.annualAllowance,
-            monthlyUsed: reqObj.mode === "monthly" ? info.monthlyUsed + days : info.monthlyUsed,
-            annualUsed: reqObj.mode === "annual" ? info.annualUsed + days : info.annualUsed
+            mode: info.mode,
+            monthlyAllowance: info.monthlyAllowance,
+            annualAllowance: info.annualAllowance,
+            monthlyUsed: reqObj.mode === "monthly" ? Number((info.monthlyUsed + days).toFixed(2)) : info.monthlyUsed,
+            annualUsed: reqObj.mode === "annual" ? Number((info.annualUsed + days).toFixed(2)) : info.annualUsed
           };
           await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${reqObj.uid}`), { leaveConfig: nextConfig }));
+          if (state.members?.[reqObj.uid]) state.members[reqObj.uid].leaveConfig = nextConfig;
         }
-        await writeAuditLog(approve ? "leave_approved" : "leave_rejected", reqObj.memberName || reqObj.uid, `${days}${tr("dayUnit")}`);
+        try { await writeAuditLog(approve ? "leave_approved" : "leave_rejected", reqObj.memberName || reqObj.uid, `${days}${tr("dayUnit")}`); } catch (_) {}
         showToast(approve ? tr("leaveApprovedToast") : tr("leaveRejectedToast"), "success");
+        ctx.renderApp?.();
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
     window.openTaskCompleteModal = function(taskId) {
       const tk = state.tasks?.[taskId]; if (!tk) return;
       openModal(tr("confirmTaskDone"), `
-        <form onsubmit="submitTaskComplete(event, '${taskId}')" class="space-y-3 text-xs">
+        <form onsubmit="submitTaskComplete(event, '${escapeAttr(taskId)}')" class="space-y-3 text-xs">
           <p class="font-bold text-slate-800">${escapeAttr(tk.title)}</p>
           <div><label class="block font-bold mb-1">${escapeAttr(tr("proofNoteOptional"))}</label><input type="text" id="task-proof-note" placeholder="${escapeAttr(t("notePlaceholder"))}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200" /></div>
           <button type="submit" class="w-full py-3 rounded-2xl bg-emerald-600 text-white font-extrabold text-sm">${escapeAttr(t("markDone"))}</button>
@@ -296,7 +325,7 @@ export function createTasksLeaveModule(ctx) {
     };
 
     window.openAssignTaskModal = function() {
-      const staffOptions = Object.values(state.members || {}).filter(m => m.role !== "owner").map(m => `<option value="${m.uid}">${escapeAttr(m.name)}${m.jobTitle ? " (" + escapeAttr(m.jobTitle) + ")" : ""}</option>`).join("");
+      const staffOptions = Object.values(state.members || {}).filter(m => m.role !== "owner").map(m => `<option value="${escapeAttr(m.uid)}">${escapeAttr(m.name)}${m.jobTitle ? " (" + escapeAttr(m.jobTitle) + ")" : ""}</option>`).join("");
       const today = new Date().toISOString().slice(0, 10);
       openModal(t("assignTask"), `
         <form onsubmit="createTask(event)" class="space-y-3 text-xs">
@@ -320,25 +349,29 @@ export function createTasksLeaveModule(ctx) {
           assignedTo: document.getElementById("task-assignee")?.value || "all",
           repeat: document.getElementById("task-repeat")?.value || "none",
           dueDate: document.getElementById("task-due")?.value || "",
-          done: false, createdBy: state.profile?.uid || "", createdAt: Date.now()
+          done: false,
+          createdBy: state.profile?.uid || "",
+          createdAt: Date.now()
         }));
-        closeModal(); showToast(t("savedToast"), "success");
+        closeModal();
+        showToast(t("savedToast"), "success");
+        ctx.syncTasksSectionUI?.();
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
     window.openEditTaskModal = function(taskId) {
       if (!hasManagerAccess()) return;
       const tk = state.tasks?.[taskId]; if (!tk) return;
-      const staffOptions = Object.values(state.members || {}).filter(m => m.role !== "owner").map(m => `<option value="${m.uid}" ${tk.assignedTo === m.uid ? "selected" : ""}>${escapeAttr(m.name)}${m.jobTitle ? " (" + escapeAttr(m.jobTitle) + ")" : ""}</option>`).join("");
+      const staffOptions = Object.values(state.members || {}).filter(m => m.role !== "owner").map(m => `<option value="${escapeAttr(m.uid)}" ${tk.assignedTo === m.uid ? "selected" : ""}>${escapeAttr(m.name)}${m.jobTitle ? " (" + escapeAttr(m.jobTitle) + ")" : ""}</option>`).join("");
       openModal(`${t("editTask")} — ${tr("taskLabel")}`, `
-        <form onsubmit="saveTaskEdit(event, '${taskId}')" class="space-y-3 text-xs">
+        <form onsubmit="saveTaskEdit(event, '${escapeAttr(taskId)}')" class="space-y-3 text-xs">
           <input type="text" id="edit-task-title" value="${escapeAttr(tk.title || "")}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
           <div class="grid grid-cols-2 gap-2.5">
             <select id="edit-task-assignee" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white"><option value="all" ${!tk.assignedTo || tk.assignedTo === "all" ? "selected" : ""}>${escapeAttr(t("assignedToAll"))}</option>${staffOptions}</select>
             <select id="edit-task-repeat" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white"><option value="none" ${(tk.repeat || "none") === "none" ? "selected" : ""}>${escapeAttr(tr("onceRepeat"))}</option><option value="daily" ${tk.repeat === "daily" ? "selected" : ""}>${escapeAttr(tr("dailyRepeat"))}</option><option value="weekly" ${tk.repeat === "weekly" ? "selected" : ""}>${escapeAttr(tr("weeklyRepeat"))}</option></select>
           </div>
           <div class="grid grid-cols-2 gap-2.5">
-            <input type="date" id="edit-task-due" value="${tk.dueDate || ""}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" dir="ltr" />
+            <input type="date" id="edit-task-due" value="${escapeAttr(tk.dueDate || "")}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" dir="ltr" />
             <select id="edit-task-status" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white"><option value="open" ${!tk.done ? "selected" : ""}>${escapeAttr(t("notDoneBadge"))}</option><option value="done" ${tk.done ? "selected" : ""}>${escapeAttr(t("doneBadge"))}</option></select>
           </div>
           <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">${escapeAttr(t("saveBtn"))}</button>
@@ -362,7 +395,9 @@ export function createTasksLeaveModule(ctx) {
           ? { title, assignedTo, repeat, dueDate, done: true, completedBy: tk.completedBy || state.profile?.uid || "", completedByName: tk.completedByName || state.profile?.name || "", completedAt: tk.completedAt || now }
           : { title, assignedTo, repeat, dueDate, done: false, completedBy: null, completedByName: null, completedAt: null }
         ));
-        closeModal(); showToast(t("savedToast"), "success");
+        closeModal();
+        showToast(t("savedToast"), "success");
+        ctx.syncTasksSectionUI?.();
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
@@ -371,8 +406,10 @@ export function createTasksLeaveModule(ctx) {
       setLoading(true);
       try {
         await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/tasks`), { [taskId]: null }));
+        state.tasks = state.tasks || {};
         delete state.tasks[taskId];
-        showToast(t("deletedToast"), "info"); ctx.syncTasksSectionUI();
+        showToast(t("deletedToast"), "info");
+        ctx.syncTasksSectionUI?.();
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
@@ -388,11 +425,17 @@ export function createTasksLeaveModule(ctx) {
           const baseDate = tk.dueDate ? new Date(`${tk.dueDate}T12:00:00`) : new Date(now);
           baseDate.setDate(baseDate.getDate() + (tk.repeat === "daily" ? 1 : 7));
           await push(ref(db, `commercial_stores/${state.storeId}/tasks`), {
-            title: tk.title, assignedTo: tk.assignedTo || "all", repeat: tk.repeat,
-            dueDate: baseDate.toISOString().slice(0, 10), done: false, createdBy: state.profile?.uid || "", createdAt: now
+            title: tk.title,
+            assignedTo: tk.assignedTo || "all",
+            repeat: tk.repeat,
+            dueDate: baseDate.toISOString().slice(0, 10),
+            done: false,
+            createdBy: state.profile?.uid || "",
+            createdAt: now
           });
         }
         showToast(done ? tr("taskCompletedToast") : tr("taskReopenedToast"), "success");
+        ctx.syncTasksSectionUI?.();
       } catch (err) { showToast(formatErr(err), "error"); }
     };
   }
