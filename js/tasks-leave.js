@@ -19,9 +19,23 @@ export function getLeaveInfo(member = {}) {
 export function createTasksLeaveModule(ctx) {
   const { state, t, formatTimeAMPM, formatErr, withTimeout, setLoading, showToast, writeAuditLog, openModal, closeModal, hasManagerAccess, can } = ctx;
 
+  const isAr = () => state.lang === "ar";
+  const ui = (ar, en) => (isAr() ? ar : en);
+  const escapeAttr = v => String(v ?? "").replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
+
+  function renderStatusBadge(status) {
+    if (status === "approved") {
+      return `<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[10px] font-bold">${ui("مقبولة", "Approved")}</span>`;
+    }
+    if (status === "rejected") {
+      return `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">${ui("مرفوضة", "Rejected")}</span>`;
+    }
+    return `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">${ui("قيد الانتظار", "Pending")}</span>`;
+  }
+
   function renderEmployeeLeaveCard(member = {}) {
     const info = getLeaveInfo(member);
-    const modeLabel = info.mode === "annual" ? "عطل سنوية" : "عطل شهرية";
+    const modeLabel = info.mode === "annual" ? ui("عطل سنوية", "Annual") : ui("عطل شهرية", "Monthly");
     const myReqs = Object.entries(state.leaveRequests || {})
       .map(([id, v]) => ({ id, ...v }))
       .filter(r => r.uid === member.uid)
@@ -31,30 +45,23 @@ export function createTasksLeaveModule(ctx) {
       <div class="bg-white rounded-3xl p-4 border border-slate-100 shadow-sm space-y-3">
         <div class="flex items-center justify-between gap-2">
           <div>
-            <h3 class="text-xs font-extrabold text-slate-900">رصيد العطل (${modeLabel})</h3>
-            <p class="text-[11px] text-slate-500 mt-0.5">المتبقي: <b class="text-indigo-700">${info.remaining}</b> من <b>${info.allowance}</b> يوم (مستخدم: ${info.used})</p>
+            <h3 class="text-xs font-extrabold text-slate-900">${ui("رصيد العطل", "Leave Balance")} (${modeLabel})</h3>
+            <p class="text-[11px] text-slate-500 mt-0.5">${ui("المتبقي", "Remaining")}: <b class="text-indigo-700">${info.remaining}</b> / <b>${info.allowance}</b> (${ui("مستخدم", "Used")}: ${info.used})</p>
           </div>
-          <button type="button" onclick="openLeaveRequestModal()" class="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shrink-0">طلب عطلة</button>
+          <button type="button" onclick="openLeaveRequestModal()" class="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shrink-0">${ui("طلب عطلة", "Request Leave")}</button>
         </div>
         ${myReqs.length > 0 ? `
           <div class="space-y-1.5 pt-2 border-t border-slate-100">
-            ${myReqs.slice(0, 5).map(r => {
-              const badge = r.status === "approved"
-                ? `<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[10px] font-bold">مقبولة</span>`
-                : r.status === "rejected"
-                ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">مرفوضة</span>`
-                : `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">قيد الانتظار</span>`;
-              return `
-                <div class="p-2.5 rounded-xl bg-slate-50 flex items-center justify-between gap-2 text-[11px]">
-                  <div class="min-w-0">
-                    <span class="font-mono font-bold text-slate-800" dir="ltr">${r.fromDate} → ${r.toDate}</span>
-                    <span class="text-slate-500 ms-1">(${r.days} يوم)</span>
-                    ${r.reason ? `<p class="text-[10px] text-slate-400 truncate">${r.reason}</p>` : ""}
-                  </div>
-                  ${badge}
+            ${myReqs.slice(0, 5).map(r => `
+              <div class="p-2.5 rounded-xl bg-slate-50 flex items-center justify-between gap-2 text-[11px]">
+                <div class="min-w-0">
+                  <span class="font-mono font-bold text-slate-800" dir="ltr">${r.fromDate} → ${r.toDate}</span>
+                  <span class="text-slate-500 ms-1">(${r.days} ${ui("يوم", "d")})</span>
+                  ${r.reason ? `<p class="text-[10px] text-slate-400 truncate">${escapeAttr(r.reason)}</p>` : ""}
                 </div>
-              `;
-            }).join("")}
+                ${renderStatusBadge(r.status)}
+              </div>
+            `).join("")}
           </div>
         ` : ""}
       </div>
@@ -71,32 +78,27 @@ export function createTasksLeaveModule(ctx) {
       <div class="bg-white rounded-3xl p-4 border border-slate-100 space-y-2.5">
         <div class="flex items-center justify-between">
           <div class="flex items-center gap-2">
-            <h3 class="font-extrabold text-xs text-slate-800">طلبات العطل (${reqs.length})</h3>
-            ${pendingCount > 0 ? `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">${pendingCount} بانتظار المراجعة</span>` : ""}
+            <h3 class="font-extrabold text-xs text-slate-800">${ui("طلبات العطل", "Leave Requests")} (${reqs.length})</h3>
+            ${pendingCount > 0 ? `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">${pendingCount} ${ui("بانتظار المراجعة", "pending")}</span>` : ""}
           </div>
         </div>
-        ${reqs.length === 0 ? `<p class="text-xs text-slate-400 text-center py-3">لا توجد طلبات عطل حالياً</p>` : reqs.map(r => {
-          const name = r.memberName || state.members?.[r.uid]?.name || "موظف";
-          const modeLabel = r.mode === "annual" ? "سنوية" : "شهرية";
-          const badge = r.status === "approved"
-            ? `<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[10px] font-bold">مقبولة</span>`
-            : r.status === "rejected"
-            ? `<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">مرفوضة</span>`
-            : `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">قيد الانتظار</span>`;
+        ${reqs.length === 0 ? `<p class="text-xs text-slate-400 text-center py-3">${ui("لا توجد طلبات عطل حالياً", "No leave requests")}</p>` : reqs.map(r => {
+          const name = r.memberName || state.members?.[r.uid]?.name || t("staffRole");
+          const modeLabel = r.mode === "annual" ? ui("سنوية", "Annual") : ui("شهرية", "Monthly");
           return `
             <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200/70 space-y-2 text-xs">
               <div class="flex items-start justify-between gap-2">
                 <div class="min-w-0">
-                  <p class="font-bold text-slate-900">${name} <span class="text-[10px] font-normal text-slate-500">• ${r.days} يوم (${modeLabel})</span></p>
+                  <p class="font-bold text-slate-900">${escapeAttr(name)} <span class="text-[10px] font-normal text-slate-500">• ${r.days} ${ui("يوم", "d")} (${modeLabel})</span></p>
                   <p class="text-[11px] font-mono text-slate-500 mt-0.5" dir="ltr">${r.fromDate} → ${r.toDate}</p>
-                  ${r.reason ? `<p class="text-[11px] text-slate-600 mt-0.5">${r.reason}</p>` : ""}
+                  ${r.reason ? `<p class="text-[11px] text-slate-600 mt-0.5">${escapeAttr(r.reason)}</p>` : ""}
                 </div>
-                ${badge}
+                ${renderStatusBadge(r.status)}
               </div>
               ${r.status === "pending" ? `
                 <div class="flex gap-2 pt-1">
-                  <button type="button" onclick="reviewLeaveRequest('${r.id}', true)" class="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px]">اعتماد وخصم الرصيد</button>
-                  <button type="button" onclick="reviewLeaveRequest('${r.id}', false)" class="px-4 py-2 rounded-xl bg-rose-50 text-rose-600 hover:bg-rose-100 font-bold text-[11px]">رفض</button>
+                  <button type="button" onclick="reviewLeaveRequest('${r.id}', true)" class="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px]">${ui("اعتماد وخصم الرصيد", "Approve & Deduct")}</button>
+                  <button type="button" onclick="reviewLeaveRequest('${r.id}', false)" class="px-4 py-2 rounded-xl bg-rose-50 text-rose-600 hover:bg-rose-100 font-bold text-[11px]">${ui("رفض", "Reject")}</button>
                 </div>
               ` : ""}
             </div>
@@ -126,17 +128,17 @@ export function createTasksLeaveModule(ctx) {
         </div>
         ${tasks.length === 0 ? `<p class="text-xs text-slate-400 text-center py-4">${t("noData")}</p>` : tasks.map(tk => {
           const memberName = tk.assignedTo && tk.assignedTo !== "all"
-            ? (state.members?.[tk.assignedTo]?.name || (tk.assignedTo === myUid ? state.profile?.name : "موظف"))
+            ? (state.members?.[tk.assignedTo]?.name || (tk.assignedTo === myUid ? state.profile?.name : t("staffRole")))
             : t("assignedToAll");
           const assigneeLabel = `${t("assignedToPrefix")} ${memberName}`;
           const statusBadge = tk.done
             ? `<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">${t("doneBadge")}</span>`
             : `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">${t("notDoneBadge")}</span>`;
           const repeatBadge = tk.repeat && tk.repeat !== "none"
-            ? `<span class="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[10px] font-bold">${tk.repeat === "daily" ? "يومي" : "أسبوعي"}</span>`
+            ? `<span class="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[10px] font-bold">${tk.repeat === "daily" ? ui("يومي", "Daily") : ui("أسبوعي", "Weekly")}</span>`
             : "";
           const completedInfo = tk.done && tk.completedByName
-            ? `<span class="text-[10px] text-emerald-700 font-bold block mt-0.5">${t("completedByLabel")}: ${tk.completedByName} • ${formatTimeAMPM(tk.completedAt)}${tk.proofNote ? " — " + tk.proofNote : ""}</span>`
+            ? `<span class="text-[10px] text-emerald-700 font-bold block mt-0.5">${t("completedByLabel")}: ${escapeAttr(tk.completedByName)} • ${formatTimeAMPM(tk.completedAt)}${tk.proofNote ? " — " + escapeAttr(tk.proofNote) : ""}</span>`
             : "";
 
           return `
@@ -144,11 +146,11 @@ export function createTasksLeaveModule(ctx) {
               <div class="flex items-start justify-between gap-3">
                 <div class="min-w-0">
                   <div class="flex items-center gap-1.5 flex-wrap">
-                    <p class="text-xs font-extrabold ${tk.done ? "line-through text-slate-400" : "text-slate-900"}">${tk.title}</p>
+                    <p class="text-xs font-extrabold ${tk.done ? "line-through text-slate-400" : "text-slate-900"}">${escapeAttr(tk.title)}</p>
                     ${statusBadge}
                     ${repeatBadge}
                   </div>
-                  <p class="text-[10px] text-slate-500 mt-0.5">${assigneeLabel}${tk.dueDate ? ` • استحقاق: <span class="font-mono">${tk.dueDate}</span>` : ""}</p>
+                  <p class="text-[10px] text-slate-500 mt-0.5">${escapeAttr(assigneeLabel)}${tk.dueDate ? ` • ${ui("استحقاق", "Due")}: <span class="font-mono">${tk.dueDate}</span>` : ""}</p>
                   ${completedInfo}
                 </div>
                 <button type="button" onclick="${tk.done ? `toggleTask('${tk.id}', false)` : `openTaskCompleteModal('${tk.id}')`}" class="px-3.5 py-2 rounded-xl text-xs font-extrabold shrink-0 transition ${tk.done ? "bg-white border border-slate-200 text-slate-600 hover:bg-slate-100" : "bg-white border border-emerald-600 text-emerald-700 hover:bg-emerald-50"}">
@@ -171,15 +173,15 @@ export function createTasksLeaveModule(ctx) {
   function registerWindowHandlers() {
     window.openLeaveRequestModal = function() {
       const today = new Date().toISOString().slice(0, 10);
-      openModal("طلب عطلة", `
+      openModal(ui("طلب عطلة", "Request Leave"), `
         <form onsubmit="submitLeaveRequest(event)" class="space-y-3 text-xs">
           <div class="grid grid-cols-2 gap-2.5">
-            <div><label class="block font-bold mb-1">من تاريخ</label><input type="date" id="leave-from" value="${today}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
-            <div><label class="block font-bold mb-1">إلى تاريخ</label><input type="date" id="leave-to" value="${today}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
+            <div><label class="block font-bold mb-1">${ui("من تاريخ", "From")}</label><input type="date" id="leave-from" value="${today}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
+            <div><label class="block font-bold mb-1">${ui("إلى تاريخ", "To")}</label><input type="date" id="leave-to" value="${today}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
           </div>
-          <div><label class="block font-bold mb-1">عدد الأيام</label><input type="number" step="0.5" min="0.5" id="leave-days" value="1" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
-          <div><label class="block font-bold mb-1">السبب</label><input type="text" id="leave-reason" placeholder="ظرف عائلي / راحة..." class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200" /></div>
-          <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-extrabold text-sm">إرسال الطلب</button>
+          <div><label class="block font-bold mb-1">${ui("عدد الأيام", "Days")}</label><input type="number" step="0.5" min="0.5" id="leave-days" value="1" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
+          <div><label class="block font-bold mb-1">${ui("السبب", "Reason")}</label><input type="text" id="leave-reason" placeholder="${ui("ظرف عائلي / راحة...", "Reason...")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200" /></div>
+          <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-extrabold text-sm">${ui("إرسال الطلب", "Submit Request")}</button>
         </form>
       `);
     };
@@ -199,7 +201,7 @@ export function createTasksLeaveModule(ctx) {
           reason: document.getElementById("leave-reason").value.trim(),
           status: "pending", createdAt: Date.now()
         }));
-        closeModal(); showToast("تم إرسال طلب العطلة للإدارة", "success");
+        closeModal(); showToast(ui("تم إرسال طلب العطلة للإدارة", "Leave request submitted"), "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
@@ -223,17 +225,17 @@ export function createTasksLeaveModule(ctx) {
           };
           await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${reqObj.uid}`), { leaveConfig: nextConfig }));
         }
-        await writeAuditLog(approve ? "leave_approved" : "leave_rejected", reqObj.memberName || reqObj.uid, `${days} يوم`);
-        showToast(approve ? "تم اعتماد العطلة وخصم الرصيد" : "تم رفض طلب العطلة", "success");
+        await writeAuditLog(approve ? "leave_approved" : "leave_rejected", reqObj.memberName || reqObj.uid, `${days}d`);
+        showToast(approve ? ui("تم اعتماد العطلة وخصم الرصيد", "Leave approved") : ui("تم رفض طلب العطلة", "Leave rejected"), "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
     window.openTaskCompleteModal = function(taskId) {
       const tk = state.tasks?.[taskId]; if (!tk) return;
-      openModal("تأكيد إنجاز المهمة", `
+      openModal(ui("تأكيد إنجاز المهمة", "Complete Task"), `
         <form onsubmit="submitTaskComplete(event, '${taskId}')" class="space-y-3 text-xs">
-          <p class="font-bold text-slate-800">${tk.title}</p>
-          <div><label class="block font-bold mb-1">ملاحظة إثبات (اختياري)</label><input type="text" id="task-proof-note" placeholder="مثال: تم ترتيب الرفوف..." class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200" /></div>
+          <p class="font-bold text-slate-800">${escapeAttr(tk.title)}</p>
+          <div><label class="block font-bold mb-1">${ui("ملاحظة إثبات (اختياري)", "Proof note (optional)")}</label><input type="text" id="task-proof-note" placeholder="${ui("مثال: تم ترتيب الرفوف...", "e.g. Shelves organized...")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200" /></div>
           <button type="submit" class="w-full py-3 rounded-2xl bg-emerald-600 text-white font-extrabold text-sm">${t("markDone")}</button>
         </form>
       `);
@@ -247,17 +249,17 @@ export function createTasksLeaveModule(ctx) {
     };
 
     window.openAssignTaskModal = function() {
-      const staffOptions = Object.values(state.members || {}).filter(m => m.role !== "owner").map(m => `<option value="${m.uid}">${m.name}${m.jobTitle ? " (" + m.jobTitle + ")" : ""}</option>`).join("");
+      const staffOptions = Object.values(state.members || {}).filter(m => m.role !== "owner").map(m => `<option value="${m.uid}">${escapeAttr(m.name)}${m.jobTitle ? " (" + escapeAttr(m.jobTitle) + ")" : ""}</option>`).join("");
       const today = new Date().toISOString().slice(0, 10);
       openModal(t("assignTask"), `
         <form onsubmit="createTask(event)" class="space-y-3 text-xs">
-          <input type="text" id="task-title" required placeholder="عنوان المهمة..." class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+          <input type="text" id="task-title" required placeholder="${ui("عنوان المهمة...", "Task title...")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
           <div class="grid grid-cols-2 gap-2.5">
-            <div><label class="block font-bold text-slate-700 mb-1">إسناد إلى</label><select id="task-assignee" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white"><option value="all">${t("assignedToAll")}</option>${staffOptions}</select></div>
-            <div><label class="block font-bold text-slate-700 mb-1">التكرار</label><select id="task-repeat" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white"><option value="none">مرة واحدة</option><option value="daily">يومي</option><option value="weekly">أسبوعي</option></select></div>
+            <div><label class="block font-bold text-slate-700 mb-1">${ui("إسناد إلى", "Assign to")}</label><select id="task-assignee" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white"><option value="all">${t("assignedToAll")}</option>${staffOptions}</select></div>
+            <div><label class="block font-bold text-slate-700 mb-1">${ui("التكرار", "Repeat")}</label><select id="task-repeat" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white"><option value="none">${ui("مرة واحدة", "Once")}</option><option value="daily">${ui("يومي", "Daily")}</option><option value="weekly">${ui("أسبوعي", "Weekly")}</option></select></div>
           </div>
-          <div><label class="block font-bold text-slate-700 mb-1">موعد التسليم</label><input type="date" id="task-due" value="${today}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" dir="ltr" /></div>
-          <button type="submit" class="w-full py-3 rounded-2xl bg-slate-900 text-white font-bold text-sm">حفظ المهمة</button>
+          <div><label class="block font-bold text-slate-700 mb-1">${ui("موعد التسليم", "Due date")}</label><input type="date" id="task-due" value="${today}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" dir="ltr" /></div>
+          <button type="submit" class="w-full py-3 rounded-2xl bg-slate-900 text-white font-bold text-sm">${t("saveBtn")}</button>
         </form>
       `);
     };
@@ -273,26 +275,26 @@ export function createTasksLeaveModule(ctx) {
           dueDate: document.getElementById("task-due")?.value || "",
           done: false, createdBy: state.profile?.uid || "", createdAt: Date.now()
         }));
-        closeModal(); showToast("تمت إضافة وإسناد المهمة", "success");
+        closeModal(); showToast(t("savedToast"), "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
     window.openEditTaskModal = function(taskId) {
       if (!hasManagerAccess()) return;
       const tk = state.tasks?.[taskId]; if (!tk) return;
-      const staffOptions = Object.values(state.members || {}).filter(m => m.role !== "owner").map(m => `<option value="${m.uid}" ${tk.assignedTo === m.uid ? "selected" : ""}>${m.name}${m.jobTitle ? " (" + m.jobTitle + ")" : ""}</option>`).join("");
-      openModal(`${t("editTask")} — المهمة`, `
+      const staffOptions = Object.values(state.members || {}).filter(m => m.role !== "owner").map(m => `<option value="${m.uid}" ${tk.assignedTo === m.uid ? "selected" : ""}>${escapeAttr(m.name)}${m.jobTitle ? " (" + escapeAttr(m.jobTitle) + ")" : ""}</option>`).join("");
+      openModal(`${t("editTask")} — ${ui("المهمة", "Task")}`, `
         <form onsubmit="saveTaskEdit(event, '${taskId}')" class="space-y-3 text-xs">
-          <input type="text" id="edit-task-title" value="${(tk.title || "").replace(/"/g, "&quot;")}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+          <input type="text" id="edit-task-title" value="${escapeAttr(tk.title || "")}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
           <div class="grid grid-cols-2 gap-2.5">
             <select id="edit-task-assignee" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white"><option value="all" ${!tk.assignedTo || tk.assignedTo === "all" ? "selected" : ""}>${t("assignedToAll")}</option>${staffOptions}</select>
-            <select id="edit-task-repeat" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white"><option value="none" ${(tk.repeat || "none") === "none" ? "selected" : ""}>مرة واحدة</option><option value="daily" ${tk.repeat === "daily" ? "selected" : ""}>يومي</option><option value="weekly" ${tk.repeat === "weekly" ? "selected" : ""}>أسبوعي</option></select>
+            <select id="edit-task-repeat" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white"><option value="none" ${(tk.repeat || "none") === "none" ? "selected" : ""}>${ui("مرة واحدة", "Once")}</option><option value="daily" ${tk.repeat === "daily" ? "selected" : ""}>${ui("يومي", "Daily")}</option><option value="weekly" ${tk.repeat === "weekly" ? "selected" : ""}>${ui("أسبوعي", "Weekly")}</option></select>
           </div>
           <div class="grid grid-cols-2 gap-2.5">
             <input type="date" id="edit-task-due" value="${tk.dueDate || ""}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" dir="ltr" />
             <select id="edit-task-status" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-white"><option value="open" ${!tk.done ? "selected" : ""}>${t("notDoneBadge")}</option><option value="done" ${tk.done ? "selected" : ""}>${t("doneBadge")}</option></select>
           </div>
-          <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">حفظ التعديلات</button>
+          <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">${t("saveBtn")}</button>
         </form>
       `);
     };
@@ -313,7 +315,7 @@ export function createTasksLeaveModule(ctx) {
           ? { title, assignedTo, repeat, dueDate, done: true, completedBy: tk.completedBy || state.profile?.uid || "", completedByName: tk.completedByName || state.profile?.name || "", completedAt: tk.completedAt || now }
           : { title, assignedTo, repeat, dueDate, done: false, completedBy: null, completedByName: null, completedAt: null }
         ));
-        closeModal(); showToast("تم تحديث المهمة", "success");
+        closeModal(); showToast(t("savedToast"), "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
@@ -323,7 +325,7 @@ export function createTasksLeaveModule(ctx) {
       try {
         await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/tasks`), { [taskId]: null }));
         delete state.tasks[taskId];
-        showToast("تم حذف المهمة", "info"); ctx.syncTasksSectionUI();
+        showToast(t("deletedToast"), "info"); ctx.syncTasksSectionUI();
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
@@ -343,7 +345,7 @@ export function createTasksLeaveModule(ctx) {
             dueDate: baseDate.toISOString().slice(0, 10), done: false, createdBy: state.profile?.uid || "", createdAt: now
           });
         }
-        showToast(done ? "تم تسجيل إنجاز المهمة" : "تمت إعادة فتح المهمة", "success");
+        showToast(done ? ui("تم تسجيل إنجاز المهمة", "Task completed") : ui("تمت إعادة فتح المهمة", "Task reopened"), "success");
       } catch (err) { showToast(formatErr(err), "error"); }
     };
   }
