@@ -161,7 +161,7 @@
 
   <!-- Side Drawer -->
   <div id="drawer-backdrop" onclick="closeDrawer()" class="fixed inset-0 z-40 hidden bg-slate-950/40 backdrop-blur-xs"></div>
-  <aside id="side-drawer" class="fixed top-0 bottom-0 z-50 hidden w-72 bg-white shadow-2xl p-5 flex flex-col justify-between">
+  <aside id="side-drawer" dir="auto" class="fixed top-0 bottom-0 z-50 hidden w-72 bg-white shadow-2xl p-5 flex flex-col justify-between">
     <div class="space-y-4">
       <div class="flex items-start justify-between gap-2 pb-3 border-b border-slate-100">
         <div class="min-w-0">
@@ -174,7 +174,7 @@
       </div>
       <div class="space-y-1 text-xs font-bold">
         <button type="button" onclick="closeDrawer(); openMyInfoModal();" class="w-full px-3.5 py-2.5 rounded-xl hover:bg-slate-50 flex items-center gap-2.5 text-slate-700">
-          <i data-lucide="user" class="w-4 h-4"></i><span>معلوماتي</span>
+          <i data-lucide="user" class="w-4 h-4"></i><span data-i18n="myInfo">معلوماتي</span>
         </button>
         <button type="button" id="drawer-logs-btn" onclick="closeDrawer(); switchTab('logs');" class="w-full px-3.5 py-2.5 rounded-xl hover:bg-slate-50 flex items-center gap-2.5 text-slate-700">
           <i data-lucide="history" class="w-4 h-4"></i><span data-i18n="navLogs">الحركات</span>
@@ -186,7 +186,7 @@
           <i data-lucide="settings" class="w-4 h-4"></i><span data-i18n="navSettings">الإعدادات</span>
         </button>
         <button type="button" id="drawer-contact-btn" onclick="closeDrawer(); openContactModal();" class="w-full px-3.5 py-2.5 rounded-xl hover:bg-indigo-50 hover:text-indigo-700 flex items-center gap-2.5 text-slate-700 transition">
-          <i data-lucide="life-buoy" class="w-4 h-4"></i><span>تواصل معنا</span>
+          <i data-lucide="life-buoy" class="w-4 h-4"></i><span data-i18n="contactUs">تواصل معنا</span>
         </button>
       </div>
     </div>
@@ -209,6 +209,6 @@
   </div>
 
   <!-- Single Module Entry Point -->
-  <script type="module" src="js/app.js?v=0.06"></script>
+  <script type="module" src="js/app.js?v=0.07"></script>
 </body>
 </html>
