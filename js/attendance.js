@@ -512,8 +512,133 @@ export function createAttendanceModule(ctx) {
     };
     window.openTimesheetModal = function(uid, memberName = "") {
       if (state.members?.[uid]?.role === "owner") return;
-      const canEdit = can("canEditAttendance"), canPayroll = can("canViewPayroll"), sum = computeTimesheetSummary(state.attendance[uid] || {}), list = [...sum.entries].reverse(), safeName = (memberName || "").replace(/'/g, "\\'");
-      openModal(`${t("dailyTimesheetTitle")} ${memberName ? "— " + memberName : ""}`, `<div class="space-y-4"><div class="flex items-center justify-between gap-2 bg-slate-50 rounded-2xl p-3 border border-slate-100"><div class="min-w-0"><p class="text-xs font-extrabold text-slate-900 truncate">${memberName || state.profile?.name || ""}</p><p class="text-[11px] text-slate-500 truncate">${state.members?.[uid]?.jobTitle ? state.members[uid].jobTitle + " • " : ""}${canEdit ? t("editModeLabel") : t("viewOnlyLabel")}</p></div><div class="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">${canPayroll ? `<button type="button" onclick="openStaffSalaryCalcModal('${uid}', '${safeName}')" class="px-2.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold">${t("salaryBtn")}</button>` : ""}<button type="button" onclick="openFullShiftCalendarModal('${state.timesheetMonth}', '${uid}')" class="px-2.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold">${t("calendarLabel")}</button>${canPayroll ? `<button type="button" onclick="openExportSingleStaffPayrollModal('${uid}', '${safeName}')" class="px-2.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">CSV</button>` : ""}${canEdit ? `<button type="button" onclick="openAddEntryModal('${uid}', '${safeName}')" class="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold">+ ${t("addEntryBtn")}</button>` : ""}</div></div><div class="grid grid-cols-2 gap-2.5 text-xs font-mono"><button type="button" ${canEdit && sum.firstInEntry ? `onclick="openEditEntryModal('${uid}', '${sum.firstInEntry.id}', '${safeName}')"` : ""} class="p-3 rounded-2xl bg-slate-50 border border-slate-100 text-start"><span class="text-slate-400 block text-[11px]">${t("firstInLabel")}</span><b>${formatTimeAMPM(sum.firstIn)}</b></button><button type="button" ${canEdit && sum.lastOutEntry ? `onclick="openEditEntryModal('${uid}', '${sum.lastOutEntry.id}', '${safeName}')"` : ""} class="p-3 rounded-2xl bg-slate-50 border border-slate-100 text-start"><span class="text-slate-400 block text-[11px]">${t("lastOutLabel")}</span><b>${formatTimeAMPM(sum.lastOut)}</b></button><div class="p-3 rounded-2xl bg-indigo-50/70 border border-indigo-100"><span class="text-indigo-700 block text-[11px]">${t("grossLabel")}</span><b class="text-indigo-900">${formatHM(sum.grossWorkedSec)}</b></div><div class="p-3 rounded-2xl bg-amber-50/70 border border-amber-100"><span class="text-amber-700 block text-[11px]">${t("breaksLabel")}</span><b class="text-amber-900">${formatHM(sum.breakSec)}</b></div><div class="col-span-2 p-3 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-between"><span class="text-emerald-800 font-bold">${t("totalLabel")}</span><b class="text-emerald-900">${formatHMS(sum.netWorkedSec)}</b></div></div><div class="space-y-2"><p class="text-xs font-extrabold text-slate-700">${t("timeEntriesTitle")}</p>${list.length === 0 ? `<p class="text-xs text-slate-400 text-center py-4">${t("noData")}</p>` : list.map(e => `<button type="button" ${canEdit ? `onclick="openEditEntryModal('${uid}', '${e.id}', '${safeName}')"` : "disabled"} class="w-full p-3 rounded-2xl border border-slate-200 bg-white flex items-center justify-between text-start transition"><div><b class="text-xs font-mono text-slate-900">${formatTimeAMPM(e.ts)}</b><span class="ms-2 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700">${e.type.toUpperCase()}${e.earlyLeave ? " • " + t("earlyLeaveTag") : ""}</span><p class="text-[11px] text-slate-500 mt-0.5">${e.location || ""} ${e.note ? "• " + e.note : ""}</p></div>${canEdit ? `<i data-lucide="pencil" class="w-4 h-4 text-slate-400"></i>` : ""}</button>`).join("")}</div><div class="grid grid-cols-2 gap-2.5 pt-2 border-t border-slate-100 text-xs font-mono"><div class="p-3 rounded-2xl bg-indigo-50/70"><span class="text-slate-500 block text-[11px]">${t("regularHoursLabel")}</span><b class="text-indigo-900">${formatHM(sum.regularSec)}</b></div><div class="p-3 rounded-2xl bg-amber-50/70"><span class="text-amber-500 block text-[11px]">${t("overtimeHoursLabel")}</span><b class="text-amber-900">${formatHM(sum.overtimeSec)}</b></div></div></div>`);
+      const canEdit = can("canEditAttendance");
+      const canPayroll = can("canViewPayroll");
+      const member = state.members?.[uid] || state.profile || {};
+      const displayName = memberName || member.name || "";
+      const initial = (displayName || "?").trim().charAt(0).toUpperCase();
+      const safeName = displayName.replace(/'/g, "\\'");
+
+      const att = state.attendance[uid] || {};
+      const activeDate = state.selectedShiftDate || getDateKeyFromTs(Date.now());
+      const grouped = groupEntriesByDate(att);
+      const dayEntries = grouped[activeDate] || [];
+      const sum = computeDaySummary(dayEntries);
+      const regularSec = Math.min(sum.netWorkedSec, 8 * 3600);
+      const overtimeSec = Math.max(0, sum.netWorkedSec - 8 * 3600);
+
+      const entriesWithDuration = dayEntries.map((e, idx) => {
+        const next = dayEntries[idx + 1];
+        let durationSec = 0;
+        if (e.type === "in" && next) durationSec = Math.max(0, Math.floor((next.ts - e.ts) / 1000));
+        else if (e.type === "in" && !next && activeDate === getDateKeyFromTs(Date.now())) {
+          durationSec = Math.max(0, Math.floor((Date.now() - e.ts) / 1000));
+        }
+        return { ...e, durationSec };
+      }).reverse();
+
+      const headerActions = `
+        <div class="flex items-center gap-1.5 shrink-0">
+          ${canPayroll ? `<button type="button" onclick="openStaffSalaryCalcModal('${uid}', '${safeName}')" class="p-2 rounded-xl bg-indigo-50 text-indigo-700 hover:bg-indigo-100" title="${t("salaryBtn")}"><i data-lucide="calculator" class="w-4 h-4"></i></button>` : ""}
+          <button type="button" onclick="openFullShiftCalendarModal('${state.timesheetMonth}', '${uid}')" class="p-2 rounded-xl bg-slate-100 text-slate-700 hover:bg-slate-200" title="${t("calendarLabel")}"><i data-lucide="calendar-days" class="w-4 h-4"></i></button>
+          ${canPayroll ? `<button type="button" onclick="openExportSingleStaffPayrollModal('${uid}', '${safeName}')" class="p-2 rounded-xl bg-emerald-50 text-emerald-700 hover:bg-emerald-100" title="CSV"><i data-lucide="download" class="w-4 h-4"></i></button>` : ""}
+          ${canEdit ? `<button type="button" onclick="openAddEntryModal('${uid}', '${safeName}')" class="p-2 rounded-xl bg-slate-900 text-white hover:bg-slate-800" title="${t("addEntryBtn")}"><i data-lucide="plus" class="w-4 h-4"></i></button>` : ""}
+        </div>`;
+
+      const entriesRowsHtml = entriesWithDuration.length === 0
+        ? `<p class="text-xs text-slate-400 text-center py-6">${t("noData")}</p>`
+        : entriesWithDuration.map(e => {
+            const dotColor = e.type === "in" ? "bg-emerald-500" : e.type === "break" ? "bg-amber-400" : "bg-slate-400";
+            const isManual = Boolean(e.editedBy);
+            const hasLocation = Boolean(e.location);
+            return `
+              <button type="button" ${canEdit ? `onclick="openEditEntryModal('${uid}', '${e.id}', '${safeName}')"` : "disabled"} class="w-full py-3.5 px-1 flex items-center justify-between gap-3 text-start hover:bg-slate-50 transition border-b border-slate-100 last:border-b-0">
+                <div class="flex items-center gap-3 min-w-0">
+                  <div class="relative shrink-0">
+                    <div class="w-10 h-10 rounded-full bg-slate-100 text-slate-400 font-bold text-sm flex items-center justify-center">${initial}</div>
+                    <span class="absolute bottom-0 end-0 w-3 h-3 rounded-full ${dotColor} border-2 border-white"></span>
+                  </div>
+                  <div class="min-w-0">
+                    <p class="text-sm font-semibold text-slate-900 font-mono leading-tight" dir="ltr">${formatTimeAMPM(e.ts)}</p>
+                    ${e.durationSec > 0 ? `<p class="text-[11px] text-slate-400 font-mono mt-0.5" dir="ltr">${formatHM(e.durationSec)}</p>` : (e.earlyLeave ? `<p class="text-[10px] text-amber-600 font-bold mt-0.5">${t("earlyLeaveTag")}</p>` : "")}
+                  </div>
+                </div>
+                <div class="flex items-center gap-2 text-slate-400 shrink-0">
+                  <i data-lucide="smartphone" class="w-3.5 h-3.5"></i>
+                  ${e.type === "break" ? `<i data-lucide="coffee" class="w-3.5 h-3.5 text-rose-400"></i>` : ""}
+                  ${isManual ? `<span class="w-4 h-4 rounded border border-slate-300 text-[9px] font-bold flex items-center justify-center leading-none">M</span>` : ""}
+                  ${hasLocation ? `<i data-lucide="map-pin" class="w-3.5 h-3.5"></i>` : ""}
+                  ${canEdit ? `<i data-lucide="chevron-right" class="w-4 h-4 text-slate-300"></i>` : ""}
+                </div>
+              </button>`;
+          }).join("");
+
+      openModal(t("dailyTimesheetTitle"), `
+        <div class="space-y-5 text-start">
+          <div class="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+            <div class="flex items-center gap-3 min-w-0">
+              <div class="w-12 h-12 rounded-full bg-slate-100 text-slate-400 font-bold text-lg flex items-center justify-center shrink-0">${initial}</div>
+              <div class="min-w-0">
+                <p class="text-base font-extrabold text-slate-900 truncate">${displayName}</p>
+                <p class="text-[11px] text-slate-400 font-mono">${activeDate}${member.jobTitle ? " • " + member.jobTitle : ""}</p>
+              </div>
+            </div>
+            ${headerActions}
+          </div>
+
+          <div class="space-y-3">
+            <h4 class="text-sm font-extrabold text-slate-900">Tracked Time</h4>
+            <div class="grid grid-cols-2 gap-y-4 gap-x-6 text-xs">
+              <div>
+                <span class="block text-slate-400 mb-0.5">${t("firstInLabel")}</span>
+                <b class="text-sm font-extrabold text-slate-900 font-mono" dir="ltr">${formatTimeAMPM(sum.firstIn)}</b>
+              </div>
+              <div>
+                <span class="block text-slate-400 mb-0.5">${t("lastOutLabel")}</span>
+                <b class="text-sm font-extrabold text-slate-900 font-mono" dir="ltr">${formatTimeAMPM(sum.lastOut)}</b>
+              </div>
+              <div>
+                <span class="block text-slate-400 mb-0.5">Rounded First in</span>
+                <b class="text-sm font-bold text-slate-400 font-mono">—</b>
+              </div>
+              <div>
+                <span class="block text-slate-400 mb-0.5">Rounded Last out</span>
+                <b class="text-sm font-bold text-slate-400 font-mono">—</b>
+              </div>
+              <div>
+                <span class="block text-slate-400 mb-0.5">${t("breaksLabel")}</span>
+                <b class="text-sm font-extrabold text-slate-900 font-mono" dir="ltr">${formatHM(sum.breakSec)}</b>
+              </div>
+              <div>
+                <span class="block text-slate-400 mb-0.5">${t("totalLabel")}</span>
+                <b class="text-sm font-extrabold text-slate-900 font-mono" dir="ltr">${formatHM(sum.netWorkedSec)}</b>
+              </div>
+            </div>
+          </div>
+
+          <div class="space-y-1 pt-2 border-t border-slate-100">
+            <div class="flex items-center justify-between pb-1">
+              <h4 class="text-sm font-extrabold text-slate-900">${t("timeEntriesTitle")}</h4>
+              <span class="text-[11px] font-mono text-slate-400">${dayEntries.length}</span>
+            </div>
+            <div class="divide-y divide-slate-100">${entriesRowsHtml}</div>
+          </div>
+
+          <div class="space-y-3 pt-3 border-t border-slate-100">
+            <h4 class="text-sm font-extrabold text-slate-900">Payroll Hours</h4>
+            <div class="grid grid-cols-2 gap-6 text-xs">
+              <div>
+                <span class="block text-slate-400 mb-0.5">${t("regularHoursLabel")}</span>
+                <b class="text-sm font-extrabold text-slate-900 font-mono" dir="ltr">${formatHM(regularSec)}</b>
+              </div>
+              <div>
+                <span class="block text-slate-400 mb-0.5">${t("overtimeHoursLabel")}</span>
+                <b class="text-sm font-extrabold text-slate-900 font-mono" dir="ltr">${formatHM(overtimeSec)}</b>
+              </div>
+            </div>
+          </div>
+        </div>
+      `);
     };
     window.nudgeEntryDt = function(inputId, deltaMinutes) {
       const el = document.getElementById(inputId); if (!el) return;
