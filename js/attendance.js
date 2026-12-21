@@ -432,15 +432,35 @@ export function createAttendanceModule(ctx) {
         entries[entryId] = { id: entryId, type: "out", ts: now, source: "iPhone", location: state.meta?.storeName || "", earlyLeave: true, note: reason, deductedAnnualDays: deductDays };
         const history = { ...(userAtt.history || {}), [`h_${now}`]: { action: "early_leave", ts: now } };
         state.selectedShiftDate = todayKey;
+
         await recomputeAndSaveAttendance(uid, entries, { history, cycleResetAt: now });
-        await withTimeout(set(ref(db, `commercial_stores/${storeId}/members/${uid}/leaveConfig/annualUsed`), newAnnualUsed));
-        const nextLeaveCfg = { ...leaveCfg, annualUsed: newAnnualUsed, mode: leaveCfg.mode || "annual" };
-        state.profile = { ...state.profile, earlyLeavePolicy: policy, leaveConfig: nextLeaveCfg };
-        if (state.members?.[uid]) state.members[uid] = { ...state.members[uid], earlyLeavePolicy: policy, leaveConfig: nextLeaveCfg };
+
+        let balanceSaved = false;
+        if (deductDays > 0 && Number.isFinite(newAnnualUsed) && newAnnualUsed > prevAnnualUsed) {
+          try {
+            await withTimeout(set(ref(db, `commercial_stores/${storeId}/members/${uid}/leaveConfig/annualUsed`), newAnnualUsed));
+            balanceSaved = true;
+            const nextLeaveCfg = { ...leaveCfg, annualUsed: newAnnualUsed, mode: leaveCfg.mode || "annual" };
+            state.profile = { ...state.profile, earlyLeavePolicy: policy, leaveConfig: nextLeaveCfg };
+            if (state.members?.[uid]) state.members[uid] = { ...state.members[uid], earlyLeavePolicy: policy, leaveConfig: nextLeaveCfg };
+          } catch (permErr) {
+            console.warn("annualUsed denied:", permErr?.code || permErr?.message, { prevAnnualUsed, deductDays, newAnnualUsed });
+          }
+        }
+
         try { await writeAuditLog("early_leave", state.profile?.name || uid, `${reason} (-${deductDays})`); } catch (_) {}
         closeModal();
-        showToast(t("earlyLeaveDoneToast", { days: deductDays }), "success");
-      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
+        showToast(
+          balanceSaved
+            ? t("earlyLeaveDoneToast", { days: deductDays })
+            : `${t("earlyLeaveDoneToast", { days: deductDays })} (بانتظار اعتماد الرصيد)`,
+          balanceSaved ? "success" : "info"
+        );
+      } catch (err) {
+        showToast(formatErr(err), "error");
+      } finally {
+        setLoading(false);
+      }
     };
     window.setShiftAction = async function(action) {
       const uid = state.profile?.uid; if (!uid || isStoreOwner()) return;
