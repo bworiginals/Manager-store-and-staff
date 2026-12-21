@@ -453,7 +453,7 @@ async function bootWorkspace(uid, storeId) {
 window.handleLogout = async function() { stopBarcodeScanner(); detachListeners(); await signOut(auth); state.user = null; state.profile = null; document.getElementById("app-shell").classList.add("hidden"); document.getElementById("auth-screen").classList.remove("hidden"); };
 window.copyStoreId = function() { navigator.clipboard?.writeText(state.storeId); showToast(`${state.storeId} — ${t("copiedStoreId")}`, "success"); };
 window.switchTab = function(tab) {
-  if (tab === "shift" && isStoreOwner()) { state.activeTab = "overview"; return renderApp(); }
+  if ((tab === "shift" || tab === "leaves") && isStoreOwner()) { state.activeTab = "overview"; return renderApp(); }
   if (tab === "subscriptions" && !isStoreOwner()) return showToast(t("noPermission"), "error");
   if (tab === "logs" && !can("canViewLogs")) return showToast(t("noPermission"), "error");
   if (tab === "timesheets" && !can("canViewTimesheets")) return showToast(t("noPermission"), "error");
@@ -560,7 +560,9 @@ function renderApp() {
   document.getElementById("header-store-id").textContent = state.storeId;
   document.getElementById("header-role-badge").textContent = ownerStore ? t("ownerRole") : (mgrMode ? t("managerAccessRole") : t("staffRole"));
   syncDrawerPermissions();
-  const navItems = mgrMode ? [{ id: "overview", label: t("navOverview"), icon: "layout-dashboard" }, ...(canViewInv ? [{ id: "inventory", label: t("navInventory"), icon: "boxes" }] : []), ...(canViewTimesheets ? [{ id: "timesheets", label: t("navTimesheets"), icon: "clock" }] : []), ...(canManageStaff || canViewPayroll ? [{ id: "staff", label: t("navStaff"), icon: "users" }] : [])] : [{ id: "shift", label: t("navShift"), icon: "clock" }, ...(canViewInv ? [{ id: "inventory", label: t("navInventory"), icon: "boxes" }] : []), { id: "tasks", label: t("navTasks"), icon: "check-square" }];
+  const navItems = mgrMode
+    ? [{ id: "overview", label: t("navOverview"), icon: "layout-dashboard" }, ...(canViewInv ? [{ id: "inventory", label: t("navInventory"), icon: "boxes" }] : []), ...(canViewTimesheets ? [{ id: "timesheets", label: t("navTimesheets"), icon: "clock" }] : []), ...(canManageStaff || canViewPayroll ? [{ id: "staff", label: t("navStaff"), icon: "users" }] : [])]
+    : [{ id: "shift", label: t("navShift"), icon: "clock" }, ...(canViewInv ? [{ id: "inventory", label: t("navInventory"), icon: "boxes" }] : []), { id: "leaves", label: ui("إجازاتي", "Leaves"), icon: "calendar-off" }, { id: "tasks", label: t("navTasks"), icon: "check-square" }];
   document.getElementById("bottom-nav-items").innerHTML = navItems.map(n => `<button type="button" onclick="switchTab('${n.id}')" class="flex flex-col items-center gap-0.5 py-1.5 px-3 rounded-2xl text-[11px] font-bold transition ${state.activeTab === n.id ? "text-indigo-600 bg-indigo-50" : "text-slate-500"}"><i data-lucide="${n.icon}" class="w-4 h-4"></i><span>${n.label}</span></button>`).join("");
   const main = document.getElementById("main-content");
   if (state.activeTab === "overview") main.innerHTML = mgrMode ? renderOwnerOverview() : attendanceMod.renderEmployeeShiftTab();
@@ -571,6 +573,7 @@ function renderApp() {
   else if (state.activeTab === "subscriptions") main.innerHTML = ownerStore ? renderSubscriptionsSection() : attendanceMod.renderEmployeeShiftTab();
   else if (state.activeTab === "settings") main.innerHTML = renderSettingsSection(canManageCfg);
   else if (state.activeTab === "shift") main.innerHTML = ownerStore ? renderOwnerOverview() : attendanceMod.renderEmployeeShiftTab();
+  else if (state.activeTab === "leaves") main.innerHTML = ownerStore ? renderOwnerOverview() : attendanceMod.renderEmployeeLeavesTab();
   else if (state.activeTab === "tasks") main.innerHTML = `<div id="tasks-host">${tasksLeaveMod.renderTasksSection(mgrMode)}</div>`;
   const strip = document.getElementById("last-7-days-strip"); if (strip && shiftStripScrollLeft > 0) strip.scrollLeft = shiftStripScrollLeft;
   lucide.createIcons();
