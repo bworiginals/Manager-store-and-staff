@@ -354,10 +354,7 @@ export function createAttendanceModule(ctx) {
     window.openGeoFenceModal = function() {
       if (!can("canManageSettings")) return showToast("لا تملك صلاحية تعديل موقع GPS", "error");
       const geo = state.meta?.geoFence || {};
-      const storeOff = new Set(normalizeOffDays(state.meta?.weeklyOffDays));
-      const earlyPolicy = normalizeEarlyLeavePolicy(state.meta?.earlyLeavePolicy);
-      const dayNames = ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
-      openModal("تحديد موقع GPS والعطل الثابتة", `<form onsubmit="saveGeoFenceSettings(event)" class="space-y-3 text-xs"><label class="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200 font-bold"><span>تفعيل شرط الموقع للـ Clock In</span><input type="checkbox" id="geo-enabled" ${geo.enabled ? "checked" : ""} class="w-4 h-4 accent-indigo-600" /></label><div class="grid grid-cols-2 gap-2.5"><div><label class="block font-bold mb-1">Latitude</label><input type="number" step="any" id="geo-lat" value="${geo.lat ?? ""}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div><label class="block font-bold mb-1">Longitude</label><input type="number" step="any" id="geo-lng" value="${geo.lng ?? ""}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div></div><div><label class="block font-bold mb-1">نطاق السماح (بالمتر)</label><input type="number" min="10" max="2000" id="geo-radius" value="${geo.radiusMeters ?? 100}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2"><span class="block font-bold">أيام العطلة الثابتة للمتجر (اختياري)</span><div class="grid grid-cols-4 gap-1.5">${dayNames.map((lbl, idx) => `<label class="flex items-center gap-1.5 p-1.5 rounded-lg bg-white border border-slate-200 font-bold cursor-pointer"><input type="checkbox" class="store-off-day-cb w-3.5 h-3.5 accent-indigo-600" value="${idx}" ${storeOff.has(idx) ? "checked" : ""} /><span>${lbl}</span></label>`).join("")}</div></div><div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5"><label class="block font-bold">سياسة خصم المغادرة المبكرة من الرصيد السنوي</label><select id="early-leave-policy" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="proportional" ${earlyPolicy === "proportional" ? "selected" : ""}>نسبة وتناسب (حسب الساعات الناقصة من 8h)</option><option value="half_day" ${earlyPolicy === "half_day" ? "selected" : ""}>نصف يوم ثابت (0.5 يوم)</option></select></div><button type="button" onclick="fillCurrentLocationToGeoModal()" class="w-full py-2.5 rounded-xl bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-bold">التقاط موقعي الحالي الآن</button><button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm">حفظ الموقع والعطل</button></form>`);
+      openModal("تحديد موقع GPS للمتجر", `<form onsubmit="saveGeoFenceSettings(event)" class="space-y-3 text-xs"><label class="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200 font-bold"><span>تفعيل شرط الموقع للـ Clock In</span><input type="checkbox" id="geo-enabled" ${geo.enabled ? "checked" : ""} class="w-4 h-4 accent-indigo-600" /></label><div class="grid grid-cols-2 gap-2.5"><div><label class="block font-bold mb-1">Latitude</label><input type="number" step="any" id="geo-lat" value="${geo.lat ?? ""}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div><label class="block font-bold mb-1">Longitude</label><input type="number" step="any" id="geo-lng" value="${geo.lng ?? ""}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div></div><div><label class="block font-bold mb-1">نطاق السماح (بالمتر)</label><input type="number" min="10" max="2000" id="geo-radius" value="${geo.radiusMeters ?? 100}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><button type="button" onclick="fillCurrentLocationToGeoModal()" class="w-full py-2.5 rounded-xl bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-bold">التقاط موقعي الحالي الآن</button><button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm">حفظ موقع GPS</button></form>`);
     };
     window.fillCurrentLocationToGeoModal = function() {
       if (!navigator.geolocation) return showToast("GPS غير مدعوم على هذا الجهاز", "error");
@@ -366,15 +363,13 @@ export function createAttendanceModule(ctx) {
     window.saveGeoFenceSettings = async function(e) {
       e.preventDefault(); if (!can("canManageSettings")) return;
       const geoFence = { enabled: Boolean(document.getElementById("geo-enabled")?.checked), lat: Number(document.getElementById("geo-lat")?.value), lng: Number(document.getElementById("geo-lng")?.value), radiusMeters: Math.max(10, Number(document.getElementById("geo-radius")?.value || 100)) };
-      const weeklyOffDays = Array.from(document.querySelectorAll(".store-off-day-cb:checked")).map(cb => Number(cb.value));
-      const earlyLeavePolicy = normalizeEarlyLeavePolicy(document.getElementById("early-leave-policy")?.value);
       setLoading(true);
       try {
-        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { geoFence, weeklyOffDays, earlyLeavePolicy, updatedAt: Date.now() }));
-        state.meta = { ...(state.meta || {}), geoFence, weeklyOffDays, earlyLeavePolicy };
-        await writeAuditLog("geofence_update", state.storeId, `${geoFence.enabled ? `مفعّل (${geoFence.radiusMeters}m)` : "معطّل"} • مغادرة مبكرة: ${earlyLeavePolicy}`);
+        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { geoFence, updatedAt: Date.now() }));
+        state.meta = { ...(state.meta || {}), geoFence };
+        await writeAuditLog("geofence_update", state.storeId, geoFence.enabled ? `مفعّل (${geoFence.radiusMeters}m)` : "معطّل");
         closeModal();
-        showToast("تم حفظ إعدادات GPS والعطل وسياسة المغادرة المبكرة", "success");
+        showToast("تم حفظ إعدادات GPS للمتجر", "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
     window.openEarlyLeaveModal = function() {
@@ -382,8 +377,9 @@ export function createAttendanceModule(ctx) {
       if (!uid || isStoreOwner()) return;
       const att = state.attendance?.[uid] || {};
       if (att.status !== "working") return showToast("لا يمكنك طلب مغادرة مبكرة إلا وأنت على رأس العمل.", "error");
-      const policy = normalizeEarlyLeavePolicy(state.meta?.earlyLeavePolicy);
-      const leaveCfg = state.profile?.leaveConfig || {};
+      const member = state.members?.[uid] || state.profile || {};
+      const policy = normalizeEarlyLeavePolicy(member.earlyLeavePolicy ?? state.meta?.earlyLeavePolicy);
+      const leaveCfg = member.leaveConfig || {};
       const annualAllow = Number(leaveCfg.annualAllowance || 0);
       const annualUsed = Number(leaveCfg.annualUsed || 0);
       const remaining = Math.max(0, annualAllow - annualUsed);
@@ -396,7 +392,8 @@ export function createAttendanceModule(ctx) {
       if (!uid || !storeId || isStoreOwner()) return;
       const reason = (document.getElementById("early-leave-reason")?.value || "").trim() || "مغادرة مبكرة";
       const now = Date.now(), todayKey = getDateKeyFromTs(now);
-      const policy = normalizeEarlyLeavePolicy(state.meta?.earlyLeavePolicy);
+      const member = state.members?.[uid] || state.profile || {};
+      const policy = normalizeEarlyLeavePolicy(member.earlyLeavePolicy ?? state.meta?.earlyLeavePolicy);
       const userAtt = state.attendance?.[uid] || {};
       const todayEntries = groupEntriesByDate(userAtt)[todayKey] || [];
       const daySum = computeDaySummary([...todayEntries, { type: "out", ts: now, earlyLeave: true, note: reason }]);
@@ -406,7 +403,7 @@ export function createAttendanceModule(ctx) {
       const deductDays = policy === "half_day" ? 0.5 : Math.min(1, Number((missingHours / STANDARD_DAY_HOURS).toFixed(2)));
       setLoading(true, "جاري تسجيل المغادرة والخصم...");
       try {
-        const leaveCfg = state.profile?.leaveConfig || {};
+        const leaveCfg = member.leaveConfig || {};
         const prevAnnualUsed = Number(leaveCfg.annualUsed || 0);
         const newAnnualUsed = Number((prevAnnualUsed + deductDays).toFixed(2));
         const entryId = `e_${now}_${Math.random().toString(36).slice(2, 6)}`;
@@ -416,7 +413,8 @@ export function createAttendanceModule(ctx) {
         state.selectedShiftDate = todayKey;
         await recomputeAndSaveAttendance(uid, entries, { history, cycleResetAt: now });
         await withTimeout(update(ref(db, `commercial_stores/${storeId}/members/${uid}/leaveConfig`), { annualUsed: newAnnualUsed, mode: leaveCfg.mode || "annual" }));
-        state.profile = { ...state.profile, leaveConfig: { ...leaveCfg, annualUsed: newAnnualUsed, mode: leaveCfg.mode || "annual" } };
+        state.profile = { ...state.profile, earlyLeavePolicy: policy, leaveConfig: { ...leaveCfg, annualUsed: newAnnualUsed, mode: leaveCfg.mode || "annual" } };
+        if (state.members?.[uid]) state.members[uid] = { ...state.members[uid], earlyLeavePolicy: policy, leaveConfig: { ...leaveCfg, annualUsed: newAnnualUsed, mode: leaveCfg.mode || "annual" } };
         await writeAuditLog("early_leave", state.profile?.name || uid, `مغادرة مبكرة (${reason}) — خصم ${deductDays} يوم (${policy === "half_day" ? "نصف يوم ثابت" : "نسبة وتناسب"})`);
         closeModal();
         showToast(`تم تسجيل المغادرة وخصم ${deductDays} يوم من رصيدك السنوي.`, "success");
