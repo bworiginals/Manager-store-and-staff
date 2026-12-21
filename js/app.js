@@ -24,6 +24,7 @@ function renderStaffOffDaysControls(prefix = "staff", member = null) {
   const mode = member?.offDayMode || "inherit";
   const selectedDays = new Set(normalizeOffDaysList(member?.weeklyOffDays));
   const payOff = member?.payOffDays !== false;
+  const earlyLeavePolicy = member?.earlyLeavePolicy === "half_day" ? "half_day" : "proportional";
   const cfg = member?.leaveConfig || {};
   const leave = getLeaveInfo(member || {});
   const monthlyAllow = Number(cfg.monthlyAllowance ?? (leave.mode === "monthly" ? leave.allowance : 0) ?? 0);
@@ -44,6 +45,13 @@ function renderStaffOffDaysControls(prefix = "staff", member = null) {
         <select id="${prefix}-pay-off" class="px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold">
           <option value="1" ${payOff ? "selected" : ""}>أجر العطلة: مدفوع</option>
           <option value="0" ${!payOff ? "selected" : ""}>أجر العطلة: غير مدفوع</option>
+        </select>
+      </div>
+      <div class="space-y-1">
+        <label class="block text-[10px] font-bold text-slate-600">خصم المغادرة المبكرة (من الرصيد السنوي)</label>
+        <select id="${prefix}-early-leave-policy" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold">
+          <option value="proportional" ${earlyLeavePolicy === "proportional" ? "selected" : ""}>نسبة وتناسب (حسب الساعات الناقصة من 8h)</option>
+          <option value="half_day" ${earlyLeavePolicy === "half_day" ? "selected" : ""}>نصف يوم ثابت (0.5 يوم)</option>
         </select>
       </div>
       <div id="${prefix}-off-days-box" class="${mode === "custom" ? "" : "hidden"} space-y-1.5 pt-1">
@@ -83,6 +91,7 @@ function readStaffOffDaysFromForm(prefix = "staff", prevMember = null) {
   const rawMode = document.getElementById(`${prefix}-off-mode`)?.value;
   const offDayMode = rawMode === "custom" || rawMode === "none" ? rawMode : "inherit";
   const payOffDays = document.getElementById(`${prefix}-pay-off`)?.value !== "0";
+  const earlyLeavePolicy = document.getElementById(`${prefix}-early-leave-policy`)?.value === "half_day" ? "half_day" : "proportional";
   const weeklyOffDays = offDayMode === "custom"
     ? normalizeOffDaysList(Array.from(document.querySelectorAll(`.${prefix}-off-day-cb:checked`)).map(cb => cb.value))
     : [];
@@ -98,7 +107,7 @@ function readStaffOffDaysFromForm(prefix = "staff", prevMember = null) {
     annualAllowance,
     annualUsed: mode === "annual" ? usedInput : Number(prevCfg.annualUsed || 0)
   };
-  return { offDayMode, weeklyOffDays, payOffDays, leaveConfig };
+  return { offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, leaveConfig };
 }
 
 let supportModuleCache = null;
@@ -484,11 +493,11 @@ window.openAddStaffModal = () => {
 window.createStaffAccount = async e => {
   e.preventDefault(); if (!can("canManageStaff")) return;
   const name = document.getElementById("staff-name").value.trim(), jobTitle = document.getElementById("staff-job-title").value.trim() || t("staffRole"), email = document.getElementById("staff-email").value.trim(), permissions = readPermissionsFromEditor("staff");
-  const { offDayMode, weeklyOffDays, payOffDays, leaveConfig } = readStaffOffDaysFromForm("add-staff", null);
+  const { offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, leaveConfig } = readStaffOffDaysFromForm("add-staff", null);
   setLoading(true, "جاري إنشاء حساب الموظف...");
   try {
     const cred = await withTimeout(createUserWithEmailAndPassword(secondaryAuth, email, document.getElementById("staff-password").value), 25000);
-    await withTimeout(set(ref(db, `commercial_stores/${state.storeId}/members/${cred.user.uid}`), { uid: cred.user.uid, name, jobTitle, email, role: "staff", status: "active", canAccessInventory: Boolean(permissions.canManageInventory), permissions, payType: document.getElementById("staff-pay-type").value === "hourly" ? "hourly" : "fixed", payRate: Number(document.getElementById("staff-pay-rate").value || 0), shiftStart: document.getElementById("staff-shift-start")?.value || "09:00", graceMinutes: Math.max(0, Number(document.getElementById("staff-grace-min")?.value ?? 10)), offDayMode, weeklyOffDays, payOffDays, leaveConfig, createdAt: Date.now() }), 25000);
+    await withTimeout(set(ref(db, `commercial_stores/${state.storeId}/members/${cred.user.uid}`), { uid: cred.user.uid, name, jobTitle, email, role: "staff", status: "active", canAccessInventory: Boolean(permissions.canManageInventory), permissions, payType: document.getElementById("staff-pay-type").value === "hourly" ? "hourly" : "fixed", payRate: Number(document.getElementById("staff-pay-rate").value || 0), shiftStart: document.getElementById("staff-shift-start")?.value || "09:00", graceMinutes: Math.max(0, Number(document.getElementById("staff-grace-min")?.value ?? 10)), offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, leaveConfig, createdAt: Date.now() }), 25000);
     await signOut(secondaryAuth); await writeAuditLog("staff_add", name, jobTitle); closeModal(); showToast("تم إنشاء حساب الموظف بنجاح", "success");
   } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
 };
@@ -502,10 +511,10 @@ window.saveStaffEdit = async (e, uid) => {
   e.preventDefault(); if (!can("canManageStaff")) return;
   const m = state.members?.[uid]; if (!m || m.role === "owner") return;
   const name = document.getElementById("edit-staff-name").value.trim(), jobTitle = document.getElementById("edit-staff-job-title").value.trim(), permissions = readPermissionsFromEditor("edit-staff");
-  const { offDayMode, weeklyOffDays, payOffDays, leaveConfig } = readStaffOffDaysFromForm("edit-staff", m);
+  const { offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, leaveConfig } = readStaffOffDaysFromForm("edit-staff", m);
   setLoading(true);
   try {
-    await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), { name, jobTitle, payType: document.getElementById("edit-staff-pay-type").value === "hourly" ? "hourly" : "fixed", payRate: Number(document.getElementById("edit-staff-pay-rate").value || 0), canAccessInventory: Boolean(permissions.canManageInventory), permissions, shiftStart: document.getElementById("edit-staff-shift-start")?.value || "09:00", graceMinutes: Math.max(0, Number(document.getElementById("edit-staff-grace-min")?.value ?? 10)), offDayMode, weeklyOffDays, payOffDays, leaveConfig }));
+    await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), { name, jobTitle, payType: document.getElementById("edit-staff-pay-type").value === "hourly" ? "hourly" : "fixed", payRate: Number(document.getElementById("edit-staff-pay-rate").value || 0), canAccessInventory: Boolean(permissions.canManageInventory), permissions, shiftStart: document.getElementById("edit-staff-shift-start")?.value || "09:00", graceMinutes: Math.max(0, Number(document.getElementById("edit-staff-grace-min")?.value ?? 10)), offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, leaveConfig }));
     await writeAuditLog("staff_edit", name, permissions.fullManagerView ? "fullManagerView" : jobTitle); closeModal(); showToast("تم تحديث بيانات وصلاحيات الموظف", "success");
   } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
 };
