@@ -426,7 +426,26 @@ async function bootWorkspace(uid, storeId) {
 
   if (can("canManageStaff") || can("canViewTimesheets") || can("canViewPayroll")) { const membersRef = ref(db, `commercial_stores/${storeId}/members`); onValue(membersRef, snap => { state.members = snap.val() || {}; renderApp(); }); state.listeners.push(membersRef); }
   if (can("canViewTimesheets") || can("canViewPayroll")) { const attRef = ref(db, `commercial_stores/${storeId}/attendance`); onValue(attRef, snap => { state.attendance = snap.val() || {}; renderApp(); }); state.listeners.push(attRef); }
-  else { const myAttRef = ref(db, `commercial_stores/${storeId}/attendance/${uid}`); onValue(myAttRef, snap => { state.attendance = { [uid]: snap.val() || {} }; if (state.activeTab === "shift" && document.getElementById("shift-live-timer")) attendanceMod.syncShiftTimerOnly(); else renderApp(); }); state.listeners.push(myAttRef); }
+  else {
+    const myAttRef = ref(db, `commercial_stores/${storeId}/attendance/${uid}`);
+    onValue(myAttRef, snap => {
+      const prev = state.attendance?.[uid] || {};
+      const nextVal = snap.val() || {};
+      const mergedEntries = nextVal.entries || prev.entries || {};
+      const nextAtt = { ...prev, ...nextVal, entries: mergedEntries };
+      const statusChanged = prev.status !== nextAtt.status;
+      const countChanged = Object.keys(prev.entries || {}).length !== Object.keys(mergedEntries).length;
+
+      state.attendance = { ...state.attendance, [uid]: nextAtt };
+
+      if (state.activeTab === "shift" && document.getElementById("shift-live-timer") && !statusChanged && !countChanged) {
+        attendanceMod.syncShiftTimerOnly();
+      } else {
+        renderApp();
+      }
+    });
+    state.listeners.push(myAttRef);
+  }
 
   document.getElementById("auth-screen").classList.add("hidden"); document.getElementById("app-shell").classList.remove("hidden"); renderApp();
 }
