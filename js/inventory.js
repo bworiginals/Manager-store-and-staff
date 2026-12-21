@@ -2,9 +2,13 @@ import { ref, push, update, remove } from "https://www.gstatic.com/firebasejs/10
 import { db } from "./firebase.js";
 
 export function createInventoryModule(ctx) {
-  const { state, t, formatMoney, formatErr, withTimeout, setLoading, showToast, writeAuditLog, openModal, closeModal, renderApp, can, stopBarcodeScanner, setBarcodeScannerRefs, getBarcodeScannerRefs } = ctx;
+  const { state, t, formatMoney, formatErr, withTimeout, setLoading, showToast, writeAuditLog, openModal, closeModal, renderApp, can, stopBarcodeScanner, setBarcodeScannerRefs } = ctx;
+
+  const isAr = () => state.lang === "ar";
+  const ui = (ar, en) => (isAr() ? ar : en);
 
   function escapeCsvCell(v) { return `"${String(v ?? "").replace(/"/g, '""')}"`; }
+  function escapeAttr(v) { return String(v ?? "").replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;"); }
 
   function findInventoryEntryByBarcode(code) {
     const clean = String(code || "").trim().toLowerCase();
@@ -22,7 +26,7 @@ export function createInventoryModule(ctx) {
     const statusEl = document.getElementById("barcode-status-msg");
     const videoEl = document.getElementById("barcode-video");
     if (!navigator.mediaDevices?.getUserMedia || !videoEl) {
-      if (statusEl) statusEl.textContent = "الكاميرا غير مدعومة هنا؛ استخدم الإدخال اليدوي.";
+      if (statusEl) statusEl.textContent = ui("الكاميرا غير مدعومة هنا؛ استخدم الإدخال اليدوي.", "Camera unavailable; enter barcode manually.");
       return;
     }
     try {
@@ -33,7 +37,7 @@ export function createInventoryModule(ctx) {
 
       if ("BarcodeDetector" in window) {
         const detector = new window.BarcodeDetector({ formats: ["ean_13", "ean_8", "code_128", "code_39", "upc_a", "upc_e", "qr_code"] });
-        if (statusEl) statusEl.textContent = "جاري المسح (BarcodeDetector)...";
+        if (statusEl) statusEl.textContent = ui("جاري المسح (BarcodeDetector)...", "Scanning (BarcodeDetector)...");
         const timer = setInterval(async () => {
           if (!videoEl || videoEl.readyState < 2) return;
           try {
@@ -51,7 +55,7 @@ export function createInventoryModule(ctx) {
       if (window.ZXing?.BrowserMultiFormatReader) {
         const reader = new window.ZXing.BrowserMultiFormatReader();
         setBarcodeScannerRefs({ reader });
-        if (statusEl) statusEl.textContent = "جاري المسح عبر ZXing (iOS/Safari)...";
+        if (statusEl) statusEl.textContent = ui("جاري المسح عبر ZXing (iOS/Safari)...", "Scanning via ZXing (iOS/Safari)...");
         reader.decodeFromVideoElementContinuously(videoEl, async (result) => {
           if (result?.getText) {
             const code = String(result.getText()).trim();
@@ -62,37 +66,38 @@ export function createInventoryModule(ctx) {
         return;
       }
 
-      if (statusEl) statusEl.textContent = "المتصفح لا يدعم قراءة الباركود تلقائياً؛ استخدم الإدخال اليدوي.";
+      if (statusEl) statusEl.textContent = ui("المتصفح لا يدعم قراءة الباركود تلقائياً؛ استخدم الإدخال اليدوي.", "Auto scan unsupported; enter barcode manually.");
     } catch (_) {
-      if (statusEl) statusEl.textContent = "تعذر فتح الكاميرا (تحقق من الصلاحية). يمكنك الإدخال يدوياً.";
+      if (statusEl) statusEl.textContent = ui("تعذر فتح الكاميرا (تحقق من الصلاحية). يمكنك الإدخال يدوياً.", "Camera access failed. Enter barcode manually.");
     }
   }
 
   async function handleScannedBarcode(code, mode) {
     const existing = findInventoryEntryByBarcode(code);
     const canManageInv = can("canManageInventory");
+    const safeCode = escapeAttr(code);
     if (mode === "delete") {
-      if (!canManageInv) return showToast("حذف الأصناف غير متاح لصلاحياتك", "error");
-      if (!existing) return showToast(`لا يوجد صنف بالباركود: ${code}`, "error");
-      openModal("تأكيد حذف الصنف بالباركود", `
+      if (!canManageInv) return showToast(t("noPermission"), "error");
+      if (!existing) return showToast(ui(`لا يوجد صنف بالباركود: ${code}`, `No item found for barcode: ${code}`), "error");
+      openModal(ui("تأكيد حذف الصنف بالباركود", "Confirm Barcode Delete"), `
         <div class="space-y-3 text-xs">
-          <p class="text-slate-700">هل تريد حذف الصنف <b>${existing.name}</b> (الباركود: <span class="font-mono">${code}</span>، الكمية: <b>${existing.qty || 0}</b>)؟</p>
+          <p class="text-slate-700">${ui("هل تريد حذف الصنف", "Delete item")} <b>${escapeAttr(existing.name)}</b> (${ui("الباركود", "Barcode")}: <span class="font-mono">${safeCode}</span>، ${ui("الكمية", "Qty")}: <b>${existing.qty || 0}</b>)؟</p>
           <div class="flex gap-2">
-            <button type="button" onclick="confirmDeleteByBarcode('${existing.id}', '${code}')" class="flex-1 py-3 rounded-2xl bg-rose-600 text-white font-bold">حذف نهائي</button>
-            <button type="button" onclick="closeModal()" class="px-4 py-3 rounded-2xl bg-slate-100 text-slate-700 font-bold">إلغاء</button>
+            <button type="button" onclick="confirmDeleteByBarcode('${existing.id}', '${safeCode}')" class="flex-1 py-3 rounded-2xl bg-rose-600 text-white font-bold">${ui("حذف نهائي", "Delete")}</button>
+            <button type="button" onclick="closeModal()" class="px-4 py-3 rounded-2xl bg-slate-100 text-slate-700 font-bold">${t("cancelBtn")}</button>
           </div>
         </div>
       `);
       return;
     }
     if (mode === "out") {
-      if (!existing) return showToast(`لا يوجد صنف بالباركود: ${code}`, "error");
+      if (!existing) return showToast(ui(`لا يوجد صنف بالباركود: ${code}`, `No item found for barcode: ${code}`), "error");
       window.openStockAdjustModal(existing.id, "out");
       return;
     }
     if (existing) window.openStockAdjustModal(existing.id, "in");
-    else if (canManageInv) { showToast(`باركود جديد (${code}) — أضف الصنف الآن`, "info"); window.openProductModal(code); }
-    else showToast(`لا يوجد صنف بالباركود: ${code}`, "error");
+    else if (canManageInv) { showToast(ui(`باركود جديد (${code}) — أضف الصنف الآن`, `New barcode (${code}) — add item`), "info"); window.openProductModal(code); }
+    else showToast(ui(`لا يوجد صنف بالباركود: ${code}`, `No item found for barcode: ${code}`), "error");
   }
 
   function renderInventorySection(canManageInv) {
@@ -103,11 +108,11 @@ export function createInventoryModule(ctx) {
 
     return `
       <div class="flex items-center gap-2 flex-wrap">
-        <input type="text" value="${state.searchQuery}" oninput="state.searchQuery=this.value; renderApp();" placeholder="${t("searchPlaceholder")}" class="flex-1 min-w-[180px] px-4 py-3 rounded-2xl bg-white border border-slate-200 text-xs" />
-        <button type="button" onclick="openBarcodeScannerModal('auto')" class="px-3.5 py-3 rounded-2xl bg-slate-900 text-white font-bold text-xs shrink-0 flex items-center gap-1.5"><i data-lucide="scan-barcode" class="w-4 h-4"></i><span>مسح باركود</span></button>
+        <input type="text" value="${escapeAttr(state.searchQuery)}" oninput="state.searchQuery=this.value; renderApp();" placeholder="${t("searchPlaceholder")}" class="flex-1 min-w-[180px] px-4 py-3 rounded-2xl bg-white border border-slate-200 text-xs" />
+        <button type="button" onclick="openBarcodeScannerModal('auto')" class="px-3.5 py-3 rounded-2xl bg-slate-900 text-white font-bold text-xs shrink-0 flex items-center gap-1.5"><i data-lucide="scan-barcode" class="w-4 h-4"></i><span>${ui("مسح باركود", "Scan")}</span></button>
         ${canManageInv ? `
-          <button type="button" onclick="openQuickStocktakeModal()" class="px-3 py-3 rounded-2xl bg-amber-500 text-white font-bold text-xs shrink-0">جرد سريع</button>
-          <button type="button" onclick="openRestockListModal()" class="px-3 py-3 rounded-2xl bg-emerald-600 text-white font-bold text-xs shrink-0">توريد</button>
+          <button type="button" onclick="openQuickStocktakeModal()" class="px-3 py-3 rounded-2xl bg-amber-500 text-white font-bold text-xs shrink-0">${ui("جرد سريع", "Stocktake")}</button>
+          <button type="button" onclick="openRestockListModal()" class="px-3 py-3 rounded-2xl bg-emerald-600 text-white font-bold text-xs shrink-0">${ui("توريد", "Restock")}</button>
           <button type="button" onclick="openProductModal()" class="px-4 py-3 rounded-2xl bg-indigo-600 text-white font-bold text-xs shrink-0">+ ${t("addItem")}</button>
         ` : ""}
       </div>
@@ -119,8 +124,8 @@ export function createInventoryModule(ctx) {
             <div class="bg-white rounded-2xl border ${isOpen ? "border-indigo-300 shadow-md" : "border-slate-100 shadow-sm"} overflow-hidden transition">
               <button type="button" onclick="toggleInventoryMenu('${item.id}')" class="w-full p-4 flex items-start justify-between text-start hover:bg-slate-50/70 transition">
                 <div>
-                  <div class="flex items-center gap-1.5"><h3 class="font-bold text-sm text-slate-900">${item.name}</h3><i data-lucide="${isOpen ? "chevron-up" : "chevron-down"}" class="w-4 h-4 text-slate-400"></i></div>
-                  ${code ? `<p class="text-[11px] font-mono text-slate-400 mt-0.5">باركود: ${code}</p>` : ""}
+                  <div class="flex items-center gap-1.5"><h3 class="font-bold text-sm text-slate-900">${escapeAttr(item.name)}</h3><i data-lucide="${isOpen ? "chevron-up" : "chevron-down"}" class="w-4 h-4 text-slate-400"></i></div>
+                  ${code ? `<p class="text-[11px] font-mono text-slate-400 mt-0.5">${ui("باركود", "Barcode")}: ${escapeAttr(code)}</p>` : ""}
                 </div>
                 <div class="text-end"><span class="text-lg font-extrabold text-slate-900">${item.qty || 0}</span><span class="block text-[11px] font-bold text-indigo-600">${formatMoney(item.sellPrice || item.cost || 0)}</span></div>
               </button>
@@ -132,8 +137,8 @@ export function createInventoryModule(ctx) {
                   </div>
                   ${canManageInv ? `
                     <div class="grid grid-cols-2 gap-2">
-                      <button type="button" onclick="openEditProductModal('${item.id}')" class="py-2.5 px-3 rounded-xl bg-white border border-slate-200 text-slate-800 font-bold text-xs flex items-center justify-center gap-1.5 hover:bg-slate-100"><i data-lucide="pencil" class="w-3.5 h-3.5"></i><span>تعديل الصنف</span></button>
-                      <button type="button" onclick="confirmDeleteProduct('${item.id}')" class="py-2.5 px-3 rounded-xl bg-rose-50 text-rose-600 font-bold text-xs flex items-center justify-center gap-1.5 hover:bg-rose-100"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i><span>حذف</span></button>
+                      <button type="button" onclick="openEditProductModal('${item.id}')" class="py-2.5 px-3 rounded-xl bg-white border border-slate-200 text-slate-800 font-bold text-xs flex items-center justify-center gap-1.5 hover:bg-slate-100"><i data-lucide="pencil" class="w-3.5 h-3.5"></i><span>${ui("تعديل الصنف", "Edit")}</span></button>
+                      <button type="button" onclick="confirmDeleteProduct('${item.id}')" class="py-2.5 px-3 rounded-xl bg-rose-50 text-rose-600 font-bold text-xs flex items-center justify-center gap-1.5 hover:bg-rose-100"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i><span>${t("deleteTask")}</span></button>
                     </div>
                   ` : ""}
                 </div>
@@ -148,22 +153,22 @@ export function createInventoryModule(ctx) {
   function registerWindowHandlers() {
     window.openBarcodeScannerModal = async function(mode = "auto") {
       const canManageInv = can("canManageInventory");
-      openModal("مسح الباركود بالكاميرا", `
+      openModal(ui("مسح الباركود بالكاميرا", "Barcode Scanner"), `
         <div class="space-y-3">
           <div class="grid grid-cols-3 gap-1.5 bg-slate-100 p-1 rounded-2xl text-xs font-bold">
-            <button type="button" onclick="openBarcodeScannerModal('auto')" class="py-2 rounded-xl ${mode === "auto" ? "bg-white text-indigo-700 shadow-sm" : "text-slate-600"}">تلقائي</button>
-            <button type="button" onclick="openBarcodeScannerModal('in')" class="py-2 rounded-xl ${mode === "in" ? "bg-white text-emerald-700 shadow-sm" : "text-slate-600"}">إدخال (+)</button>
-            ${canManageInv ? `<button type="button" onclick="openBarcodeScannerModal('delete')" class="py-2 rounded-xl ${mode === "delete" ? "bg-white text-rose-700 shadow-sm" : "text-slate-600"}">حذف صنف</button>` : `<button type="button" onclick="openBarcodeScannerModal('out')" class="py-2 rounded-xl ${mode === "out" ? "bg-white text-amber-700 shadow-sm" : "text-slate-600"}">صرف (-)</button>`}
+            <button type="button" onclick="openBarcodeScannerModal('auto')" class="py-2 rounded-xl ${mode === "auto" ? "bg-white text-indigo-700 shadow-sm" : "text-slate-600"}">${ui("تلقائي", "Auto")}</button>
+            <button type="button" onclick="openBarcodeScannerModal('in')" class="py-2 rounded-xl ${mode === "in" ? "bg-white text-emerald-700 shadow-sm" : "text-slate-600"}">${ui("إدخال (+)", "In (+)")}</button>
+            ${canManageInv ? `<button type="button" onclick="openBarcodeScannerModal('delete')" class="py-2 rounded-xl ${mode === "delete" ? "bg-white text-rose-700 shadow-sm" : "text-slate-600"}">${ui("حذف صنف", "Delete")}</button>` : `<button type="button" onclick="openBarcodeScannerModal('out')" class="py-2 rounded-xl ${mode === "out" ? "bg-white text-amber-700 shadow-sm" : "text-slate-600"}">${ui("صرف (-)", "Out (-)")}</button>`}
           </div>
           <div class="relative rounded-2xl overflow-hidden bg-slate-950 aspect-video flex items-center justify-center">
             <video id="barcode-video" autoplay playsinline muted class="w-full h-full object-cover"></video>
             <div class="pointer-events-none absolute inset-x-8 h-0.5 bg-emerald-400/80 shadow-[0_0_12px_#34d399]"></div>
           </div>
           <form onsubmit="handleManualBarcodeSubmit(event, '${mode}')" class="flex gap-2">
-            <input type="text" id="manual-barcode-input" placeholder="أو اكتب الباركود يدوياً..." class="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-mono" dir="ltr" />
-            <button type="submit" class="px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold">تنفيذ</button>
+            <input type="text" id="manual-barcode-input" placeholder="${ui("أو اكتب الباركود يدوياً...", "Or enter barcode manually...")}" class="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-mono" dir="ltr" />
+            <button type="submit" class="px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold">${ui("تنفيذ", "Go")}</button>
           </form>
-          <p id="barcode-status-msg" class="text-[11px] text-slate-500 text-center">وجّه الكاميرا نحو الباركود...</p>
+          <p id="barcode-status-msg" class="text-[11px] text-slate-500 text-center">${ui("وجّه الكاميرا نحو الباركود...", "Point camera at barcode...")}</p>
         </div>
       `);
       await startBarcodeCamera(mode);
@@ -183,9 +188,9 @@ export function createInventoryModule(ctx) {
       try {
         await withTimeout(remove(ref(db, `commercial_stores/${state.storeId}/inventory/${itemId}`)));
         if (state.expandedInventoryId === itemId) state.expandedInventoryId = null;
-        await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "delete_barcode", itemName: item?.name || code, user: state.profile?.name || "", note: `حذف بالباركود ${code}`, ts: Date.now() }));
+        await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "delete_barcode", itemName: item?.name || code, user: state.profile?.name || "", note: `barcode ${code}`, ts: Date.now() }));
         await writeAuditLog("inventory_delete_barcode", item?.name || code, code);
-        closeModal(); showToast("تم حذف الصنف بالباركود", "success");
+        closeModal(); showToast(t("deletedToast"), "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
@@ -197,17 +202,17 @@ export function createInventoryModule(ctx) {
     window.openQuickStocktakeModal = function() {
       if (!can("canManageInventory")) return;
       const entries = Object.entries(state.inventory || {});
-      openModal("الجرد السريع (Quick Stocktake)", `
+      openModal(ui("الجرد السريع (Quick Stocktake)", "Quick Stocktake"), `
         <form onsubmit="applyQuickStocktake(event)" class="space-y-3 text-xs">
           <div class="max-h-72 overflow-y-auto space-y-2">
             ${entries.map(([id, item]) => `
               <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
-                <div class="min-w-0"><p class="font-bold text-slate-900 truncate">${item.name}</p><p class="text-[10px] font-mono text-slate-500">الحالي: ${item.qty || 0}</p></div>
+                <div class="min-w-0"><p class="font-bold text-slate-900 truncate">${escapeAttr(item.name)}</p><p class="text-[10px] font-mono text-slate-500">${ui("الحالي", "Current")}: ${item.qty || 0}</p></div>
                 <input type="number" min="0" data-stocktake-id="${id}" value="${item.qty || 0}" class="w-20 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono font-bold text-center" dir="ltr" />
               </div>
             `).join("") || `<p class="text-center text-slate-400 py-4">${t("noData")}</p>`}
           </div>
-          <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-extrabold text-sm">اعتماد الجرد وتحديث المخزون</button>
+          <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-extrabold text-sm">${ui("اعتماد الجرد وتحديث المخزون", "Apply Stocktake")}</button>
         </form>
       `);
     };
@@ -228,21 +233,21 @@ export function createInventoryModule(ctx) {
             const diff = actualQty - oldQty;
             diffs.push(`${item.name} (${diff > 0 ? "+" : ""}${diff})`);
             await update(ref(db, `commercial_stores/${state.storeId}/inventory/${id}`), { qty: actualQty, updatedAt: Date.now() });
-            await push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "stocktake", itemName: item.name, delta: diff, user: state.profile?.name || "", note: `جرد فعلي: ${oldQty} → ${actualQty}`, ts: Date.now() });
+            await push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "stocktake", itemName: item.name, delta: diff, user: state.profile?.name || "", note: `${oldQty} -> ${actualQty}`, ts: Date.now() });
           }
         }
-        if (diffs.length > 0) await writeAuditLog("stocktake", "المخزون", diffs.slice(0, 10).join("، "));
-        closeModal(); showToast(diffs.length ? `تم اعتماد الجرد (${diffs.length} صنف متغير)` : "لا توجد فروقات في الجرد", "success");
+        if (diffs.length > 0) await writeAuditLog("stocktake", "inventory", diffs.slice(0, 10).join(", "));
+        closeModal(); showToast(diffs.length ? ui(`تم اعتماد الجرد (${diffs.length} صنف متغير)`, `Stocktake applied (${diffs.length} items)`) : ui("لا توجد فروقات في الجرد", "No stock differences"), "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
     window.openRestockListModal = function() {
       const lowItems = Object.entries(state.inventory || {}).map(([id, v]) => ({ id, ...v })).filter(i => Number(i.qty || 0) <= Number(i.minStock || 5));
-      openModal(`قائمة التوريد (${lowItems.length})`, `
+      openModal(`${ui("قائمة التوريد", "Restock List")} (${lowItems.length})`, `
         <div class="space-y-3 text-xs">
-          ${lowItems.length === 0 ? `<p class="text-center text-slate-400 py-4">جميع الأصناف فوق الحد الأدنى</p>` : `
-            <div class="space-y-1.5 max-h-64 overflow-y-auto">${lowItems.map(i => `<div class="p-2.5 rounded-xl bg-amber-50 border border-amber-200 flex justify-between items-center"><span class="font-bold text-slate-900">${i.name} (حالي: ${i.qty || 0})</span><span class="font-mono font-bold text-amber-800">طلب: +${Math.max(10, Number(i.minStock || 5) * 2 - Number(i.qty || 0))}</span></div>`).join("")}</div>
-            <button type="button" onclick="exportRestockCSV()" class="w-full py-3 rounded-2xl bg-emerald-600 text-white font-extrabold text-sm">تنزيل قائمة التوريد CSV</button>
+          ${lowItems.length === 0 ? `<p class="text-center text-slate-400 py-4">${ui("جميع الأصناف فوق الحد الأدنى", "All items above minimum stock")}</p>` : `
+            <div class="space-y-1.5 max-h-64 overflow-y-auto">${lowItems.map(i => `<div class="p-2.5 rounded-xl bg-amber-50 border border-amber-200 flex justify-between items-center"><span class="font-bold text-slate-900">${escapeAttr(i.name)} (${i.qty || 0})</span><span class="font-mono font-bold text-amber-800">+${Math.max(10, Number(i.minStock || 5) * 2 - Number(i.qty || 0))}</span></div>`).join("")}</div>
+            <button type="button" onclick="exportRestockCSV()" class="w-full py-3 rounded-2xl bg-emerald-600 text-white font-extrabold text-sm">${ui("تنزيل قائمة التوريد CSV", "Export Restock CSV")}</button>
           `}
         </div>
       `);
@@ -256,24 +261,24 @@ export function createInventoryModule(ctx) {
       const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
       const a = document.createElement("a"); a.href = url; a.download = `restock_${state.storeId}_${new Date().toISOString().slice(0, 10)}.csv`;
       document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
-      showToast("تم تنزيل قائمة التوريد CSV", "success");
+      showToast(t("savedToast"), "success");
     };
 
     window.openProductModal = function(prefillBarcode = "") {
-      if (!can("canManageInventory")) return showToast("لا تملك صلاحية إضافة الأصناف", "error");
+      if (!can("canManageInventory")) return showToast(t("noPermission"), "error");
       openModal(t("addItem"), `
         <form onsubmit="saveProduct(event)" class="space-y-3">
-          <input type="text" id="prod-name" required placeholder="اسم الصنف" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+          <input type="text" id="prod-name" required placeholder="${ui("اسم الصنف", "Item name")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
           <div class="grid grid-cols-2 gap-2.5">
-            <input type="text" id="prod-sku" value="${String(prefillBarcode || "").replace(/"/g, "&quot;")}" placeholder="باركود (اختياري)" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" />
-            <input type="text" id="prod-cat" placeholder="القسم" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+            <input type="text" id="prod-sku" value="${escapeAttr(prefillBarcode)}" placeholder="${ui("باركود (اختياري)", "Barcode (optional)")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" />
+            <input type="text" id="prod-cat" placeholder="${ui("القسم", "Category")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
           </div>
           <div class="grid grid-cols-3 gap-2">
             <input type="number" id="prod-qty" required min="0" value="10" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
             <input type="number" step="0.01" id="prod-cost" required min="0" value="5" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
             <input type="number" step="0.01" id="prod-sell" required min="0" value="10" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
           </div>
-          <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">حفظ الصنف</button>
+          <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">${t("saveBtn")}</button>
         </form>
       `);
     };
@@ -290,26 +295,26 @@ export function createInventoryModule(ctx) {
           qty: Number(document.getElementById("prod-qty").value || 0), cost: Number(document.getElementById("prod-cost").value || 0),
           sellPrice: Number(document.getElementById("prod-sell").value || 0), minStock: 5, updatedAt: Date.now()
         }));
-        closeModal(); showToast("تمت إضافة الصنف", "success");
+        closeModal(); showToast(t("savedToast"), "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
     window.openEditProductModal = function(itemId) {
       if (!can("canManageInventory")) return;
       const item = state.inventory?.[itemId]; if (!item) return;
-      openModal("تعديل الصنف", `
+      openModal(ui("تعديل الصنف", "Edit Item"), `
         <form onsubmit="saveProductEdit(event, '${itemId}')" class="space-y-3">
-          <input type="text" id="edit-prod-name" value="${String(item.name || "").replace(/"/g, "&quot;")}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+          <input type="text" id="edit-prod-name" value="${escapeAttr(item.name || "")}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
           <div class="grid grid-cols-2 gap-2.5">
-            <input type="text" id="edit-prod-sku" value="${String(item.barcode || item.sku || "").replace(/"/g, "&quot;")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" />
-            <input type="text" id="edit-prod-cat" value="${String(item.category || "General").replace(/"/g, "&quot;")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+            <input type="text" id="edit-prod-sku" value="${escapeAttr(item.barcode || item.sku || "")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" />
+            <input type="text" id="edit-prod-cat" value="${escapeAttr(item.category || "General")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
           </div>
           <div class="grid grid-cols-3 gap-2">
             <input type="number" id="edit-prod-qty" required min="0" value="${item.qty || 0}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
             <input type="number" step="0.01" id="edit-prod-cost" required min="0" value="${item.cost || 0}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
             <input type="number" step="0.01" id="edit-prod-sell" required min="0" value="${item.sellPrice || 0}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
           </div>
-          <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">حفظ التعديلات</button>
+          <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">${t("saveBtn")}</button>
         </form>
       `);
     };
@@ -326,20 +331,20 @@ export function createInventoryModule(ctx) {
           name, sku: skuOrBarcode, barcode: skuOrBarcode, category: document.getElementById("edit-prod-cat").value.trim() || "General",
           qty, cost: Number(document.getElementById("edit-prod-cost").value || 0), sellPrice: Number(document.getElementById("edit-prod-sell").value || 0), updatedAt: Date.now()
         }));
-        await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "edit_item", itemName: name, user: state.profile?.name || "", note: `تعديل الصنف (الكمية: ${qty})`, ts: Date.now() }));
-        closeModal(); showToast("تم تحديث الصنف", "success");
+        await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "edit_item", itemName: name, user: state.profile?.name || "", note: `qty=${qty}`, ts: Date.now() }));
+        closeModal(); showToast(t("savedToast"), "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
     window.confirmDeleteProduct = function(itemId) {
       if (!can("canManageInventory")) return;
       const item = state.inventory?.[itemId]; if (!item) return;
-      openModal("تأكيد حذف الصنف", `<div class="space-y-3 text-xs"><p class="text-slate-700">هل تريد حذف الصنف <b>${item.name}</b> نهائياً؟</p><div class="flex gap-2"><button type="button" onclick="deleteProduct('${itemId}'); closeModal();" class="flex-1 py-3 rounded-2xl bg-rose-600 text-white font-bold">حذف نهائي</button><button type="button" onclick="closeModal()" class="px-4 py-3 rounded-2xl bg-slate-100 text-slate-700 font-bold">إلغاء</button></div></div>`);
+      openModal(ui("تأكيد حذف الصنف", "Confirm Delete"), `<div class="space-y-3 text-xs"><p class="text-slate-700">${ui("هل تريد حذف الصنف", "Delete")} <b>${escapeAttr(item.name)}</b>؟</p><div class="flex gap-2"><button type="button" onclick="deleteProduct('${itemId}'); closeModal();" class="flex-1 py-3 rounded-2xl bg-rose-600 text-white font-bold">${ui("حذف نهائي", "Delete")}</button><button type="button" onclick="closeModal()" class="px-4 py-3 rounded-2xl bg-slate-100 text-slate-700 font-bold">${t("cancelBtn")}</button></div></div>`);
     };
 
     window.openStockAdjustModal = function(itemId, type) {
       const item = state.inventory[itemId]; if (!item) return;
-      openModal(`${type === "in" ? t("stockIn") : t("stockOut")} — ${item.name}`, `<form onsubmit="submitStockAdjust(event, '${itemId}', '${type}')" class="space-y-3"><input type="number" id="adj-qty" required min="1" value="1" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="text" id="adj-note" placeholder="ملاحظة" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><button type="submit" class="w-full py-3 rounded-2xl ${type === "in" ? "bg-emerald-600" : "bg-amber-600"} text-white font-bold text-sm">تأكيد</button></form>`);
+      openModal(`${type === "in" ? t("stockIn") : t("stockOut")} — ${escapeAttr(item.name)}`, `<form onsubmit="submitStockAdjust(event, '${itemId}', '${type}')" class="space-y-3"><input type="number" id="adj-qty" required min="1" value="1" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="text" id="adj-note" placeholder="${ui("ملاحظة", "Note")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><button type="submit" class="w-full py-3 rounded-2xl ${type === "in" ? "bg-emerald-600" : "bg-amber-600"} text-white font-bold text-sm">${ui("تأكيد", "Confirm")}</button></form>`);
     };
 
     window.submitStockAdjust = async function(e, itemId, type) {
@@ -353,7 +358,7 @@ export function createInventoryModule(ctx) {
           await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/inventory/${itemId}`), { qty: nextQty, updatedAt: Date.now() }));
         }
         await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type, itemName: item.name, delta, user: state.profile.name, note: document.getElementById("adj-note").value.trim(), ts: Date.now() }));
-        closeModal(); showToast("تم تسجيل الحركة", "success");
+        closeModal(); showToast(t("savedToast"), "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
@@ -363,7 +368,7 @@ export function createInventoryModule(ctx) {
       try {
         await withTimeout(remove(ref(db, `commercial_stores/${state.storeId}/inventory/${itemId}`)));
         if (state.expandedInventoryId === itemId) state.expandedInventoryId = null;
-        showToast("تم حذف الصنف", "success");
+        showToast(t("deletedToast"), "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
   }
