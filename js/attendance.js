@@ -1,4 +1,4 @@
-import { ref, push, update } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { ref, push, update, set } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { db } from "./firebase.js";
 
 const DEFAULT_LABELS = {
@@ -372,7 +372,6 @@ export function createAttendanceModule(ctx) {
   }
 
   function registerWindowHandlers() {
-    // باقي دوال window محفوظة كما هي
     window.openGeoFenceModal = function() {
       if (!can("canManageSettings")) return showToast(t("noPermission"), "error");
       const geo = state.meta?.geoFence || {};
@@ -389,7 +388,7 @@ export function createAttendanceModule(ctx) {
       try {
         await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { geoFence, updatedAt: Date.now() }));
         state.meta = { ...(state.meta || {}), geoFence };
-        await writeAuditLog("geofence_update", state.storeId, geoFence.enabled ? `${geoFence.radiusMeters}m` : "off");
+        try { await writeAuditLog("geofence_update", state.storeId, geoFence.enabled ? `${geoFence.radiusMeters}m` : "off"); } catch (_) {}
         closeModal();
         showToast(t("savedToast"), "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
@@ -434,10 +433,11 @@ export function createAttendanceModule(ctx) {
         const history = { ...(userAtt.history || {}), [`h_${now}`]: { action: "early_leave", ts: now } };
         state.selectedShiftDate = todayKey;
         await recomputeAndSaveAttendance(uid, entries, { history, cycleResetAt: now });
-        await withTimeout(update(ref(db, `commercial_stores/${storeId}/members/${uid}/leaveConfig`), { annualUsed: newAnnualUsed, mode: leaveCfg.mode || "annual" }));
-        state.profile = { ...state.profile, earlyLeavePolicy: policy, leaveConfig: { ...leaveCfg, annualUsed: newAnnualUsed, mode: leaveCfg.mode || "annual" } };
-        if (state.members?.[uid]) state.members[uid] = { ...state.members[uid], earlyLeavePolicy: policy, leaveConfig: { ...leaveCfg, annualUsed: newAnnualUsed, mode: leaveCfg.mode || "annual" } };
-        await writeAuditLog("early_leave", state.profile?.name || uid, `${reason} (-${deductDays})`);
+        await withTimeout(set(ref(db, `commercial_stores/${storeId}/members/${uid}/leaveConfig/annualUsed`), newAnnualUsed));
+        const nextLeaveCfg = { ...leaveCfg, annualUsed: newAnnualUsed, mode: leaveCfg.mode || "annual" };
+        state.profile = { ...state.profile, earlyLeavePolicy: policy, leaveConfig: nextLeaveCfg };
+        if (state.members?.[uid]) state.members[uid] = { ...state.members[uid], earlyLeavePolicy: policy, leaveConfig: nextLeaveCfg };
+        try { await writeAuditLog("early_leave", state.profile?.name || uid, `${reason} (-${deductDays})`); } catch (_) {}
         closeModal();
         showToast(t("earlyLeaveDoneToast", { days: deductDays }), "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
@@ -511,7 +511,7 @@ export function createAttendanceModule(ctx) {
       const entries = { ...(state.attendance[uid]?.entries || {}) }, id = `e_${ts}_${Math.random().toString(36).slice(2, 6)}`;
       entries[id] = { id, type: document.getElementById("new-entry-type").value, ts, location: document.getElementById("new-entry-loc").value.trim(), note: document.getElementById("new-entry-note").value.trim(), editedBy: state.profile.name };
       setLoading(true);
-      try { await recomputeAndSaveAttendance(uid, entries); await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "attendance_edit", itemName: memberName || state.members[uid]?.name || uid, user: state.profile.name, note: `+${entries[id].type} @ ${formatTimeAMPM(ts)}`, ts: Date.now() })); await writeAuditLog("attendance_add", memberName || uid, `+${entries[id].type} @ ${formatTimeAMPM(ts)}`); showToast(t("savedToast"), "success"); window.openTimesheetModal(uid, memberName); } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
+      try { await recomputeAndSaveAttendance(uid, entries); await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "attendance_edit", itemName: memberName || state.members[uid]?.name || uid, user: state.profile.name, note: `+${entries[id].type} @ ${formatTimeAMPM(ts)}`, ts: Date.now() })); try { await writeAuditLog("attendance_add", memberName || uid, `+${entries[id].type} @ ${formatTimeAMPM(ts)}`); } catch (_) {} showToast(t("savedToast"), "success"); window.openTimesheetModal(uid, memberName); } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
     window.openEditEntryModal = function(uid, entryId, memberName = "") {
       if (!can("canEditAttendance")) return;
@@ -525,13 +525,13 @@ export function createAttendanceModule(ctx) {
       const entries = { ...(state.attendance[uid]?.entries || {}) }; if (!entries[entryId]) return;
       entries[entryId] = { ...entries[entryId], type: document.getElementById("edit-entry-type").value, ts, location: document.getElementById("edit-entry-loc").value.trim(), note: document.getElementById("edit-entry-note").value.trim(), editedBy: state.profile.name };
       setLoading(true);
-      try { await recomputeAndSaveAttendance(uid, entries); await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "attendance_edit", itemName: memberName || state.members[uid]?.name || uid, user: state.profile.name, note: `Edit ${entries[entryId].type} -> ${formatTimeAMPM(ts)}`, ts: Date.now() })); await writeAuditLog("attendance_edit", memberName || uid, `${entries[entryId].type} -> ${formatTimeAMPM(ts)}`); showToast(t("savedToast"), "success"); window.openTimesheetModal(uid, memberName); } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
+      try { await recomputeAndSaveAttendance(uid, entries); await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "attendance_edit", itemName: memberName || state.members[uid]?.name || uid, user: state.profile.name, note: `Edit ${entries[entryId].type} -> ${formatTimeAMPM(ts)}`, ts: Date.now() })); try { await writeAuditLog("attendance_edit", memberName || uid, `${entries[entryId].type} -> ${formatTimeAMPM(ts)}`); } catch (_) {} showToast(t("savedToast"), "success"); window.openTimesheetModal(uid, memberName); } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
     window.deleteTimeEntry = async function(uid, entryId, memberName = "") {
       if (!can("canEditAttendance")) return;
       const entries = { ...(state.attendance[uid]?.entries || {}) }, removed = entries[entryId]; delete entries[entryId];
       setLoading(true);
-      try { await recomputeAndSaveAttendance(uid, entries); await writeAuditLog("attendance_delete", memberName || uid, removed ? `${removed.type} @ ${formatTimeAMPM(removed.ts)}` : entryId); showToast(t("deletedToast"), "info"); window.openTimesheetModal(uid, memberName); } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
+      try { await recomputeAndSaveAttendance(uid, entries); try { await writeAuditLog("attendance_delete", memberName || uid, removed ? `${removed.type} @ ${formatTimeAMPM(removed.ts)}` : entryId); } catch (_) {} showToast(t("deletedToast"), "info"); window.openTimesheetModal(uid, memberName); } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
     window.setTimesheetViewMode = function(mode) { state.timesheetViewMode = mode; renderApp(); };
     window.setTimesheetSearch = function(val) { state.timesheetSearch = val; renderApp(); };
@@ -565,7 +565,7 @@ export function createAttendanceModule(ctx) {
         await update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), { payType, payRate, payOffDays, overtimeMode });
         if (can("canManageSettings")) await update(ref(db, `commercial_stores/${state.storeId}/meta`), { overtimeMode });
         await push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "salary_calc", itemName: displayName, user: state.profile?.name || "", note: `${s} → ${e} • ${calc.totalPay} ${state.meta?.currency || ""}`, ts: Date.now() });
-        await writeAuditLog("salary_calc", displayName, `${calc.totalPay} ${state.meta?.currency || ""}`);
+        try { await writeAuditLog("salary_calc", displayName, `${calc.totalPay} ${state.meta?.currency || ""}`); } catch (_) {}
         closeModal();
         showToast(t("savedToast"), "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
