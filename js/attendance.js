@@ -453,6 +453,7 @@ export function createAttendanceModule(ctx) {
           }
         }
 
+        renderApp();
         try { await writeAuditLog("early_leave", state.profile?.name || uid, `${reason} (-${deductDays})`); } catch (_) {}
         closeModal();
         showToast(
@@ -486,6 +487,7 @@ export function createAttendanceModule(ctx) {
       setLoading(true);
       try {
         await recomputeAndSaveAttendance(uid, entries, { history, cycleResetAt, breakCycleResetAt });
+        renderApp();
         if (action === "start_work" && evaluatePunctuality(state.profile, now, todayKey, t).status === "late") maybeNotify(t("lateAlertTitle"), `${state.profile.name}: ${evaluatePunctuality(state.profile, now, todayKey, t).label}`);
         showToast(action === "start_break" ? t("breakStartedToast") : action === "end_work" ? t("shiftEndedToast") : t("shiftStartedToast"), action === "start_break" ? "info" : "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
