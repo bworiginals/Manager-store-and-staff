@@ -351,6 +351,7 @@ export function createAttendanceModule(ctx) {
   }
 
   function registerWindowHandlers() {
+    // GPS فقط: بدون أيام العطلة الثابتة وبدون سياسة المغادرة المبكرة
     window.openGeoFenceModal = function() {
       if (!can("canManageSettings")) return showToast("لا تملك صلاحية تعديل موقع GPS", "error");
       const geo = state.meta?.geoFence || {};
