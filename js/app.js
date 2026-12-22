@@ -24,6 +24,13 @@ function normalizeOffDaysList(val) {
   return [...new Set(val.map(Number).filter(n => Number.isInteger(n) && n >= 0 && n <= 6))];
 }
 
+function formatStoreOffDaysLabel(weeklyOffDays, isAr = true) {
+  const days = normalizeOffDaysList(weeklyOffDays);
+  if (!days.length) return isAr ? "لا يوجد أيام عطلة محددة للإدارة" : "No store off days set";
+  const names = isAr ? OFF_DAY_NAMES_AR : OFF_DAY_NAMES_EN;
+  return days.map(d => names[d]).join("، ");
+}
+
 function renderStaffOffDaysControls(prefix = "staff", member = null, isAr = true) {
   const mode = member?.offDayMode || "inherit";
   const selectedDays = new Set(normalizeOffDaysList(member?.weeklyOffDays));
@@ -35,6 +42,8 @@ function renderStaffOffDaysControls(prefix = "staff", member = null, isAr = true
   const annualAllow = Number(cfg.annualAllowance ?? (leave.mode === "annual" ? leave.allowance : 0) ?? 0);
   const usedDays = Number(leave.used ?? 0);
   const dayNames = isAr ? OFF_DAY_NAMES_AR : OFF_DAY_NAMES_EN;
+  const storeOffDays = normalizeOffDaysList(state.meta?.weeklyOffDays ?? [5]);
+  const storeOffLabel = formatStoreOffDaysLabel(storeOffDays, isAr);
   return `
     <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs">
       <div class="flex items-center justify-between">
@@ -42,15 +51,25 @@ function renderStaffOffDaysControls(prefix = "staff", member = null, isAr = true
         <span class="text-[10px] text-slate-500">${isAr ? "أسبوعية • شهرية • سنوية" : "Weekly • Monthly • Annual"}</span>
       </div>
       <div class="grid grid-cols-2 gap-2">
-        <select id="${prefix}-off-mode" onchange="toggleStaffOffDaysBox('${prefix}')" class="px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold">
-          <option value="inherit" ${mode === "inherit" ? "selected" : ""}>${isAr ? "يتبع عطلة الإدارة" : "Inherit store off days"}</option>
-          <option value="none" ${mode === "none" ? "selected" : ""}>${isAr ? "بدون عطل أسبوعية" : "No weekly off days"}</option>
-          <option value="custom" ${mode === "custom" ? "selected" : ""}>${isAr ? "أيام عطلة خاصة" : "Custom off days"}</option>
-        </select>
-        <select id="${prefix}-pay-off" class="px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold">
-          <option value="1" ${payOff ? "selected" : ""}>${isAr ? "أجر العطلة: مدفوع" : "Off days: Paid"}</option>
-          <option value="0" ${!payOff ? "selected" : ""}>${isAr ? "أجر العطلة: غير مدفوع" : "Off days: Unpaid"}</option>
-        </select>
+        <div>
+          <label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "نظام العطلة الأسبوعية" : "Weekly off-day rule"}</label>
+          <select id="${prefix}-off-mode" onchange="toggleStaffOffDaysBox('${prefix}')" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold">
+            <option value="inherit" ${mode === "inherit" ? "selected" : ""}>${isAr ? "يتبع عطلة الإدارة" : "Inherit store off days"}</option>
+            <option value="none" ${mode === "none" ? "selected" : ""}>${isAr ? "بدون عطل أسبوعية" : "No weekly off days"}</option>
+            <option value="custom" ${mode === "custom" ? "selected" : ""}>${isAr ? "أيام عطلة خاصة" : "Custom off days"}</option>
+          </select>
+        </div>
+        <div>
+          <label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "أجر العطلة" : "Off-day pay"}</label>
+          <select id="${prefix}-pay-off" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold">
+            <option value="1" ${payOff ? "selected" : ""}>${isAr ? "أجر العطلة: مدفوع" : "Off days: Paid"}</option>
+            <option value="0" ${!payOff ? "selected" : ""}>${isAr ? "أجر العطلة: غير مدفوع" : "Off days: Unpaid"}</option>
+          </select>
+        </div>
+      </div>
+      <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-indigo-50/70 border border-indigo-100 text-[11px]">
+        <span class="text-slate-700">${isAr ? "عطلة الإدارة الحالية:" : "Current admin off days:"} <b class="text-indigo-900">${escapeSupportHtml(storeOffLabel)}</b></span>
+        ${can("canManageSettings") ? `<button type="button" onclick="openStoreOffDaysModal('${prefix}')" class="px-2.5 py-1 rounded-lg bg-white border border-indigo-200 text-indigo-700 font-bold shrink-0">${isAr ? "تعديل" : "Edit"}</button>` : ""}
       </div>
       <div class="space-y-1">
         <label class="block text-[10px] font-bold text-slate-600">${isAr ? "خصم المغادرة المبكرة (من الرصيد السنوي)" : "Early leave deduction (annual)"}</label>
@@ -91,6 +110,40 @@ window.toggleStaffOffDaysBox = function(prefix = "staff") {
   const mode = document.getElementById(`${prefix}-off-mode`)?.value;
   const box = document.getElementById(`${prefix}-off-days-box`);
   if (box) box.classList.toggle("hidden", mode !== "custom");
+};
+window.openStoreOffDaysModal = function() {
+  if (!can("canManageSettings")) return showToast(t("noPermission"), "error");
+  const isAr = isArLang();
+  const names = isAr ? OFF_DAY_NAMES_AR : OFF_DAY_NAMES_EN;
+  const current = new Set(normalizeOffDaysList(state.meta?.weeklyOffDays ?? [5]));
+  openModal(isAr ? "أيام عطلة الإدارة" : "Admin Off Days", `
+    <form onsubmit="saveStoreOffDays(event)" class="space-y-3 text-xs">
+      <p class="text-slate-600">${isAr ? "تُطبّق هذه الأيام على الموظفين المختارين لخيار «يتبع عطلة الإدارة»." : "Applied to staff set to inherit admin off days."}</p>
+      <div class="grid grid-cols-2 gap-2">
+        ${names.map((label, idx) => `
+          <label class="flex items-center gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200 font-bold cursor-pointer">
+            <input type="checkbox" class="store-off-day-cb w-4 h-4 accent-indigo-600" value="${idx}" ${current.has(idx) ? "checked" : ""} />
+            <span>${label}</span>
+          </label>
+        `).join("")}
+      </div>
+      <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-extrabold text-sm">${t("saveBtn")}</button>
+    </form>
+  `);
+};
+window.saveStoreOffDays = async function(e) {
+  e.preventDefault();
+  if (!can("canManageSettings")) return;
+  const weeklyOffDays = normalizeOffDaysList(Array.from(document.querySelectorAll(".store-off-day-cb:checked")).map(cb => cb.value));
+  setLoading(true);
+  try {
+    await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { weeklyOffDays, updatedAt: Date.now() }));
+    state.meta = { ...(state.meta || {}), weeklyOffDays };
+    await writeAuditLog("store_off_days", state.storeId, weeklyOffDays.join(","));
+    closeModal();
+    showToast(t("savedToast"), "success");
+    window.renderApp();
+  } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
 };
 function readStaffOffDaysFromForm(prefix = "staff", prevMember = null) {
   const rawMode = document.getElementById(`${prefix}-off-mode`)?.value;
@@ -536,7 +589,7 @@ function renderOwnerOverview() {
   const items = Object.values(state.inventory), totalValue = items.reduce((s, i) => s + (Number(i.qty || 0) * Number(i.cost || 0)), 0), lowStockItems = items.filter(i => Number(i.qty || 0) <= Number(i.minStock || 5));
   const membersList = getScopedMembers(), activeStaffCount = membersList.filter(m => state.attendance?.[m.uid]?.status === "working").length, pendingTasksCount = Object.values(state.tasks).filter(tk => !tk.done).length, todayKey = getDateKeyFromTs(Date.now());
   const punctAlerts = membersList.map(m => { const p = evaluatePunctuality(m, computeDaySummary(groupEntriesByDate(state.attendance[m.uid] || {})[todayKey] || []).firstIn, todayKey, t); return (p.status === "late" || p.status === "early") ? { name: m.name, ...p } : null; }).filter(Boolean);
-  const branchFilterHtml = isStoreOwner() && Object.keys(state.branches || {}).length >= 0
+  const branchFilterHtml = isStoreOwner()
     ? `<div class="flex items-center justify-between gap-2 bg-white px-3.5 py-2.5 rounded-2xl border border-slate-100 shadow-sm"><span class="text-xs font-extrabold text-slate-700">${ui("فلتر الفرع", "Branch Filter")}</span><select onchange="window.setBranchFilter(this.value)" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-bold">${getBranchOptionsHtml(state.selectedBranchFilter, true, isArLang())}</select></div>`
     : (isBranchManager() ? `<div class="px-3.5 py-2 rounded-2xl bg-indigo-50 border border-indigo-100 text-indigo-800 text-xs font-extrabold">${ui("مدير فرع", "Branch Manager")}: ${escapeSupportHtml(getBranchName(getMyBranchId()))}</div>` : "");
   return `<div class="bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white rounded-3xl p-5 shadow-xl"><div class="flex items-start justify-between gap-3"><div><span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/10 text-amber-300 text-[11px] font-bold"><i data-lucide="crown" class="w-3.5 h-3.5"></i>${t("trialActive")}</span><h2 class="text-lg font-extrabold mt-2">${state.meta.storeName}</h2><p class="text-xs text-slate-300 mt-0.5">${state.profile.name}${isBranchManager() ? " • " + getBranchName(getMyBranchId()) : ""}${state.profile.jobTitle ? " • " + state.profile.jobTitle : ""} • ${state.meta.currency}</p></div><button type="button" onclick="copyStoreId()" class="bg-white/10 hover:bg-white/20 px-3 py-2 rounded-2xl text-right transition"><span class="block text-[10px] text-slate-300">${t("storeIdLabel")}</span><span class="font-mono font-extrabold text-sm tracking-wider text-amber-300">${state.storeId}</span></button></div></div>${branchFilterHtml}<div class="grid grid-cols-2 gap-3"><button type="button" onclick="switchTab('inventory')" class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm text-start"><div class="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center mb-2"><i data-lucide="boxes" class="w-5 h-5"></i></div><p class="text-xs text-slate-500">${t("totalSkus")}</p><p class="text-xl font-extrabold text-slate-900 mt-0.5">${items.length}</p></button><button type="button" onclick="openStockValueModal()" class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm text-start"><div class="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center mb-2"><i data-lucide="wallet" class="w-5 h-5"></i></div><p class="text-xs text-slate-500">${t("stockValue")}</p><p class="text-lg font-extrabold text-slate-900 mt-0.5 truncate">${formatMoney(totalValue)}</p></button><button type="button" onclick="openActiveStaffModal()" class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm text-start"><div class="w-9 h-9 rounded-xl bg-sky-50 text-sky-600 flex items-center justify-center mb-2"><i data-lucide="user-check" class="w-5 h-5"></i></div><p class="text-xs text-slate-500">${t("activeStaff")}</p><p class="text-xl font-extrabold text-slate-900 mt-0.5" dir="ltr">${activeStaffCount} / ${membersList.length}</p></button><button type="button" onclick="openPendingTasksModal()" class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm text-start"><div class="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center mb-2"><i data-lucide="list-todo" class="w-5 h-5"></i></div><p class="text-xs text-slate-500">${t("pendingTasks")}</p><p class="text-xl font-extrabold text-slate-900 mt-0.5">${pendingTasksCount}</p></button></div>${punctAlerts.length > 0 ? `<div class="bg-white border border-slate-200 rounded-2xl p-3.5 space-y-1.5"><p class="text-xs font-extrabold text-slate-800">${t("attendanceAlerts", { count: punctAlerts.length })}</p><div class="flex flex-wrap gap-1.5">${punctAlerts.map(a => `<span class="px-2.5 py-1 rounded-full text-[11px] font-bold ${a.status === "late" ? "bg-rose-50 text-rose-700" : "bg-sky-50 text-sky-700"}">${a.name}: ${a.label}</span>`).join("")}</div></div>` : ""}${lowStockItems.length > 0 ? `<div class="bg-amber-50 border border-amber-200 rounded-2xl p-4 space-y-2"><div class="flex items-center justify-between"><span class="text-amber-800 font-bold text-xs">${t("lowStock")} (${lowStockItems.length})</span><button type="button" onclick="openRestockListModal()" class="text-[11px] font-extrabold text-amber-900 underline">${ui("قائمة التوريد", "Restock")}</button></div>${lowStockItems.slice(0, 4).map(item => `<div class="flex items-center justify-between bg-white/80 px-3 py-2 rounded-xl text-xs"><span class="font-bold text-slate-800">${item.name}</span><span class="font-mono font-bold text-rose-600">${item.qty} pcs</span></div>`).join("")}</div>` : ""}<div class="grid grid-cols-2 gap-3">${can("canManageInventory") ? `<button type="button" onclick="openProductModal()" class="p-3.5 rounded-2xl bg-indigo-600 text-white font-bold text-xs">+ ${t("addItem")}</button>` : ""}${can("canManageStaff") ? `<button type="button" onclick="openAddStaffModal()" class="${can("canManageInventory") ? "" : "col-span-2"} p-3.5 rounded-2xl bg-slate-900 text-white font-bold text-xs">+ ${t("addStaff")}</button>` : ""}</div>`;
@@ -702,13 +755,16 @@ window.openAddStaffModal = () => {
   if (!can("canManageStaff")) return showToast(t("noPermission"), "error");
   if (getStaffCount() >= getStaffLimitByPlan(state.meta || {})) return showToast(ui("تم الوصول للحد الأقصى للموظفين", "Staff limit reached"), "error");
   const isAr = isArLang();
+  const defaultBranchId = isStoreOwner() && state.selectedBranchFilter && state.selectedBranchFilter !== "all"
+    ? state.selectedBranchFilter
+    : getMyBranchId();
   const branchSelectHtml = isStoreOwner()
-    ? `<select id="staff-branch-id" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold">${getBranchOptionsHtml("", false, isAr)}</select>`
-    : `<div class="px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700">${escapeSupportHtml(getBranchName(getMyBranchId()))}</div>`;
+    ? `<div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "الفرع" : "Branch"}</label><select id="staff-branch-id" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold">${getBranchOptionsHtml(defaultBranchId, false, isAr)}</select></div>`
+    : `<div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "الفرع" : "Branch"}</label><div class="px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700">${escapeSupportHtml(getBranchName(getMyBranchId()))}</div></div>`;
   const roleSelectHtml = isStoreOwner()
-    ? `<select id="staff-role" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="staff">${isAr ? "موظف" : "Staff"}</option><option value="branch_manager">${isAr ? "مدير فرع" : "Branch Manager"}</option></select>`
-    : `<div class="px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700">${isAr ? "موظف" : "Staff"}</div>`;
-  openModal(t("addStaff"), `<form onsubmit="createStaffAccount(event)" class="space-y-3 text-xs"><input type="text" id="staff-name" required placeholder="${t("ownerNameLabel")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="text" id="staff-job-title" placeholder="${t("jobTitlePlaceholder")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><div class="grid grid-cols-2 gap-2.5">${branchSelectHtml}${roleSelectHtml}</div><input type="email" id="staff-email" required placeholder="staff@store.com" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="password" id="staff-password" required minlength="6" placeholder="${t("passwordLabel")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><div class="grid grid-cols-2 gap-2.5"><select id="staff-pay-type" class="px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="fixed">${t("payFixed")}</option><option value="hourly">${t("payHourly")}</option></select><input type="number" step="0.01" id="staff-pay-rate" value="0" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200" /></div><div class="grid grid-cols-2 gap-2.5"><input type="time" id="staff-shift-start" value="09:00" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="number" min="0" max="120" id="staff-grace-min" value="10" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>${renderStaffOffDaysControls("add-staff", null, isAr)}${renderPermissionsEditorHtml("staff", buildPermissionsPreset("basic", false))}<button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">${t("saveBtn")}</button></form>`);
+    ? `<div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "الدور" : "Role"}</label><select id="staff-role" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="staff">${isAr ? "موظف" : "Staff"}</option><option value="branch_manager">${isAr ? "مدير فرع" : "Branch Manager"}</option></select></div>`
+    : `<div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "الدور" : "Role"}</label><div class="px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700">${isAr ? "موظف" : "Staff"}</div></div>`;
+  openModal(t("addStaff"), `<form onsubmit="createStaffAccount(event)" class="space-y-3 text-xs"><input type="text" id="staff-name" required placeholder="${t("ownerNameLabel")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="text" id="staff-job-title" placeholder="${t("jobTitlePlaceholder")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><div class="grid grid-cols-2 gap-2.5">${branchSelectHtml}${roleSelectHtml}</div><input type="email" id="staff-email" required placeholder="staff@store.com" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="password" id="staff-password" required minlength="6" placeholder="${t("passwordLabel")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><div class="grid grid-cols-2 gap-2.5"><select id="staff-pay-type" class="px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="fixed">${t("payFixed")}</option><option value="hourly">${t("payHourly")}</option></select><input type="number" step="0.01" id="staff-pay-rate" value="0" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200" /></div><div class="grid grid-cols-2 gap-2.5"><div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "بداية الدوام" : "Shift start"}</label><input type="time" id="staff-shift-start" value="09:00" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "سماح التأخير (دقيقة)" : "Grace (min)"}</label><input type="number" min="0" max="120" id="staff-grace-min" value="10" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div></div>${renderStaffOffDaysControls("add-staff", null, isAr)}${renderPermissionsEditorHtml("staff", buildPermissionsPreset("basic", false))}<button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">${t("saveBtn")}</button></form>`);
 };
 window.createStaffAccount = async e => {
   e.preventDefault(); if (!can("canManageStaff")) return;
@@ -730,12 +786,12 @@ window.openEditStaffModal = uid => {
   if (isBranchManager() && (m.branchId || "") !== getMyBranchId()) return showToast(t("noPermission"), "error");
   const perms = normalizeMemberPermissions(m), isAr = isArLang();
   const branchSelectHtml = isStoreOwner()
-    ? `<select id="edit-staff-branch-id" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold">${getBranchOptionsHtml(m.branchId || "", false, isAr)}</select>`
-    : `<div class="px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700">${escapeSupportHtml(getBranchName(m.branchId || getMyBranchId()))}</div>`;
+    ? `<div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "الفرع" : "Branch"}</label><select id="edit-staff-branch-id" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold">${getBranchOptionsHtml(m.branchId || "", false, isAr)}</select></div>`
+    : `<div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "الفرع" : "Branch"}</label><div class="px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700">${escapeSupportHtml(getBranchName(m.branchId || getMyBranchId()))}</div></div>`;
   const roleSelectHtml = isStoreOwner()
-    ? `<select id="edit-staff-role" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="staff" ${m.role !== "branch_manager" ? "selected" : ""}>${isAr ? "موظف" : "Staff"}</option><option value="branch_manager" ${m.role === "branch_manager" ? "selected" : ""}>${isAr ? "مدير فرع" : "Branch Manager"}</option></select>`
-    : `<div class="px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700">${m.role === "branch_manager" ? (isAr ? "مدير فرع" : "Branch Manager") : (isAr ? "موظف" : "Staff")}</div>`;
-  openModal(`${t("editTask")} — ${m.name}`, `<form onsubmit="saveStaffEdit(event, '${uid}')" class="space-y-3 text-xs"><input type="text" id="edit-staff-name" value="${(m.name || "").replace(/"/g, "&quot;")}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="text" id="edit-staff-job-title" value="${(m.jobTitle || "").replace(/"/g, "&quot;")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><div class="grid grid-cols-2 gap-2.5">${branchSelectHtml}${roleSelectHtml}</div><div class="grid grid-cols-2 gap-2.5"><select id="edit-staff-pay-type" class="px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="fixed" ${m.payType !== "hourly" ? "selected" : ""}>${t("payFixed")}</option><option value="hourly" ${m.payType === "hourly" ? "selected" : ""}>${t("payHourly")}</option></select><input type="number" step="0.01" id="edit-staff-pay-rate" value="${Number(m.payRate || 0)}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200" /></div><div class="grid grid-cols-2 gap-2.5"><input type="time" id="edit-staff-shift-start" value="${m.shiftStart || "09:00"}" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="number" min="0" max="120" id="edit-staff-grace-min" value="${Number(m.graceMinutes ?? 10)}" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>${renderStaffOffDaysControls("edit-staff", m, isAr)}${renderPermissionsEditorHtml("edit-staff", perms)}<button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">${t("saveBtn")}</button></form>`);
+    ? `<div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "الدور" : "Role"}</label><select id="edit-staff-role" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="staff" ${m.role !== "branch_manager" ? "selected" : ""}>${isAr ? "موظف" : "Staff"}</option><option value="branch_manager" ${m.role === "branch_manager" ? "selected" : ""}>${isAr ? "مدير فرع" : "Branch Manager"}</option></select></div>`
+    : `<div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "الدور" : "Role"}</label><div class="px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700">${m.role === "branch_manager" ? (isAr ? "مدير فرع" : "Branch Manager") : (isAr ? "موظف" : "Staff")}</div></div>`;
+  openModal(`${t("editTask")} — ${m.name}`, `<form onsubmit="saveStaffEdit(event, '${uid}')" class="space-y-3 text-xs"><input type="text" id="edit-staff-name" value="${(m.name || "").replace(/"/g, "&quot;")}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="text" id="edit-staff-job-title" value="${(m.jobTitle || "").replace(/"/g, "&quot;")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><div class="grid grid-cols-2 gap-2.5">${branchSelectHtml}${roleSelectHtml}</div><div class="grid grid-cols-2 gap-2.5"><select id="edit-staff-pay-type" class="px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="fixed" ${m.payType !== "hourly" ? "selected" : ""}>${t("payFixed")}</option><option value="hourly" ${m.payType === "hourly" ? "selected" : ""}>${t("payHourly")}</option></select><input type="number" step="0.01" id="edit-staff-pay-rate" value="${Number(m.payRate || 0)}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200" /></div><div class="grid grid-cols-2 gap-2.5"><div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "بداية الدوام" : "Shift start"}</label><input type="time" id="edit-staff-shift-start" value="${m.shiftStart || "09:00"}" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "سماح التأخير (دقيقة)" : "Grace (min)"}</label><input type="number" min="0" max="120" id="edit-staff-grace-min" value="${Number(m.graceMinutes ?? 10)}" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div></div>${renderStaffOffDaysControls("edit-staff", m, isAr)}${renderPermissionsEditorHtml("edit-staff", perms)}<button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">${t("saveBtn")}</button></form>`);
 };
 window.saveStaffEdit = async (e, uid) => {
   e.preventDefault(); if (!can("canManageStaff")) return;
