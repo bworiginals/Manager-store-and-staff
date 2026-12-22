@@ -148,8 +148,8 @@ function renderStaffOffDaysControls(prefix = "staff", member = null, isAr = true
           <input type="number" step="0.5" min="0" id="${prefix}-leave-annual" value="${annualAllow}" class="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white font-mono" dir="ltr" />
         </div>
         <div>
-          <label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "المستخدم" : "Used"}</label>
-          <input type="number" step="0.5" min="0" id="${prefix}-leave-used" value="${usedDays}" class="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white font-mono" dir="ltr" />
+          <label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "المستخدم (تلقائي)" : "Used (auto)"}</label>
+          <div id="${prefix}-leave-used-display" class="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-100 text-slate-700 font-mono text-xs" dir="ltr">${Number(usedDays).toFixed(2)}</div>
         </div>
       </div>
     </div>
@@ -223,15 +223,16 @@ function readStaffOffDaysFromForm(prefix = "staff", prevMember = null) {
     : [];
   const monthlyAllowance = Math.max(0, Number(document.getElementById(`${prefix}-leave-monthly`)?.value ?? 0));
   const annualAllowance = Math.max(0, Number(document.getElementById(`${prefix}-leave-annual`)?.value ?? 0));
-  const usedInput = Math.max(0, Number(document.getElementById(`${prefix}-leave-used`)?.value ?? 0));
   const prevCfg = prevMember?.leaveConfig || {};
+  const monthlyUsed = Number(prevCfg.monthlyUsed || 0);
+  const annualUsed = Number(prevCfg.annualUsed || 0);
   const mode = annualAllowance > 0 && monthlyAllowance === 0 ? "annual" : "monthly";
   const leaveConfig = {
     mode,
     monthlyAllowance,
-    monthlyUsed: mode === "monthly" ? usedInput : Number(prevCfg.monthlyUsed || 0),
+    monthlyUsed,
     annualAllowance,
-    annualUsed: mode === "annual" ? usedInput : Number(prevCfg.annualUsed || 0)
+    annualUsed
   };
   return { offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, leaveConfig };
 }
