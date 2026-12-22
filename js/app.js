@@ -187,6 +187,11 @@ function getScopedMembers() {
   return all.filter(m => m.uid === state.profile?.uid);
 }
 
+window.setBranchFilter = function(val) {
+  state.selectedBranchFilter = val || "all";
+  if (typeof window.renderApp === "function") window.renderApp();
+};
+
 const getStaffLimitByPlan = (meta = {}) => typeof meta.staffLimit === "number" ? meta.staffLimit : (meta.plan === "scale" || meta.plan === "enterprise") ? 9999 : (meta.plan === "growth" || meta.plan === "pro") ? 15 : 5;
 const getStaffCount = () => Object.values(state.members || {}).filter(m => m.role !== "owner").length;
 const withTimeout = (promise, ms = 25000) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(t("timeoutError"))), ms))]);
@@ -348,8 +353,8 @@ window.submitPlatformSupportTicket = async function(e) {
 };
 
 const tasksLeaveMod = createTasksLeaveModule({ state, t, formatTimeAMPM, formatErr, withTimeout, setLoading, showToast, writeAuditLog, openModal, closeModal, hasManagerAccess, can, syncTasksSectionUI: () => { const host = document.getElementById("tasks-host"); if (host && state.profile) { host.innerHTML = tasksLeaveMod.renderTasksSection(hasManagerAccess()); lucide.createIcons(); } } });
-const inventoryMod = createInventoryModule({ state, t, formatMoney, formatErr, withTimeout, setLoading, showToast, writeAuditLog, openModal, closeModal, renderApp, can, stopBarcodeScanner, setBarcodeScannerRefs: ({ stream, timer, reader }) => { if (stream) barcodeStream = stream; if (timer) barcodeScanTimer = timer; if (reader) zxingReader = reader; } });
-const attendanceMod = createAttendanceModule({ state, t, formatMoney, formatErr, withTimeout, setLoading, showToast, maybeNotify, writeAuditLog, openModal, closeModal, renderApp, isStoreOwner, can, getLeaveInfo, renderEmployeeLeaveCard: tasksLeaveMod.renderEmployeeLeaveCard, renderOwnerLeaveRequestsSection: tasksLeaveMod.renderOwnerLeaveRequestsSection, renderTasksSection: tasksLeaveMod.renderTasksSection, setShiftStripScrollLeft: v => { shiftStripScrollLeft = v; } });
+const inventoryMod = createInventoryModule({ state, t, formatMoney, formatErr, withTimeout, setLoading, showToast, writeAuditLog, openModal, closeModal, renderApp: () => window.renderApp(), can, stopBarcodeScanner, setBarcodeScannerRefs: ({ stream, timer, reader }) => { if (stream) barcodeStream = stream; if (timer) barcodeScanTimer = timer; if (reader) zxingReader = reader; } });
+const attendanceMod = createAttendanceModule({ state, t, formatMoney, formatErr, withTimeout, setLoading, showToast, maybeNotify, writeAuditLog, openModal, closeModal, renderApp: () => window.renderApp(), isStoreOwner, can, getLeaveInfo, renderEmployeeLeaveCard: tasksLeaveMod.renderEmployeeLeaveCard, renderOwnerLeaveRequestsSection: tasksLeaveMod.renderOwnerLeaveRequestsSection, renderTasksSection: tasksLeaveMod.renderTasksSection, setShiftStripScrollLeft: v => { shiftStripScrollLeft = v; } });
 
 tasksLeaveMod.registerWindowHandlers();
 inventoryMod.registerWindowHandlers();
@@ -400,7 +405,7 @@ window.setLanguage = function(lang) {
     const val = t(key);
     if (val && val !== key) el.setAttribute("placeholder", val);
   });
-  if (state.profile) renderApp();
+  if (state.profile) window.renderApp();
 };
 window.switchAuthTab = tab => { const isLogin = tab === "login"; document.getElementById("login-form").classList.toggle("hidden", !isLogin); document.getElementById("register-form").classList.toggle("hidden", isLogin); document.getElementById("tab-login-btn").className = isLogin ? "py-2.5 text-xs font-bold rounded-xl bg-white text-indigo-600 shadow-sm transition" : "py-2.5 text-xs font-bold rounded-xl text-slate-600 transition"; document.getElementById("tab-register-btn").className = !isLogin ? "py-2.5 text-xs font-bold rounded-xl bg-white text-indigo-600 shadow-sm transition" : "py-2.5 text-xs font-bold rounded-xl text-slate-600 transition"; };
 function populateCurrencies() { document.getElementById("reg-currency").innerHTML = CURRENCIES.map(c => `<option value="${c.code}">${c.code} (${c.symbol})</option>`).join(""); }
@@ -439,30 +444,30 @@ async function bootWorkspace(uid, storeId) {
   state.activeTab = hasManagerAccess() ? "overview" : "shift";
 
   const branchesRef = ref(db, `commercial_stores/${storeId}/branches`);
-  onValue(branchesRef, snap => { state.branches = snap.val() || {}; renderApp(); });
+  onValue(branchesRef, snap => { state.branches = snap.val() || {}; window.renderApp(); });
   state.listeners.push(branchesRef);
 
   const fullRenderPaths = ["inventory"]; if (can("canViewLogs")) fullRenderPaths.push("logs", "auditLogs");
-  fullRenderPaths.forEach(p => { const r = ref(db, `commercial_stores/${storeId}/${p}`); onValue(r, snap => { state[p] = snap.val() || {}; renderApp(); }); state.listeners.push(r); });
+  fullRenderPaths.forEach(p => { const r = ref(db, `commercial_stores/${storeId}/${p}`); onValue(r, snap => { state[p] = snap.val() || {}; window.renderApp(); }); state.listeners.push(r); });
 
   const taskRef = ref(db, `commercial_stores/${storeId}/tasks`);
-  onValue(taskRef, snap => { state.tasks = snap.val() || {}; const host = document.getElementById("tasks-host"); if (!host) renderApp(); else { host.innerHTML = tasksLeaveMod.renderTasksSection(hasManagerAccess()); lucide.createIcons(); } });
+  onValue(taskRef, snap => { state.tasks = snap.val() || {}; const host = document.getElementById("tasks-host"); if (!host) window.renderApp(); else { host.innerHTML = tasksLeaveMod.renderTasksSection(hasManagerAccess()); lucide.createIcons(); } });
   state.listeners.push(taskRef);
 
   const leaveRef = ref(db, `commercial_stores/${storeId}/leaveRequests`);
-  onValue(leaveRef, snap => { state.leaveRequests = snap.val() || {}; if (!(can("canViewTimesheets") ? document.getElementById("owner-leave-host") : document.getElementById("employee-leave-host"))) renderApp(); else syncLeaveSectionUI(); });
+  onValue(leaveRef, snap => { state.leaveRequests = snap.val() || {}; if (!(can("canViewTimesheets") ? document.getElementById("owner-leave-host") : document.getElementById("employee-leave-host"))) window.renderApp(); else syncLeaveSectionUI(); });
   state.listeners.push(leaveRef);
 
   const metaRef = ref(db, `commercial_stores/${storeId}/meta`);
-  onValue(metaRef, snap => { if (snap.exists()) { state.meta = { ...(state.meta || {}), ...snap.val() }; renderApp(); } });
+  onValue(metaRef, snap => { if (snap.exists()) { state.meta = { ...(state.meta || {}), ...snap.val() }; window.renderApp(); } });
   state.listeners.push(metaRef);
 
   const selfRef = ref(db, `commercial_stores/${storeId}/members/${uid}`);
-  onValue(selfRef, snap => { if (snap.exists()) { state.profile = snap.val(); renderApp(); syncLeaveSectionUI(); } });
+  onValue(selfRef, snap => { if (snap.exists()) { state.profile = snap.val(); window.renderApp(); syncLeaveSectionUI(); } });
   state.listeners.push(selfRef);
 
-  if (can("canManageStaff") || can("canViewTimesheets") || can("canViewPayroll")) { const membersRef = ref(db, `commercial_stores/${storeId}/members`); onValue(membersRef, snap => { state.members = snap.val() || {}; renderApp(); }); state.listeners.push(membersRef); }
-  if (can("canViewTimesheets") || can("canViewPayroll")) { const attRef = ref(db, `commercial_stores/${storeId}/attendance`); onValue(attRef, snap => { state.attendance = snap.val() || {}; renderApp(); }); state.listeners.push(attRef); }
+  if (can("canManageStaff") || can("canViewTimesheets") || can("canViewPayroll")) { const membersRef = ref(db, `commercial_stores/${storeId}/members`); onValue(membersRef, snap => { state.members = snap.val() || {}; window.renderApp(); }); state.listeners.push(membersRef); }
+  if (can("canViewTimesheets") || can("canViewPayroll")) { const attRef = ref(db, `commercial_stores/${storeId}/attendance`); onValue(attRef, snap => { state.attendance = snap.val() || {}; window.renderApp(); }); state.listeners.push(attRef); }
   else {
     const myAttRef = ref(db, `commercial_stores/${storeId}/attendance/${uid}`);
     onValue(myAttRef, snap => {
@@ -478,25 +483,25 @@ async function bootWorkspace(uid, storeId) {
       if (state.activeTab === "shift" && document.getElementById("shift-live-timer") && !statusChanged && !countChanged) {
         attendanceMod.syncShiftTimerOnly();
       } else {
-        renderApp();
+        window.renderApp();
       }
     });
     state.listeners.push(myAttRef);
   }
 
-  document.getElementById("auth-screen").classList.add("hidden"); document.getElementById("app-shell").classList.remove("hidden"); renderApp();
+  document.getElementById("auth-screen").classList.add("hidden"); document.getElementById("app-shell").classList.remove("hidden"); window.renderApp();
 }
 
 window.handleLogout = async function() { stopBarcodeScanner(); detachListeners(); await signOut(auth); state.user = null; state.profile = null; document.getElementById("app-shell").classList.add("hidden"); document.getElementById("auth-screen").classList.remove("hidden"); };
 window.copyStoreId = function() { navigator.clipboard?.writeText(state.storeId); showToast(`${state.storeId} — ${t("copiedStoreId")}`, "success"); };
 window.switchTab = function(tab) {
-  if ((tab === "shift" || tab === "leaves") && isStoreOwner()) { state.activeTab = "overview"; return renderApp(); }
+  if ((tab === "shift" || tab === "leaves") && isStoreOwner()) { state.activeTab = "overview"; return window.renderApp(); }
   if (tab === "subscriptions" && !isStoreOwner()) return showToast(t("noPermission"), "error");
   if (tab === "logs" && !can("canViewLogs")) return showToast(t("noPermission"), "error");
   if (tab === "timesheets" && !can("canViewTimesheets")) return showToast(t("noPermission"), "error");
   if (tab === "staff" && !can("canManageStaff") && !can("canViewPayroll")) return showToast(t("noPermission"), "error");
   if (tab === "inventory" && !hasInventoryAccess()) return showToast(t("noPermission"), "error");
-  state.activeTab = tab; renderApp();
+  state.activeTab = tab; window.renderApp();
 };
 
 function renderPermissionsEditorHtml(prefix = "staff", currentPerms = {}) {
@@ -523,7 +528,7 @@ function renderOwnerOverview() {
   const membersList = getScopedMembers(), activeStaffCount = membersList.filter(m => state.attendance?.[m.uid]?.status === "working").length, pendingTasksCount = Object.values(state.tasks).filter(tk => !tk.done).length, todayKey = getDateKeyFromTs(Date.now());
   const punctAlerts = membersList.map(m => { const p = evaluatePunctuality(m, computeDaySummary(groupEntriesByDate(state.attendance[m.uid] || {})[todayKey] || []).firstIn, todayKey, t); return (p.status === "late" || p.status === "early") ? { name: m.name, ...p } : null; }).filter(Boolean);
   const branchFilterHtml = isStoreOwner() && Object.keys(state.branches || {}).length > 0
-    ? `<div class="flex items-center justify-between gap-2 bg-white px-3.5 py-2.5 rounded-2xl border border-slate-100 shadow-sm"><span class="text-xs font-extrabold text-slate-700">${ui("فلتر الفرع", "Branch Filter")}</span><select onchange="state.selectedBranchFilter = this.value; renderApp();" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-bold">${getBranchOptionsHtml(state.selectedBranchFilter, true, isArLang())}</select></div>`
+    ? `<div class="flex items-center justify-between gap-2 bg-white px-3.5 py-2.5 rounded-2xl border border-slate-100 shadow-sm"><span class="text-xs font-extrabold text-slate-700">${ui("فلتر الفرع", "Branch Filter")}</span><select onchange="window.setBranchFilter(this.value)" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-bold">${getBranchOptionsHtml(state.selectedBranchFilter, true, isArLang())}</select></div>`
     : (isBranchManager() ? `<div class="px-3.5 py-2 rounded-2xl bg-indigo-50 border border-indigo-100 text-indigo-800 text-xs font-extrabold">${ui("مدير فرع", "Branch Manager")}: ${escapeSupportHtml(getBranchName(getMyBranchId()))}</div>` : "");
   return `<div class="bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white rounded-3xl p-5 shadow-xl"><div class="flex items-start justify-between gap-3"><div><span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/10 text-amber-300 text-[11px] font-bold"><i data-lucide="crown" class="w-3.5 h-3.5"></i>${t("trialActive")}</span><h2 class="text-lg font-extrabold mt-2">${state.meta.storeName}</h2><p class="text-xs text-slate-300 mt-0.5">${state.profile.name}${isBranchManager() ? " • " + getBranchName(getMyBranchId()) : ""}${state.profile.jobTitle ? " • " + state.profile.jobTitle : ""} • ${state.meta.currency}</p></div><button type="button" onclick="copyStoreId()" class="bg-white/10 hover:bg-white/20 px-3 py-2 rounded-2xl text-right transition"><span class="block text-[10px] text-slate-300">${t("storeIdLabel")}</span><span class="font-mono font-extrabold text-sm tracking-wider text-amber-300">${state.storeId}</span></button></div></div>${branchFilterHtml}<div class="grid grid-cols-2 gap-3"><button type="button" onclick="switchTab('inventory')" class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm text-start"><div class="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center mb-2"><i data-lucide="boxes" class="w-5 h-5"></i></div><p class="text-xs text-slate-500">${t("totalSkus")}</p><p class="text-xl font-extrabold text-slate-900 mt-0.5">${items.length}</p></button><button type="button" onclick="openStockValueModal()" class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm text-start"><div class="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center mb-2"><i data-lucide="wallet" class="w-5 h-5"></i></div><p class="text-xs text-slate-500">${t("stockValue")}</p><p class="text-lg font-extrabold text-slate-900 mt-0.5 truncate">${formatMoney(totalValue)}</p></button><button type="button" onclick="openActiveStaffModal()" class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm text-start"><div class="w-9 h-9 rounded-xl bg-sky-50 text-sky-600 flex items-center justify-center mb-2"><i data-lucide="user-check" class="w-5 h-5"></i></div><p class="text-xs text-slate-500">${t("activeStaff")}</p><p class="text-xl font-extrabold text-slate-900 mt-0.5" dir="ltr">${activeStaffCount} / ${membersList.length}</p></button><button type="button" onclick="openPendingTasksModal()" class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm text-start"><div class="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center mb-2"><i data-lucide="list-todo" class="w-5 h-5"></i></div><p class="text-xs text-slate-500">${t("pendingTasks")}</p><p class="text-xl font-extrabold text-slate-900 mt-0.5">${pendingTasksCount}</p></button></div>${punctAlerts.length > 0 ? `<div class="bg-white border border-slate-200 rounded-2xl p-3.5 space-y-1.5"><p class="text-xs font-extrabold text-slate-800">${t("attendanceAlerts", { count: punctAlerts.length })}</p><div class="flex flex-wrap gap-1.5">${punctAlerts.map(a => `<span class="px-2.5 py-1 rounded-full text-[11px] font-bold ${a.status === "late" ? "bg-rose-50 text-rose-700" : "bg-sky-50 text-sky-700"}">${a.name}: ${a.label}</span>`).join("")}</div></div>` : ""}${lowStockItems.length > 0 ? `<div class="bg-amber-50 border border-amber-200 rounded-2xl p-4 space-y-2"><div class="flex items-center justify-between"><span class="text-amber-800 font-bold text-xs">${t("lowStock")} (${lowStockItems.length})</span><button type="button" onclick="openRestockListModal()" class="text-[11px] font-extrabold text-amber-900 underline">${ui("قائمة التوريد", "Restock")}</button></div>${lowStockItems.slice(0, 4).map(item => `<div class="flex items-center justify-between bg-white/80 px-3 py-2 rounded-xl text-xs"><span class="font-bold text-slate-800">${item.name}</span><span class="font-mono font-bold text-rose-600">${item.qty} pcs</span></div>`).join("")}</div>` : ""}<div class="grid grid-cols-2 gap-3">${can("canManageInventory") ? `<button type="button" onclick="openProductModal()" class="p-3.5 rounded-2xl bg-indigo-600 text-white font-bold text-xs">+ ${t("addItem")}</button>` : ""}${can("canManageStaff") ? `<button type="button" onclick="openAddStaffModal()" class="${can("canManageInventory") ? "" : "col-span-2"} p-3.5 rounded-2xl bg-slate-900 text-white font-bold text-xs">+ ${t("addStaff")}</button>` : ""}</div>`;
 }
@@ -547,7 +552,7 @@ function renderLogsSection() {
 function renderStaffAndTasksOwner() {
   const members = getScopedMembers(), staffLimit = getStaffLimitByPlan(state.meta || {}), staffCount = getStaffCount();
   const branchFilter = isStoreOwner() && Object.keys(state.branches || {}).length > 0
-    ? `<select onchange="state.selectedBranchFilter = this.value; renderApp();" class="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-bold">${getBranchOptionsHtml(state.selectedBranchFilter, true, isArLang())}</select>`
+    ? `<select onchange="window.setBranchFilter(this.value)" class="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-bold">${getBranchOptionsHtml(state.selectedBranchFilter, true, isArLang())}</select>`
     : "";
   return `<div class="bg-white rounded-3xl p-4 border border-slate-100 space-y-3"><div class="flex items-center justify-between gap-2 flex-wrap"><div><h3 class="font-extrabold text-xs">${t("navStaff")} (${members.length})</h3><p class="text-[10px] text-slate-500">${ui("حد الموظفين", "Staff limit")}: ${staffLimit >= 9999 ? "∞" : `${staffCount} / ${staffLimit}`}${isBranchManager() ? ` • ${getBranchName(getMyBranchId())}` : ""}</p></div><div class="flex items-center gap-1.5 flex-wrap">${branchFilter}${can("canManageSettings") ? `<button type="button" onclick="openBranchesModal()" class="px-3 py-1.5 rounded-xl bg-amber-500 text-white text-xs font-bold">${ui("الفروع", "Branches")}</button><button type="button" onclick="openGeoFenceModal()" class="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold">GPS</button>` : ""}${can("canViewPayroll") ? `<button type="button" onclick="openExportPayrollModal()" class="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold">CSV</button>` : ""}${can("canManageStaff") ? `<button type="button" onclick="openAddStaffModal()" class="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-bold">+ ${t("addStaff")}</button>` : ""}</div></div><div class="space-y-2">${members.map(m => { const isOwnerRow = m.role === "owner", sum = computeTimesheetSummary(state.attendance[m.uid] || {}), safeName = (m.name || "").replace(/'/g, "\\'"), roleBadge = m.role === "branch_manager" ? ` • ${ui("مدير فرع", "Branch Mgr")}` : ""; return `<div class="p-3 rounded-2xl bg-slate-50 border border-slate-100 flex items-center justify-between gap-2"><div class="min-w-0"><p class="font-bold text-xs text-slate-900 truncate">${m.name}<span class="text-indigo-600">${roleBadge}</span></p><p class="text-[11px] text-slate-500 font-mono">${getBranchName(m.branchId)} • ${isOwnerRow ? t("ownerRole") : `${t("totalLabel")}: ${formatHM(sum.netWorkedSec)}`}</p></div><div class="flex items-center gap-1.5">${!isOwnerRow && can("canViewPayroll") ? `<button type="button" onclick="openStaffSalaryCalcModal('${m.uid}', '${safeName}')" class="px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white text-[11px] font-bold">${t("salaryBtn")}</button>` : ""}${!isOwnerRow && can("canViewTimesheets") ? `<button type="button" onclick="openTimesheetModal('${m.uid}', '${safeName}')" class="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-[11px] font-bold">${t("navTimesheets")}</button>` : ""}${!isOwnerRow && can("canManageStaff") ? `<button type="button" onclick="openEditStaffModal('${m.uid}')" class="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 text-[11px] font-bold">${t("editTask")}</button>` : ""}</div></div>`; }).join("")}</div></div>`;
 }
@@ -571,7 +576,7 @@ window.openBranchesModal = function() {
       <div class="space-y-2 max-h-80 overflow-y-auto">
         ${list.length ? list.map(([id, b]) => {
           const count = allMembers.filter(m => (m.branchId || "") === id).length;
-          const safeName = (b.name || id).replace(/'/g, "\\'").replace(/"/g, "&quot;");
+          const encodedName = encodeURIComponent(b.name || id);
           return `
             <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
               <div class="flex items-center justify-between gap-2">
@@ -581,8 +586,8 @@ window.openBranchesModal = function() {
                 </div>
                 <div class="flex items-center gap-1.5 shrink-0">
                   <button type="button" onclick="openBranchStaff('${id}')" class="px-2.5 py-1.5 rounded-xl bg-indigo-600 text-white text-[11px] font-bold">${ui("الموظفين", "Staff")}</button>
-                  <button type="button" onclick="renameBranch('${id}', '${safeName}')" class="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 text-[11px] font-bold">${ui("تعديل", "Edit")}</button>
-                  <button type="button" onclick="deleteBranch('${id}', '${safeName}')" class="px-2.5 py-1.5 rounded-xl bg-rose-50 text-rose-600 border border-rose-200 text-[11px] font-bold">${ui("حذف", "Delete")}</button>
+                  <button type="button" onclick="renameBranch('${id}', '${encodedName}')" class="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 text-[11px] font-bold">${ui("تعديل", "Edit")}</button>
+                  <button type="button" onclick="deleteBranch('${id}', '${encodedName}')" class="px-2.5 py-1.5 rounded-xl bg-rose-50 text-rose-600 border border-rose-200 text-[11px] font-bold">${ui("حذف", "Delete")}</button>
                 </div>
               </div>
             </div>
@@ -614,11 +619,12 @@ window.openBranchStaff = function(branchId) {
   state.selectedBranchFilter = branchId;
   state.activeTab = "staff";
   closeModal();
-  renderApp();
+  window.renderApp();
 };
 
-window.renameBranch = async function(branchId, oldName = "") {
+window.renameBranch = async function(branchId, encodedOldName = "") {
   if (!can("canManageSettings")) return showToast(t("noPermission"), "error");
+  const oldName = decodeURIComponent(encodedOldName || "");
   const newName = (prompt(ui("أدخل الاسم الجديد للفرع:", "Enter new branch name:"), oldName) || "").trim();
   if (!newName || newName === oldName) return;
   setLoading(true);
@@ -628,22 +634,23 @@ window.renameBranch = async function(branchId, oldName = "") {
     await writeAuditLog("branch_rename", newName, `${oldName} -> ${newName}`);
     showToast(t("savedToast"), "success");
     window.openBranchesModal();
+    window.renderApp();
   } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
 };
 
-window.deleteBranch = async function(branchId, branchName = "") {
+window.deleteBranch = async function(branchId, encodedBranchName = "") {
   if (!can("canManageSettings")) return showToast(t("noPermission"), "error");
+  const branchName = decodeURIComponent(encodedBranchName || branchId);
   if (!confirm(ui(`هل تريد حذف "${branchName}"؟ سيتم نقل موظفي هذا الفرع إلى (بدون فرع).`, `Delete "${branchName}"? Staff will be unassigned.`))) return;
   setLoading(true);
   try {
-    const updates = {};
-    Object.values(state.members || {}).forEach(m => {
-      if ((m.branchId || "") === branchId) {
-        updates[`commercial_stores/${state.storeId}/members/${m.uid}/branchId`] = "";
-      }
-    });
-    updates[`commercial_stores/${state.storeId}/branches/${branchId}`] = null;
-    await withTimeout(update(ref(db), updates));
+    const memberOps = Object.values(state.members || {})
+      .filter(m => (m.branchId || "") === branchId)
+      .map(m => update(ref(db, `commercial_stores/${state.storeId}/members/${m.uid}`), { branchId: "" }));
+    await withTimeout(Promise.all([
+      ...memberOps,
+      remove(ref(db, `commercial_stores/${state.storeId}/branches/${branchId}`))
+    ]));
     const nextBranches = { ...(state.branches || {}) };
     delete nextBranches[branchId];
     state.branches = nextBranches;
@@ -651,12 +658,13 @@ window.deleteBranch = async function(branchId, branchName = "") {
     await writeAuditLog("branch_delete", branchName, branchId);
     showToast(t("deletedToast"), "info");
     window.openBranchesModal();
+    window.renderApp();
   } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
 };
 
 window.exportStoreBackupJson = () => { if (!can("canManageSettings")) return; const url = URL.createObjectURL(new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), storeId: state.storeId, meta: state.meta, branches: state.branches, inventory: state.inventory, tasks: state.tasks, leaveRequests: state.leaveRequests, logs: state.logs, auditLogs: state.auditLogs }, null, 2)], { type: "application/json" })); const a = document.createElement("a"); a.href = url; a.download = `backup_${state.storeId}.json`; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url); showToast(t("savedToast"), "success"); };
 window.importStoreBackupJson = async file => { if (!can("canManageSettings") || !file) return; try { const parsed = JSON.parse(await file.text()); setLoading(true, ui("جاري استعادة النسخة الاحتياطية...", "Restoring backup...")); if (parsed.inventory) await set(ref(db, `commercial_stores/${state.storeId}/inventory`), parsed.inventory); if (parsed.tasks) await set(ref(db, `commercial_stores/${state.storeId}/tasks`), parsed.tasks); await writeAuditLog("backup_restore", state.storeId, file.name); showToast(t("savedToast"), "success"); } catch (err) { showToast(formatErr(err, ui("ملف JSON غير صالح", "Invalid JSON")), "error"); } finally { setLoading(false); } };
-window.enableBrowserNotifications = async () => { if (!("Notification" in window)) return showToast(ui("المتصفح لا يدعم الإشعارات", "Notifications not supported"), "error"); if ((await Notification.requestPermission()) !== "granted") return showToast(t("noPermission"), "error"); await update(ref(db, `commercial_stores/${state.storeId}/meta`), { notificationsEnabled: true }); showToast(t("savedToast"), "success"); renderApp(); };
+window.enableBrowserNotifications = async () => { if (!("Notification" in window)) return showToast(ui("المتصفح لا يدعم الإشعارات", "Notifications not supported"), "error"); if ((await Notification.requestPermission()) !== "granted") return showToast(t("noPermission"), "error"); await update(ref(db, `commercial_stores/${state.storeId}/meta`), { notificationsEnabled: true }); showToast(t("savedToast"), "success"); window.renderApp(); };
 
 window.openAddStaffModal = () => {
   if (!can("canManageStaff")) return showToast(t("noPermission"), "error");
@@ -738,6 +746,7 @@ function renderApp() {
   const strip = document.getElementById("last-7-days-strip"); if (strip && shiftStripScrollLeft > 0) strip.scrollLeft = shiftStripScrollLeft;
   lucide.createIcons();
 }
+window.renderApp = renderApp;
 
 setInterval(() => { if (!state.profile || isStoreOwner()) return; if (state.activeTab === "shift" && Date.now() > shiftUserInteractingUntil) attendanceMod.syncShiftTimerOnly(); }, 1000);
 populateCurrencies(); setLanguage(state.lang);
