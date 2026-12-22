@@ -448,11 +448,10 @@ export function createAttendanceModule(ctx) {
             <h3 class="text-xs font-extrabold text-slate-800">${t("earlyLeaveTitle")}</h3>
             <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${isWorking ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-500"}">${isWorking ? t("onShift") : t("offShift")}</span>
           </div>
-          <button type="button" onclick="openEarlyLeaveModal()" ${!isWorking ? "disabled" : ""} class="w-full py-3 rounded-2xl font-extrabold text-xs flex items-center justify-center gap-1.5 transition ${isWorking ? "bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300" : "bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed"}">
+          <button type="button" onclick="openEarlyLeaveRequestModal()" class="w-full py-3 rounded-2xl font-extrabold text-xs flex items-center justify-center gap-1.5 transition bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300">
             <i data-lucide="log-out" class="w-4 h-4"></i>
-            <span>${t("earlyLeaveBtn")}</span>
+            <span>طلب مغادرة مبكرة (تحديد اليوم والوقت)</span>
           </button>
-          ${!isWorking ? `<p class="text-[11px] text-slate-400 text-center">${t("earlyLeaveMustBeWorking")}</p>` : ""}
         </div>
         <div id="employee-leave-host">${renderEmployeeLeaveCard(state.profile)}</div>
       </div>
@@ -508,7 +507,7 @@ export function createAttendanceModule(ctx) {
     window.openGeoFenceModal = function() {
       if (!can("canManageSettings")) return showToast(t("noPermission"), "error");
       const geo = state.meta?.geoFence || {};
-      openModal(t("geoTitle"), `<form onsubmit="saveGeoFenceSettings(event)" class="space-y-3 text-xs"><label class="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200 font-bold"><span>${t("geoEnableLabel")}</span><input type="checkbox" id="geo-enabled" ${geo.enabled ? "checked" : ""} class="w-4 h-4 accent-indigo-600" /></label><div class="grid grid-cols-2 gap-2.5"><div><label class="block font-bold mb-1">Latitude</label><input type="number" step="any" id="geo-lat" value="${geo.lat ?? ""}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div><label class="block font-bold mb-1">Longitude</label><input type="number" step="any" id="geo-lng" value="${geo.lng ?? ""}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div></div><div><label class="block font-bold mb-1">${t("geoRadiusLabel")}</label><input type="number" min="10" max="2000" id="geo-radius" value="${geo.radiusMeters ?? 100}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><button type="button" onclick="fillCurrentLocationToGeoModal()" class="w-full py-2.5 rounded-xl bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-bold">${t("geoCaptureBtn")}</button><button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm">${t("saveBtn")}</button></form>`);
+      openModal(t("geoTitle"), `<form onsubmit="saveGeoFenceSettings(event)" class="space-y-3 text-xs"><label class="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200 font-bold"><span>${t("geoEnableLabel")}</span><input type="checkbox" id="geo-enabled" ${geo.enabled ? "checked" : ""} class="w-4 h-4 accent-indigo-600" /></label><div class="grid grid-cols-2 gap-2.5"><div><label class="block font-bold mb-1">Latitude</label><input type="number" step="any" id="geo-lat" value="${geo.lat ?? ""}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div><label class="block font-bold mb-1">Longitude</label><input type="number" step="any" id="geo-lng" value="${geo.lng ?? ""}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div></div><div><label class="block font-bold mb-1">${t("geoRadiusLabel")}</label><input type="number" min="10" max="2000" id="geo-radius" value="${geo.radiusMeters ?? 100}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><button type="button" onclick="fillCurrentLocationToGeoModal()" class="w-full py-2.5 rounded-xl bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-bold">${t("geoCaptureBtn")}</button><button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm">${t("saveBtn")}</button></form>`);
     };
     window.fillCurrentLocationToGeoModal = function() {
       if (!navigator.geolocation) return showToast("GPS not supported", "error");
@@ -527,18 +526,9 @@ export function createAttendanceModule(ctx) {
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
     window.openEarlyLeaveModal = function() {
-      const uid = state.profile?.uid;
-      if (!uid || isStoreOwner()) return;
-      const att = state.attendance?.[uid] || {};
-      if (att.status !== "working") return showToast(t("earlyLeaveMustBeWorking"), "error");
-      const member = state.members?.[uid] || state.profile || {};
-      const policy = normalizeEarlyLeavePolicy(member.earlyLeavePolicy ?? state.meta?.earlyLeavePolicy);
-      const leaveCfg = member.leaveConfig || {};
-      const annualAllow = Number(leaveCfg.annualAllowance || 0);
-      const annualUsed = Number(leaveCfg.annualUsed || 0);
-      const remaining = Math.max(0, annualAllow - annualUsed);
-      const policyText = policy === "half_day" ? t("earlyLeaveHalfDayDesc") : t("earlyLeaveProportionalDesc");
-      openModal(t("earlyLeaveTitle"), `<form onsubmit="submitEarlyLeave(event)" class="space-y-3 text-xs"><div class="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 space-y-1"><p class="font-extrabold">${policyText}</p><p class="text-[11px]">${t("remainingAnnualBalance")}: <b class="font-mono">${remaining.toFixed(2)}</b> / <b class="font-mono">${annualAllow}</b></p></div><div><label class="block font-bold text-slate-700 mb-1">${t("reasonOptional")}</label><input type="text" id="early-leave-reason" maxlength="120" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /></div><button type="submit" class="w-full py-3 rounded-2xl bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-sm">${t("confirmEarlyLeave")}</button></form>`);
+      if (typeof window.openEarlyLeaveRequestModal === "function") {
+        window.openEarlyLeaveRequestModal();
+      }
     };
     window.submitEarlyLeave = async function(e) {
       e.preventDefault();
@@ -546,50 +536,21 @@ export function createAttendanceModule(ctx) {
       if (!uid || !storeId || isStoreOwner()) return;
       const reason = (document.getElementById("early-leave-reason")?.value || "").trim() || t("earlyLeaveTitle");
       const now = Date.now(), todayKey = getDateKeyFromTs(now);
-      const member = state.members?.[uid] || state.profile || {};
-      const policy = normalizeEarlyLeavePolicy(member.earlyLeavePolicy ?? state.meta?.earlyLeavePolicy);
       const userAtt = state.attendance?.[uid] || {};
-      const todayEntries = getEffectiveEntriesForDate(userAtt, todayKey);
-      const daySum = computeDaySummary([...todayEntries, { type: "out", ts: now, earlyLeave: true, note: reason }], todayKey);
-      const workedHours = (daySum.netWorkedSec || 0) / 3600;
-      const STANDARD_DAY_HOURS = 8;
-      const missingHours = Math.max(0, STANDARD_DAY_HOURS - workedHours);
-      const deductDays = policy === "half_day" ? 0.5 : Math.min(1, Number((missingHours / STANDARD_DAY_HOURS).toFixed(2)));
       setLoading(true);
       try {
-        const leaveCfg = member.leaveConfig || {};
-        const prevAnnualUsed = Number(leaveCfg.annualUsed || 0);
-        const newAnnualUsed = Number((prevAnnualUsed + deductDays).toFixed(2));
         const entryId = `e_${now}_${Math.random().toString(36).slice(2, 6)}`;
         const entries = { ...(userAtt.entries || {}) };
-        entries[entryId] = { id: entryId, type: "out", ts: now, source: "iPhone", location: state.meta?.storeName || "", earlyLeave: true, note: reason, deductedAnnualDays: deductDays };
+        entries[entryId] = { id: entryId, type: "out", ts: now, source: "iPhone", location: state.meta?.storeName || "", earlyLeave: true, note: reason };
         const history = { ...(userAtt.history || {}), [`h_${now}`]: { action: "early_leave", ts: now } };
         state.selectedShiftDate = todayKey;
 
         await recomputeAndSaveAttendance(uid, entries, { history, cycleResetAt: now, breakCycleResetAt: null });
 
-        let balanceSaved = false;
-        if (deductDays > 0 && Number.isFinite(newAnnualUsed) && newAnnualUsed > prevAnnualUsed) {
-          try {
-            await withTimeout(set(ref(db, `commercial_stores/${storeId}/members/${uid}/leaveConfig/annualUsed`), newAnnualUsed));
-            balanceSaved = true;
-            const nextLeaveCfg = { ...leaveCfg, annualUsed: newAnnualUsed, mode: leaveCfg.mode || "annual" };
-            state.profile = { ...state.profile, earlyLeavePolicy: policy, leaveConfig: nextLeaveCfg };
-            if (state.members?.[uid]) state.members[uid] = { ...state.members[uid], earlyLeavePolicy: policy, leaveConfig: nextLeaveCfg };
-          } catch (permErr) {
-            console.warn("annualUsed denied:", permErr?.code || permErr?.message, { prevAnnualUsed, deductDays, newAnnualUsed });
-          }
-        }
-
         renderApp();
-        try { await writeAuditLog("early_leave", state.profile?.name || uid, `${reason} (-${deductDays})`); } catch (_) {}
+        try { await writeAuditLog("early_leave", state.profile?.name || uid, reason); } catch (_) {}
         closeModal();
-        showToast(
-          balanceSaved
-            ? t("earlyLeaveDoneToast", { days: deductDays })
-            : `${t("earlyLeaveDoneToast", { days: deductDays })} (بانتظار اعتماد الرصيد)`,
-          balanceSaved ? "success" : "info"
-        );
+        showToast(t("savedToast"), "success");
       } catch (err) {
         showToast(formatErr(err), "error");
       } finally {
