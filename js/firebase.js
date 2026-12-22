@@ -16,6 +16,7 @@ export const firebaseConfig = {
 export const BILLING_CONFIG = {
   provider: "pending_store_iap",
   autoActivateOnWebhook: true,
+  annualDiscountMonths: 2,
   plans: [
     {
       id: "starter",
@@ -26,7 +27,9 @@ export const BILLING_CONFIG = {
       staffLimit: 5,
       branchLimit: 1,
       productIdIos: "com.almudeer.seats.5",
+      productIdIosAnnual: "com.almudeer.seats.5.annual",
       productIdAndroid: "seats_5",
+      productIdAndroidAnnual: "seats_5_annual",
       featuresAr: ["فرع واحد", "حضور وانصراف وتايم شيت", "إجازات ومهام", "مخزون كامل وباركود"],
       featuresEn: ["1 branch", "Attendance & timesheets", "Leave & tasks", "Full inventory & barcode"]
     },
@@ -39,7 +42,9 @@ export const BILLING_CONFIG = {
       staffLimit: 15,
       branchLimit: 3,
       productIdIos: "com.almudeer.seats.15",
+      productIdIosAnnual: "com.almudeer.seats.15.annual",
       productIdAndroid: "seats_15",
+      productIdAndroidAnnual: "seats_15_annual",
       featuresAr: ["حتى 3 فروع ومديرو فروع", "حساب الرواتب وتصدير CSV", "تقييد الموقع (GPS)", "سجل حركات كامل"],
       featuresEn: ["Up to 3 branches & managers", "Payroll & CSV export", "GPS geofencing", "Full activity logs"]
     },
@@ -52,7 +57,9 @@ export const BILLING_CONFIG = {
       staffLimit: 9999,
       branchLimit: 9999,
       productIdIos: "com.almudeer.seats.unlimited",
+      productIdIosAnnual: "com.almudeer.seats.unlimited.annual",
       productIdAndroid: "seats_unlimited",
+      productIdAndroidAnnual: "seats_unlimited_annual",
       featuresAr: ["موظفون وفروع غير محدودة", "صلاحيات متقدمة", "سجل تدقيق ونسخ احتياطي", "دعم أولوية"],
       featuresEn: ["Unlimited staff & branches", "Advanced RBAC", "Audit log & backups", "Priority support"]
     }
