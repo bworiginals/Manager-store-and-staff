@@ -17,9 +17,45 @@ export const BILLING_CONFIG = {
   provider: "pending_store_iap",
   autoActivateOnWebhook: true,
   plans: [
-    { id: "starter", nameAr: "فريق صغير", nameEn: "Starter", staffLimit: 5, productIdIos: "com.almudeer.seats.5", productIdAndroid: "seats_5" },
-    { id: "growth", nameAr: "فريق متوسط", nameEn: "Growth", staffLimit: 15, productIdIos: "com.almudeer.seats.15", productIdAndroid: "seats_15" },
-    { id: "scale", nameAr: "فريق كبير", nameEn: "Scale", staffLimit: 9999, productIdIos: "com.almudeer.seats.unlimited", productIdAndroid: "seats_unlimited" }
+    {
+      id: "starter",
+      nameAr: "فريق صغير",
+      nameEn: "Starter",
+      badgeAr: "أساسي",
+      badgeEn: "Starter",
+      staffLimit: 5,
+      branchLimit: 1,
+      productIdIos: "com.almudeer.seats.5",
+      productIdAndroid: "seats_5",
+      featuresAr: ["فرع واحد", "حضور وانصراف وتايم شيت", "إجازات ومهام", "مخزون كامل وباركود"],
+      featuresEn: ["1 branch", "Attendance & timesheets", "Leave & tasks", "Full inventory & barcode"]
+    },
+    {
+      id: "growth",
+      nameAr: "فريق متوسط",
+      nameEn: "Growth",
+      badgeAr: "الأكثر شيوعاً",
+      badgeEn: "Popular",
+      staffLimit: 15,
+      branchLimit: 3,
+      productIdIos: "com.almudeer.seats.15",
+      productIdAndroid: "seats_15",
+      featuresAr: ["حتى 3 فروع ومديرو فروع", "حساب الرواتب وتصدير CSV", "تقييد الموقع (GPS)", "سجل حركات كامل"],
+      featuresEn: ["Up to 3 branches & managers", "Payroll & CSV export", "GPS geofencing", "Full activity logs"]
+    },
+    {
+      id: "scale",
+      nameAr: "فريق كبير",
+      nameEn: "Scale",
+      badgeAr: "مؤسسات",
+      badgeEn: "Enterprise",
+      staffLimit: 9999,
+      branchLimit: 9999,
+      productIdIos: "com.almudeer.seats.unlimited",
+      productIdAndroid: "seats_unlimited",
+      featuresAr: ["موظفون وفروع غير محدودة", "صلاحيات متقدمة", "سجل تدقيق ونسخ احتياطي", "دعم أولوية"],
+      featuresEn: ["Unlimited staff & branches", "Advanced RBAC", "Audit log & backups", "Priority support"]
+    }
   ]
 };
 
