@@ -439,20 +439,8 @@ export function createAttendanceModule(ctx) {
 
   function renderEmployeeLeavesTab() {
     const uid = state.profile?.uid; if (!uid || isStoreOwner()) return "";
-    const att = state.attendance[uid] || {};
-    const isWorking = att.status === "working";
     return `
       <div class="space-y-3">
-        <div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm space-y-2">
-          <div class="flex items-center justify-between">
-            <h3 class="text-xs font-extrabold text-slate-800">${t("earlyLeaveTitle")}</h3>
-            <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${isWorking ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-500"}">${isWorking ? t("onShift") : t("offShift")}</span>
-          </div>
-          <button type="button" onclick="openEarlyLeaveRequestModal()" class="w-full py-3 rounded-2xl font-extrabold text-xs flex items-center justify-center gap-1.5 transition bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300">
-            <i data-lucide="log-out" class="w-4 h-4"></i>
-            <span>طلب مغادرة مبكرة (تحديد اليوم والوقت)</span>
-          </button>
-        </div>
         <div id="employee-leave-host">${renderEmployeeLeaveCard(state.profile)}</div>
       </div>
     `;
