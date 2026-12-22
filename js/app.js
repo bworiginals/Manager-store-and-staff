@@ -45,6 +45,39 @@ function computeShiftDurationHours(shiftStart = "09:00", shiftEnd = "17:00") {
   return Math.max(0.5, Number((diff / 60).toFixed(2)));
 }
 
+function renderStaffShiftInputs(prefix = "staff", member = null, isAr = true) {
+  const startId = `${prefix}-shift-start`;
+  const endId = `${prefix}-shift-end`;
+  const graceId = `${prefix}-grace-min`;
+  const startVal = member?.shiftStart || "09:00";
+  const endVal = member?.shiftEnd || "17:00";
+  const graceVal = Number(member?.graceMinutes ?? 10);
+  const shiftHours = computeShiftDurationHours(startVal, endVal);
+
+  return `
+    <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs">
+      <div class="flex items-center justify-between">
+        <span class="font-extrabold text-slate-800">${isAr ? "مواعيد الدوام والسماح" : "Shift & Grace Period"}</span>
+        <span id="${prefix}-shift-hours-badge" class="text-[10px] font-mono font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-full" dir="ltr">${shiftHours}h</span>
+      </div>
+      <div class="grid grid-cols-2 gap-2.5">
+        <div class="min-w-0">
+          <label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "بداية الدوام" : "Shift start"}</label>
+          <input type="time" id="${startId}" value="${startVal}" onchange="syncStaffShiftPolicyLabel('${prefix}')" class="w-full min-w-0 px-2.5 py-2 rounded-xl border border-slate-200 bg-white font-mono text-xs" dir="ltr" />
+        </div>
+        <div class="min-w-0">
+          <label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "نهاية الدوام" : "Shift end"}</label>
+          <input type="time" id="${endId}" value="${endVal}" onchange="syncStaffShiftPolicyLabel('${prefix}')" class="w-full min-w-0 px-2.5 py-2 rounded-xl border border-slate-200 bg-white font-mono text-xs" dir="ltr" />
+        </div>
+      </div>
+      <div class="min-w-0">
+        <label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "سماح التأخير (دقيقة)" : "Grace period (min)"}</label>
+        <input type="number" min="0" max="120" id="${graceId}" value="${graceVal}" class="w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200 bg-white font-mono text-xs" dir="ltr" />
+      </div>
+    </div>
+  `;
+}
+
 function renderStaffOffDaysControls(prefix = "staff", member = null, isAr = true) {
   const mode = member?.offDayMode || "inherit";
   const selectedDays = new Set(normalizeOffDaysList(member?.weeklyOffDays));
@@ -125,6 +158,25 @@ window.toggleStaffOffDaysBox = function(prefix = "staff") {
   const mode = document.getElementById(`${prefix}-off-mode`)?.value;
   const box = document.getElementById(`${prefix}-off-days-box`);
   if (box) box.classList.toggle("hidden", mode !== "custom");
+};
+window.syncStaffShiftPolicyLabel = function(prefix = "staff") {
+  const isAr = isArLang();
+  const startVal = document.getElementById(`${prefix}-shift-start`)?.value || "09:00";
+  const endVal = document.getElementById(`${prefix}-shift-end`)?.value || "17:00";
+  const shiftHours = computeShiftDurationHours(startVal, endVal);
+
+  const badge = document.getElementById(`${prefix}-shift-hours-badge`);
+  if (badge) badge.textContent = `${shiftHours}h`;
+
+  const offPrefix = prefix === "staff" ? "add-staff" : `${prefix}-staff`;
+  const sel = document.getElementById(`${offPrefix}-early-leave-policy`);
+  if (!sel) return;
+  const propOpt = sel.querySelector('option[value="proportional"]');
+  if (propOpt) {
+    propOpt.textContent = isAr
+      ? `نسبة وتناسب (حسب الساعات الناقصة من ${shiftHours}h)`
+      : `Proportional (${shiftHours}h shift)`;
+  }
 };
 window.openStoreOffDaysModal = function() {
   if (!can("canManageSettings")) return showToast(t("noPermission"), "error");
@@ -779,7 +831,7 @@ window.openAddStaffModal = () => {
   const roleSelectHtml = isStoreOwner()
     ? `<div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "الدور" : "Role"}</label><select id="staff-role" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="staff">${isAr ? "موظف" : "Staff"}</option><option value="branch_manager">${isAr ? "مدير فرع" : "Branch Manager"}</option></select></div>`
     : `<div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "الدور" : "Role"}</label><div class="px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700">${isAr ? "موظف" : "Staff"}</div></div>`;
-  openModal(t("addStaff"), `<form onsubmit="createStaffAccount(event)" class="space-y-3 text-xs"><input type="text" id="staff-name" required placeholder="${t("ownerNameLabel")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="text" id="staff-job-title" placeholder="${t("jobTitlePlaceholder")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><div class="grid grid-cols-2 gap-2.5">${branchSelectHtml}${roleSelectHtml}</div><input type="email" id="staff-email" required placeholder="staff@store.com" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="password" id="staff-password" required minlength="6" placeholder="${t("passwordLabel")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><div class="grid grid-cols-2 gap-2.5"><select id="staff-pay-type" class="px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="fixed">${t("payFixed")}</option><option value="hourly">${t("payHourly")}</option></select><input type="number" step="0.01" id="staff-pay-rate" value="0" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200" /></div><div class="grid grid-cols-3 gap-2"><div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "بداية الدوام" : "Shift start"}</label><input type="time" id="staff-shift-start" value="09:00" class="w-full px-2.5 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "نهاية الدوام" : "Shift end"}</label><input type="time" id="staff-shift-end" value="17:00" class="w-full px-2.5 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "سماح التأخير (د)" : "Grace (min)"}</label><input type="number" min="0" max="120" id="staff-grace-min" value="10" class="w-full px-2.5 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div></div>${renderStaffOffDaysControls("add-staff", null, isAr)}${renderPermissionsEditorHtml("staff", buildPermissionsPreset("basic", false))}<button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">${t("saveBtn")}</button></form>`);
+  openModal(t("addStaff"), `<form onsubmit="createStaffAccount(event)" class="space-y-3 text-xs"><input type="text" id="staff-name" required placeholder="${t("ownerNameLabel")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="text" id="staff-job-title" placeholder="${t("jobTitlePlaceholder")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><div class="grid grid-cols-2 gap-2.5">${branchSelectHtml}${roleSelectHtml}</div><input type="email" id="staff-email" required placeholder="staff@store.com" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="password" id="staff-password" required minlength="6" placeholder="${t("passwordLabel")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><div class="grid grid-cols-2 gap-2.5"><select id="staff-pay-type" class="px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="fixed">${t("payFixed")}</option><option value="hourly">${t("payHourly")}</option></select><input type="number" step="0.01" id="staff-pay-rate" value="0" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200" /></div>${renderStaffShiftInputs("staff", null, isAr)}${renderStaffOffDaysControls("add-staff", null, isAr)}${renderPermissionsEditorHtml("staff", buildPermissionsPreset("basic", false))}<button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">${t("saveBtn")}</button></form>`);
 };
 window.createStaffAccount = async e => {
   e.preventDefault(); if (!can("canManageStaff")) return;
@@ -808,7 +860,7 @@ window.openEditStaffModal = uid => {
   const roleSelectHtml = isStoreOwner()
     ? `<div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "الدور" : "Role"}</label><select id="edit-staff-role" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="staff" ${m.role !== "branch_manager" ? "selected" : ""}>${isAr ? "موظف" : "Staff"}</option><option value="branch_manager" ${m.role === "branch_manager" ? "selected" : ""}>${isAr ? "مدير فرع" : "Branch Manager"}</option></select></div>`
     : `<div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "الدور" : "Role"}</label><div class="px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700">${m.role === "branch_manager" ? (isAr ? "مدير فرع" : "Branch Manager") : (isAr ? "موظف" : "Staff")}</div></div>`;
-  openModal(`${t("editTask")} — ${m.name}`, `<form onsubmit="saveStaffEdit(event, '${uid}')" class="space-y-3 text-xs"><input type="text" id="edit-staff-name" value="${(m.name || "").replace(/"/g, "&quot;")}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="text" id="edit-staff-job-title" value="${(m.jobTitle || "").replace(/"/g, "&quot;")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><div class="grid grid-cols-2 gap-2.5">${branchSelectHtml}${roleSelectHtml}</div><div class="grid grid-cols-2 gap-2.5"><select id="edit-staff-pay-type" class="px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="fixed" ${m.payType !== "hourly" ? "selected" : ""}>${t("payFixed")}</option><option value="hourly" ${m.payType === "hourly" ? "selected" : ""}>${t("payHourly")}</option></select><input type="number" step="0.01" id="edit-staff-pay-rate" value="${Number(m.payRate || 0)}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200" /></div><div class="grid grid-cols-3 gap-2"><div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "بداية الدوام" : "Shift start"}</label><input type="time" id="edit-staff-shift-start" value="${m.shiftStart || "09:00"}" class="w-full px-2.5 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "نهاية الدوام" : "Shift end"}</label><input type="time" id="edit-staff-shift-end" value="${m.shiftEnd || "17:00"}" class="w-full px-2.5 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "سماح التأخير (د)" : "Grace (min)"}</label><input type="number" min="0" max="120" id="edit-staff-grace-min" value="${Number(m.graceMinutes ?? 10)}" class="w-full px-2.5 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div></div>${renderStaffOffDaysControls("edit-staff", m, isAr)}${renderPermissionsEditorHtml("edit-staff", perms)}<button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">${t("saveBtn")}</button></form>`);
+  openModal(`${t("editTask")} — ${m.name}`, `<form onsubmit="saveStaffEdit(event, '${uid}')" class="space-y-3 text-xs"><input type="text" id="edit-staff-name" value="${(m.name || "").replace(/"/g, "&quot;")}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="text" id="edit-staff-job-title" value="${(m.jobTitle || "").replace(/"/g, "&quot;")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><div class="grid grid-cols-2 gap-2.5">${branchSelectHtml}${roleSelectHtml}</div><div class="grid grid-cols-2 gap-2.5"><select id="edit-staff-pay-type" class="px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="fixed" ${m.payType !== "hourly" ? "selected" : ""}>${t("payFixed")}</option><option value="hourly" ${m.payType === "hourly" ? "selected" : ""}>${t("payHourly")}</option></select><input type="number" step="0.01" id="edit-staff-pay-rate" value="${Number(m.payRate || 0)}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200" /></div>${renderStaffShiftInputs("edit-staff", m, isAr)}${renderStaffOffDaysControls("edit-staff", m, isAr)}${renderPermissionsEditorHtml("edit-staff", perms)}<button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">${t("saveBtn")}</button></form>`);
 };
 window.saveStaffEdit = async (e, uid) => {
   e.preventDefault(); if (!can("canManageStaff")) return;
