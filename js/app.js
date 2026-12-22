@@ -288,6 +288,7 @@ const state = {
   lang: localStorage.getItem("almudeer_lang") || "ar", user: null, storeId: localStorage.getItem("almudeer_store_id") || "",
   profile: null, meta: null, branches: {}, inventory: {}, logs: {}, auditLogs: {}, members: {}, attendance: {}, tasks: {}, leaveRequests: {},
   activeTab: "overview", selectedBranchFilter: localStorage.getItem(BRANCH_FILTER_STORAGE_KEY) || "all",
+  billingCycle: "monthly",
   selectedShiftDate: new Date().toISOString().slice(0, 10), timesheetViewMode: "daily",
   timesheetSearch: "", timesheetMonth: new Date().toISOString().slice(0, 7), searchQuery: "", expandedInventoryId: null, listeners: [], unsubscribers: []
 };
@@ -740,11 +741,19 @@ function getMergedSubscriptionPlans() {
   });
 }
 
+window.setBillingCycle = function(cycle) {
+  state.billingCycle = cycle === "annual" ? "annual" : "monthly";
+  window.renderApp();
+};
+
 function renderSubscriptionsSection() {
   if (!isStoreOwner()) return `<div class="bg-white rounded-3xl p-8 text-center text-xs text-rose-600 font-bold">${t("noPermission")}</div>`;
   const isAr = isArLang();
   const currentPlan = state.meta?.plan || "trial";
   const pendingPlan = state.meta?.pendingPlan || "";
+  const pendingCycle = state.meta?.pendingBillingCycle || "";
+  const cycle = state.billingCycle === "annual" ? "annual" : "monthly";
+  const discountMonths = Number(BILLING_CONFIG?.annualDiscountMonths ?? 2);
   const staffLimit = getStaffLimitByPlan(state.meta || {});
   const staffCount = getStaffCount();
   const branchCount = Object.keys(state.branches || {}).length + 1;
@@ -760,7 +769,17 @@ function renderSubscriptionsSection() {
         <span class="px-3 py-1 rounded-full text-xs font-bold bg-indigo-50 text-indigo-700 uppercase shrink-0">${escapeSupportHtml(currentPlan)}</span>
       </div>
 
-      ${pendingPlan ? `<div class="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 font-bold">${isAr ? `الباقة المحددة حالياً: ${pendingPlan} (بانتظار ربط الدفع / App Store)` : `Selected plan: ${pendingPlan} (pending billing/IAP)`}</div>` : ""}
+      <div class="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-100">
+        <button type="button" onclick="window.setBillingCycle('monthly')" class="py-2 rounded-xl text-xs font-extrabold transition ${cycle === "monthly" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"}">
+          ${isAr ? "شهري" : "Monthly"}
+        </button>
+        <button type="button" onclick="window.setBillingCycle('annual')" class="py-2 rounded-xl text-xs font-extrabold transition flex items-center justify-center gap-1.5 ${cycle === "annual" ? "bg-indigo-600 text-white shadow-sm" : "text-slate-600"}">
+          <span>${isAr ? "سنوي" : "Annual"}</span>
+          <span class="px-1.5 py-0.5 rounded-full text-[9px] font-bold ${cycle === "annual" ? "bg-amber-300 text-slate-900" : "bg-emerald-100 text-emerald-700"}">${isAr ? `وفّر ${discountMonths} شهر` : `Save ${discountMonths}m`}</span>
+        </button>
+      </div>
+
+      ${pendingPlan ? `<div class="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 font-bold">${isAr ? `الباقة المحددة حالياً: ${pendingPlan} (${pendingCycle === "annual" ? "سنوي" : "شهري"}) — بانتظار ربط الدفع / App Store` : `Selected: ${pendingPlan} (${pendingCycle || "monthly"}) — pending billing/IAP`}</div>` : ""}
 
       <div class="grid grid-cols-1 gap-3">
         ${plans.map(p => {
@@ -773,9 +792,11 @@ function renderSubscriptionsSection() {
           const branchText = (p.branchLimit >= 9999 || !p.branchLimit)
             ? (isAr ? "فروع غير محدودة" : "Unlimited branches")
             : (isAr ? `حتى ${p.branchLimit} ${p.branchLimit === 1 ? "فرع" : "فروع"}` : `Up to ${p.branchLimit} ${p.branchLimit === 1 ? "branch" : "branches"}`);
-          const priceText = p.priceLabel || (isAr ? "يُحدّد عند التفعيل" : "Set at checkout");
+          const priceText = cycle === "annual"
+            ? (p.priceAnnualLabel || (isAr ? `${Math.max(1, 12 - discountMonths)} أشهر بدل 12` : `${Math.max(1, 12 - discountMonths)} months for 12`))
+            : (p.priceMonthlyLabel || p.priceLabel || (isAr ? "يُحدّد عند التفعيل" : "Set at checkout"));
           const isCurrent = currentPlan === p.id;
-          const isPending = pendingPlan === p.id;
+          const isPending = pendingPlan === p.id && (!pendingCycle || pendingCycle === cycle);
 
           return `
             <div class="p-4 rounded-2xl border ${isCurrent ? "border-indigo-500 bg-indigo-50/40" : "border-slate-200 bg-slate-50/60"} space-y-3">
@@ -789,7 +810,10 @@ function renderSubscriptionsSection() {
                   </div>
                   <p class="text-[11px] font-mono text-slate-600">${escapeSupportHtml(staffText)} • ${escapeSupportHtml(branchText)}</p>
                 </div>
-                <span class="text-xs font-extrabold text-indigo-700 shrink-0">${escapeSupportHtml(priceText)}</span>
+                <div class="text-end shrink-0">
+                  <span class="block text-xs font-extrabold text-indigo-700">${escapeSupportHtml(priceText)}</span>
+                  ${cycle === "annual" ? `<span class="block text-[10px] font-bold text-emerald-600">${isAr ? `خصم ${discountMonths} شهر` : `${discountMonths}m free`}</span>` : ""}
+                </div>
               </div>
 
               ${features.length ? `
@@ -799,7 +823,7 @@ function renderSubscriptionsSection() {
               ` : ""}
 
               <button type="button" onclick="prepareSubscriptionPlan('${escapeSupportHtml(p.id)}')" class="w-full py-2.5 rounded-xl ${isCurrent ? "bg-slate-800 text-white" : "bg-indigo-600 hover:bg-indigo-700 text-white"} text-xs font-extrabold transition">
-                ${isCurrent ? (isAr ? "الباقة مفعّلة" : "Active Plan") : (isAr ? "اختيار الباقة" : "Select Plan")}
+                ${isCurrent ? (isAr ? "الباقة مفعّلة" : "Active Plan") : (isAr ? (cycle === "annual" ? "اختيار الباقة (سنوي)" : "اختيار الباقة (شهري)") : (cycle === "annual" ? "Select Plan (Annual)" : "Select Plan (Monthly)"))}
               </button>
             </div>
           `;
@@ -813,10 +837,16 @@ window.prepareSubscriptionPlan = async planId => {
   if (!isStoreOwner()) return;
   const planObj = getMergedSubscriptionPlans().find(p => p.id === planId);
   if (!planObj) return;
+  const cycle = state.billingCycle === "annual" ? "annual" : "monthly";
+  const productIdIos = cycle === "annual" ? (planObj.productIdIosAnnual || planObj.productIdIos || "") : (planObj.productIdIos || "");
+  const productIdAndroid = cycle === "annual" ? (planObj.productIdAndroidAnnual || planObj.productIdAndroid || "") : (planObj.productIdAndroid || "");
   setLoading(true);
   try {
     const updates = {
       pendingPlan: planObj.id,
+      pendingBillingCycle: cycle,
+      pendingProductIdIos: productIdIos,
+      pendingProductIdAndroid: productIdAndroid,
       pendingStaffLimit: planObj.staffLimit ?? 9999,
       pendingBranchLimit: planObj.branchLimit ?? 9999,
       billingProvider: BILLING_CONFIG?.provider || "manual",
@@ -824,8 +854,8 @@ window.prepareSubscriptionPlan = async planId => {
     };
     await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), updates));
     state.meta = { ...(state.meta || {}), ...updates };
-    await writeAuditLog("plan_select", planObj.id, `staff:${updates.pendingStaffLimit},branches:${updates.pendingBranchLimit}`);
-    showToast(isArLang() ? `تم تحديد باقة: ${planObj.nameAr}` : `Selected: ${planObj.nameEn}`, "success");
+    await writeAuditLog("plan_select", planObj.id, `cycle:${cycle},staff:${updates.pendingStaffLimit},branches:${updates.pendingBranchLimit}`);
+    showToast(isArLang() ? `تم تحديد باقة: ${planObj.nameAr} (${cycle === "annual" ? "سنوي" : "شهري"})` : `Selected: ${planObj.nameEn} (${cycle})`, "success");
     window.renderApp();
   } catch (err) {
     showToast(formatErr(err), "error");
