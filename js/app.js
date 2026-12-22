@@ -17,6 +17,7 @@ const FALLBACK_SUPPORT_CATEGORIES = [
 
 const OFF_DAY_NAMES_AR = ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
 const OFF_DAY_NAMES_EN = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const BRANCH_FILTER_STORAGE_KEY = "almudeer_branch_filter";
 
 function normalizeOffDaysList(val) {
   if (!Array.isArray(val)) return [];
@@ -128,7 +129,8 @@ async function loadSupportModule() {
 const state = {
   lang: localStorage.getItem("almudeer_lang") || "ar", user: null, storeId: localStorage.getItem("almudeer_store_id") || "",
   profile: null, meta: null, branches: {}, inventory: {}, logs: {}, auditLogs: {}, members: {}, attendance: {}, tasks: {}, leaveRequests: {},
-  activeTab: "overview", selectedBranchFilter: "all", selectedShiftDate: new Date().toISOString().slice(0, 10), timesheetViewMode: "daily",
+  activeTab: "overview", selectedBranchFilter: localStorage.getItem(BRANCH_FILTER_STORAGE_KEY) || "all",
+  selectedShiftDate: new Date().toISOString().slice(0, 10), timesheetViewMode: "daily",
   timesheetSearch: "", timesheetMonth: new Date().toISOString().slice(0, 7), searchQuery: "", expandedInventoryId: null, listeners: [], unsubscribers: []
 };
 window.state = state;
@@ -162,14 +164,18 @@ function getMyBranchId() {
 function isBranchManager() {
   return !isStoreOwner() && state.profile?.role === "branch_manager";
 }
+function getMainBranchName() {
+  const custom = (state.meta?.mainBranchName || "").trim();
+  return custom || ui("الفرع الرئيسي / غير محدد", "Main / Unassigned");
+}
 function getBranchName(branchId) {
-  if (!branchId) return ui("بدون فرع", "No branch");
+  if (!branchId) return getMainBranchName();
   return state.branches?.[branchId]?.name || branchId;
 }
 function getBranchOptionsHtml(selectedId = "", includeAll = false, isAr = isArLang()) {
   const list = Object.entries(state.branches || {}).map(([id, b]) => ({ id, name: b?.name || id }));
   const allOpt = includeAll ? `<option value="all" ${selectedId === "all" ? "selected" : ""}>${isAr ? "كل الفروع" : "All branches"}</option>` : "";
-  const emptyOpt = `<option value="" ${!selectedId ? "selected" : ""}>${isAr ? "الفرع الرئيسي / غير محدد" : "Main / Unassigned"}</option>`;
+  const emptyOpt = `<option value="" ${selectedId === "" ? "selected" : ""}>${escapeSupportHtml(getMainBranchName())}</option>`;
   return allOpt + emptyOpt + list.map(b => `<option value="${b.id}" ${selectedId === b.id ? "selected" : ""}>${escapeSupportHtml(b.name)}</option>`).join("");
 }
 function getScopedMembers() {
@@ -188,7 +194,9 @@ function getScopedMembers() {
 }
 
 window.setBranchFilter = function(val) {
-  state.selectedBranchFilter = val || "all";
+  const normalized = val === undefined || val === null ? "all" : String(val);
+  state.selectedBranchFilter = normalized;
+  try { localStorage.setItem(BRANCH_FILTER_STORAGE_KEY, normalized); } catch (_) {}
   if (typeof window.renderApp === "function") window.renderApp();
 };
 
@@ -440,7 +448,8 @@ async function bootWorkspace(uid, storeId) {
   if (!memberSnap.exists()) { await signOut(auth); throw new Error(ui("هذا الحساب غير مسجل في هذا المتجر", "Account not registered in this store")); }
   const metaSnap = await withTimeout(get(ref(db, `commercial_stores/${storeId}/meta`)), 25000);
   state.profile = memberSnap.val(); state.meta = metaSnap.val() || { storeName: storeId, currency: "USD", plan: "trial", staffLimit: 5 };
-  state.selectedBranchFilter = isStoreOwner() ? "all" : (state.profile?.branchId || "");
+  const savedBranch = localStorage.getItem(BRANCH_FILTER_STORAGE_KEY);
+  state.selectedBranchFilter = isStoreOwner() ? (savedBranch || "all") : (state.profile?.branchId || "");
   state.activeTab = hasManagerAccess() ? "overview" : "shift";
 
   const branchesRef = ref(db, `commercial_stores/${storeId}/branches`);
@@ -527,7 +536,7 @@ function renderOwnerOverview() {
   const items = Object.values(state.inventory), totalValue = items.reduce((s, i) => s + (Number(i.qty || 0) * Number(i.cost || 0)), 0), lowStockItems = items.filter(i => Number(i.qty || 0) <= Number(i.minStock || 5));
   const membersList = getScopedMembers(), activeStaffCount = membersList.filter(m => state.attendance?.[m.uid]?.status === "working").length, pendingTasksCount = Object.values(state.tasks).filter(tk => !tk.done).length, todayKey = getDateKeyFromTs(Date.now());
   const punctAlerts = membersList.map(m => { const p = evaluatePunctuality(m, computeDaySummary(groupEntriesByDate(state.attendance[m.uid] || {})[todayKey] || []).firstIn, todayKey, t); return (p.status === "late" || p.status === "early") ? { name: m.name, ...p } : null; }).filter(Boolean);
-  const branchFilterHtml = isStoreOwner() && Object.keys(state.branches || {}).length > 0
+  const branchFilterHtml = isStoreOwner() && Object.keys(state.branches || {}).length >= 0
     ? `<div class="flex items-center justify-between gap-2 bg-white px-3.5 py-2.5 rounded-2xl border border-slate-100 shadow-sm"><span class="text-xs font-extrabold text-slate-700">${ui("فلتر الفرع", "Branch Filter")}</span><select onchange="window.setBranchFilter(this.value)" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-bold">${getBranchOptionsHtml(state.selectedBranchFilter, true, isArLang())}</select></div>`
     : (isBranchManager() ? `<div class="px-3.5 py-2 rounded-2xl bg-indigo-50 border border-indigo-100 text-indigo-800 text-xs font-extrabold">${ui("مدير فرع", "Branch Manager")}: ${escapeSupportHtml(getBranchName(getMyBranchId()))}</div>` : "");
   return `<div class="bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white rounded-3xl p-5 shadow-xl"><div class="flex items-start justify-between gap-3"><div><span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/10 text-amber-300 text-[11px] font-bold"><i data-lucide="crown" class="w-3.5 h-3.5"></i>${t("trialActive")}</span><h2 class="text-lg font-extrabold mt-2">${state.meta.storeName}</h2><p class="text-xs text-slate-300 mt-0.5">${state.profile.name}${isBranchManager() ? " • " + getBranchName(getMyBranchId()) : ""}${state.profile.jobTitle ? " • " + state.profile.jobTitle : ""} • ${state.meta.currency}</p></div><button type="button" onclick="copyStoreId()" class="bg-white/10 hover:bg-white/20 px-3 py-2 rounded-2xl text-right transition"><span class="block text-[10px] text-slate-300">${t("storeIdLabel")}</span><span class="font-mono font-extrabold text-sm tracking-wider text-amber-300">${state.storeId}</span></button></div></div>${branchFilterHtml}<div class="grid grid-cols-2 gap-3"><button type="button" onclick="switchTab('inventory')" class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm text-start"><div class="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center mb-2"><i data-lucide="boxes" class="w-5 h-5"></i></div><p class="text-xs text-slate-500">${t("totalSkus")}</p><p class="text-xl font-extrabold text-slate-900 mt-0.5">${items.length}</p></button><button type="button" onclick="openStockValueModal()" class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm text-start"><div class="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center mb-2"><i data-lucide="wallet" class="w-5 h-5"></i></div><p class="text-xs text-slate-500">${t("stockValue")}</p><p class="text-lg font-extrabold text-slate-900 mt-0.5 truncate">${formatMoney(totalValue)}</p></button><button type="button" onclick="openActiveStaffModal()" class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm text-start"><div class="w-9 h-9 rounded-xl bg-sky-50 text-sky-600 flex items-center justify-center mb-2"><i data-lucide="user-check" class="w-5 h-5"></i></div><p class="text-xs text-slate-500">${t("activeStaff")}</p><p class="text-xl font-extrabold text-slate-900 mt-0.5" dir="ltr">${activeStaffCount} / ${membersList.length}</p></button><button type="button" onclick="openPendingTasksModal()" class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm text-start"><div class="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center mb-2"><i data-lucide="list-todo" class="w-5 h-5"></i></div><p class="text-xs text-slate-500">${t("pendingTasks")}</p><p class="text-xl font-extrabold text-slate-900 mt-0.5">${pendingTasksCount}</p></button></div>${punctAlerts.length > 0 ? `<div class="bg-white border border-slate-200 rounded-2xl p-3.5 space-y-1.5"><p class="text-xs font-extrabold text-slate-800">${t("attendanceAlerts", { count: punctAlerts.length })}</p><div class="flex flex-wrap gap-1.5">${punctAlerts.map(a => `<span class="px-2.5 py-1 rounded-full text-[11px] font-bold ${a.status === "late" ? "bg-rose-50 text-rose-700" : "bg-sky-50 text-sky-700"}">${a.name}: ${a.label}</span>`).join("")}</div></div>` : ""}${lowStockItems.length > 0 ? `<div class="bg-amber-50 border border-amber-200 rounded-2xl p-4 space-y-2"><div class="flex items-center justify-between"><span class="text-amber-800 font-bold text-xs">${t("lowStock")} (${lowStockItems.length})</span><button type="button" onclick="openRestockListModal()" class="text-[11px] font-extrabold text-amber-900 underline">${ui("قائمة التوريد", "Restock")}</button></div>${lowStockItems.slice(0, 4).map(item => `<div class="flex items-center justify-between bg-white/80 px-3 py-2 rounded-xl text-xs"><span class="font-bold text-slate-800">${item.name}</span><span class="font-mono font-bold text-rose-600">${item.qty} pcs</span></div>`).join("")}</div>` : ""}<div class="grid grid-cols-2 gap-3">${can("canManageInventory") ? `<button type="button" onclick="openProductModal()" class="p-3.5 rounded-2xl bg-indigo-600 text-white font-bold text-xs">+ ${t("addItem")}</button>` : ""}${can("canManageStaff") ? `<button type="button" onclick="openAddStaffModal()" class="${can("canManageInventory") ? "" : "col-span-2"} p-3.5 rounded-2xl bg-slate-900 text-white font-bold text-xs">+ ${t("addStaff")}</button>` : ""}</div>`;
@@ -551,7 +560,7 @@ function renderLogsSection() {
 
 function renderStaffAndTasksOwner() {
   const members = getScopedMembers(), staffLimit = getStaffLimitByPlan(state.meta || {}), staffCount = getStaffCount();
-  const branchFilter = isStoreOwner() && Object.keys(state.branches || {}).length > 0
+  const branchFilter = isStoreOwner()
     ? `<select onchange="window.setBranchFilter(this.value)" class="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-bold">${getBranchOptionsHtml(state.selectedBranchFilter, true, isArLang())}</select>`
     : "";
   return `<div class="bg-white rounded-3xl p-4 border border-slate-100 space-y-3"><div class="flex items-center justify-between gap-2 flex-wrap"><div><h3 class="font-extrabold text-xs">${t("navStaff")} (${members.length})</h3><p class="text-[10px] text-slate-500">${ui("حد الموظفين", "Staff limit")}: ${staffLimit >= 9999 ? "∞" : `${staffCount} / ${staffLimit}`}${isBranchManager() ? ` • ${getBranchName(getMyBranchId())}` : ""}</p></div><div class="flex items-center gap-1.5 flex-wrap">${branchFilter}${can("canManageSettings") ? `<button type="button" onclick="openBranchesModal()" class="px-3 py-1.5 rounded-xl bg-amber-500 text-white text-xs font-bold">${ui("الفروع", "Branches")}</button><button type="button" onclick="openGeoFenceModal()" class="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold">GPS</button>` : ""}${can("canViewPayroll") ? `<button type="button" onclick="openExportPayrollModal()" class="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold">CSV</button>` : ""}${can("canManageStaff") ? `<button type="button" onclick="openAddStaffModal()" class="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-bold">+ ${t("addStaff")}</button>` : ""}</div></div><div class="space-y-2">${members.map(m => { const isOwnerRow = m.role === "owner", sum = computeTimesheetSummary(state.attendance[m.uid] || {}), safeName = (m.name || "").replace(/'/g, "\\'"), roleBadge = m.role === "branch_manager" ? ` • ${ui("مدير فرع", "Branch Mgr")}` : ""; return `<div class="p-3 rounded-2xl bg-slate-50 border border-slate-100 flex items-center justify-between gap-2"><div class="min-w-0"><p class="font-bold text-xs text-slate-900 truncate">${m.name}<span class="text-indigo-600">${roleBadge}</span></p><p class="text-[11px] text-slate-500 font-mono">${getBranchName(m.branchId)} • ${isOwnerRow ? t("ownerRole") : `${t("totalLabel")}: ${formatHM(sum.netWorkedSec)}`}</p></div><div class="flex items-center gap-1.5">${!isOwnerRow && can("canViewPayroll") ? `<button type="button" onclick="openStaffSalaryCalcModal('${m.uid}', '${safeName}')" class="px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white text-[11px] font-bold">${t("salaryBtn")}</button>` : ""}${!isOwnerRow && can("canViewTimesheets") ? `<button type="button" onclick="openTimesheetModal('${m.uid}', '${safeName}')" class="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-[11px] font-bold">${t("navTimesheets")}</button>` : ""}${!isOwnerRow && can("canManageStaff") ? `<button type="button" onclick="openEditStaffModal('${m.uid}')" class="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 text-[11px] font-bold">${t("editTask")}</button>` : ""}</div></div>`; }).join("")}</div></div>`;
@@ -566,6 +575,9 @@ window.openBranchesModal = function() {
   if (!can("canManageSettings")) return showToast(t("noPermission"), "error");
   const list = Object.entries(state.branches || {});
   const allMembers = Object.values(state.members || {}).filter(m => m.role !== "owner");
+  const mainCount = allMembers.filter(m => !(m.branchId || "")).length;
+  const mainName = getMainBranchName();
+  const encodedMainName = encodeURIComponent(mainName);
 
   openModal(ui("إدارة الفروع", "Branches"), `
     <div class="space-y-3 text-xs">
@@ -574,28 +586,48 @@ window.openBranchesModal = function() {
         <button type="submit" class="px-4 py-2 rounded-xl bg-indigo-600 text-white font-bold">${ui("إضافة", "Add")}</button>
       </form>
       <div class="space-y-2 max-h-80 overflow-y-auto">
-        ${list.length ? list.map(([id, b]) => {
+        <div class="p-3 rounded-2xl bg-indigo-50/70 border border-indigo-200 flex items-center justify-between gap-2 cursor-pointer" onclick="openBranchStaff('')">
+          <div class="min-w-0">
+            <p class="font-extrabold text-slate-900 truncate">${escapeSupportHtml(mainName)}</p>
+            <p class="text-[10px] text-slate-600 font-mono">${ui("عدد الموظفين", "Staff")}: ${mainCount} • MAIN</p>
+          </div>
+          <button type="button" onclick="event.stopPropagation(); renameMainBranch('${encodedMainName}')" class="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 text-[11px] font-bold shrink-0">${ui("تعديل", "Edit")}</button>
+        </div>
+        ${list.map(([id, b]) => {
           const count = allMembers.filter(m => (m.branchId || "") === id).length;
           const encodedName = encodeURIComponent(b.name || id);
           return `
-            <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
-              <div class="flex items-center justify-between gap-2">
-                <div class="min-w-0">
-                  <p class="font-extrabold text-slate-900 truncate">${escapeSupportHtml(b.name || id)}</p>
-                  <p class="text-[10px] text-slate-500 font-mono">${ui("عدد الموظفين", "Staff")}: ${count} • ${id}</p>
-                </div>
-                <div class="flex items-center gap-1.5 shrink-0">
-                  <button type="button" onclick="openBranchStaff('${id}')" class="px-2.5 py-1.5 rounded-xl bg-indigo-600 text-white text-[11px] font-bold">${ui("الموظفين", "Staff")}</button>
-                  <button type="button" onclick="renameBranch('${id}', '${encodedName}')" class="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 text-[11px] font-bold">${ui("تعديل", "Edit")}</button>
-                  <button type="button" onclick="deleteBranch('${id}', '${encodedName}')" class="px-2.5 py-1.5 rounded-xl bg-rose-50 text-rose-600 border border-rose-200 text-[11px] font-bold">${ui("حذف", "Delete")}</button>
-                </div>
+            <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2 cursor-pointer hover:bg-slate-100/80 transition" onclick="openBranchStaff('${id}')">
+              <div class="min-w-0">
+                <p class="font-extrabold text-slate-900 truncate">${escapeSupportHtml(b.name || id)}</p>
+                <p class="text-[10px] text-slate-500 font-mono">${ui("عدد الموظفين", "Staff")}: ${count} • ${id}</p>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0" onclick="event.stopPropagation()">
+                <button type="button" onclick="renameBranch('${id}', '${encodedName}')" class="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 text-[11px] font-bold">${ui("تعديل", "Edit")}</button>
+                <button type="button" onclick="deleteBranch('${id}', '${encodedName}')" class="px-2.5 py-1.5 rounded-xl bg-rose-50 text-rose-600 border border-rose-200 text-[11px] font-bold">${ui("حذف", "Delete")}</button>
               </div>
             </div>
           `;
-        }).join("") : `<p class="text-slate-400 text-center py-3">${ui("لا توجد فروع بعد", "No branches yet")}</p>`}
+        }).join("")}
       </div>
     </div>
   `);
+};
+
+window.renameMainBranch = async function(encodedOldName = "") {
+  if (!can("canManageSettings")) return showToast(t("noPermission"), "error");
+  const oldName = decodeURIComponent(encodedOldName || "");
+  const newName = (prompt(ui("أدخل الاسم الجديد للفرع الرئيسي:", "Enter new main branch name:"), oldName) || "").trim();
+  if (!newName || newName === oldName) return;
+  setLoading(true);
+  try {
+    await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { mainBranchName: newName, updatedAt: Date.now() }));
+    state.meta = { ...(state.meta || {}), mainBranchName: newName };
+    await writeAuditLog("main_branch_rename", newName, `${oldName} -> ${newName}`);
+    showToast(t("savedToast"), "success");
+    window.openBranchesModal();
+    window.renderApp();
+  } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
 };
 
 window.addBranch = async function(e) {
@@ -616,7 +648,7 @@ window.addBranch = async function(e) {
 };
 
 window.openBranchStaff = function(branchId) {
-  state.selectedBranchFilter = branchId;
+  window.setBranchFilter(branchId || "");
   state.activeTab = "staff";
   closeModal();
   window.renderApp();
@@ -641,7 +673,7 @@ window.renameBranch = async function(branchId, encodedOldName = "") {
 window.deleteBranch = async function(branchId, encodedBranchName = "") {
   if (!can("canManageSettings")) return showToast(t("noPermission"), "error");
   const branchName = decodeURIComponent(encodedBranchName || branchId);
-  if (!confirm(ui(`هل تريد حذف "${branchName}"؟ سيتم نقل موظفي هذا الفرع إلى (بدون فرع).`, `Delete "${branchName}"? Staff will be unassigned.`))) return;
+  if (!confirm(ui(`هل تريد حذف "${branchName}"؟ سيتم نقل موظفي هذا الفرع إلى (${getMainBranchName()}).`, `Delete "${branchName}"? Staff will move to main branch.`))) return;
   setLoading(true);
   try {
     const memberOps = Object.values(state.members || {})
@@ -654,7 +686,7 @@ window.deleteBranch = async function(branchId, encodedBranchName = "") {
     const nextBranches = { ...(state.branches || {}) };
     delete nextBranches[branchId];
     state.branches = nextBranches;
-    if (state.selectedBranchFilter === branchId) state.selectedBranchFilter = "all";
+    if (state.selectedBranchFilter === branchId) window.setBranchFilter("all");
     await writeAuditLog("branch_delete", branchName, branchId);
     showToast(t("deletedToast"), "info");
     window.openBranchesModal();
