@@ -32,6 +32,15 @@ function parseTimeToMinutes(hhmm) {
   return h * 60 + m;
 }
 
+function getShiftDurationHours(shiftStart = "09:00", shiftEnd = "17:00") {
+  const startMin = parseTimeToMinutes(shiftStart);
+  const endMin = parseTimeToMinutes(shiftEnd);
+  if (startMin === null || endMin === null) return 8;
+  let diffMin = endMin - startMin;
+  if (diffMin <= 0) diffMin += 24 * 60;
+  return Math.max(0.5, Number((diffMin / 60).toFixed(2)));
+}
+
 function getLocalDateKey(ts = Date.now()) {
   const d = new Date(ts);
   const y = d.getFullYear();
@@ -182,6 +191,8 @@ export function createTasksLeaveModule(ctx) {
           const name = r.memberName || state.members?.[r.uid]?.name || t("staffRole");
           const isEarly = r.type === "early_leave";
           const modeLabel = r.mode === "annual" ? tr("annualShort") : tr("monthlyShort");
+          const memberShiftStart = r.shiftStart || state.members?.[r.uid]?.shiftStart || "09:00";
+          const memberShiftEnd = r.shiftEnd || state.members?.[r.uid]?.shiftEnd || "17:00";
           return `
             <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200/70 space-y-2 text-xs">
               <div class="flex items-start justify-between gap-2">
@@ -194,7 +205,7 @@ export function createTasksLeaveModule(ctx) {
                     }
                   </p>
                   ${isEarly
-                    ? `<p class="text-[11px] font-mono text-slate-600 mt-0.5" dir="ltr">${escapeAttr(r.exitDate || r.fromDate)} • ${escapeAttr(tr("exitTimeLabel"))}: ${escapeAttr(r.requestedExitTime || "")} (${escapeAttr(tr("shiftEndLabel"))}: ${escapeAttr(r.shiftEnd || "17:00")})</p>`
+                    ? `<p class="text-[11px] font-mono text-slate-600 mt-0.5" dir="ltr">${escapeAttr(r.exitDate || r.fromDate)} • ${escapeAttr(tr("exitTimeLabel"))}: ${escapeAttr(r.requestedExitTime || "")} (${escapeAttr(memberShiftStart)} → ${escapeAttr(memberShiftEnd)})</p>`
                     : `<p class="text-[11px] font-mono text-slate-500 mt-0.5" dir="ltr">${escapeAttr(r.fromDate)} → ${escapeAttr(r.toDate)}</p>`
                   }
                   ${r.reason ? `<p class="text-[11px] text-slate-600 mt-0.5">${escapeAttr(r.reason)}</p>` : ""}
@@ -280,13 +291,14 @@ export function createTasksLeaveModule(ctx) {
     window.openEarlyLeaveRequestModal = function() {
       const member = state.profile || {};
       const today = getLocalDateKey();
+      const shiftStart = member.shiftStart || "09:00";
       const shiftEnd = member.shiftEnd || "17:00";
       const defaultTime = getLocalTimeHHMM();
       openModal(tr("requestEarlyLeave"), `
         <form onsubmit="submitEarlyLeaveRequest(event)" class="space-y-3 text-xs">
           <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 flex items-center justify-between text-[11px]">
             <span class="text-slate-600 font-bold">${escapeAttr(tr("shiftEndLabel"))}:</span>
-            <b class="font-mono text-slate-900" dir="ltr">${escapeAttr(shiftEnd)}</b>
+            <b class="font-mono text-slate-900" dir="ltr">${escapeAttr(shiftStart)} → ${escapeAttr(shiftEnd)}</b>
           </div>
           <div class="grid grid-cols-2 gap-2.5">
             <div>
@@ -314,6 +326,7 @@ export function createTasksLeaveModule(ctx) {
       const exitDate = document.getElementById("early-leave-date")?.value || "";
       const exitTime = document.getElementById("early-leave-time")?.value || "";
       const reason = document.getElementById("early-leave-reason")?.value?.trim() || "";
+      const shiftStart = state.profile?.shiftStart || "09:00";
       const shiftEnd = state.profile?.shiftEnd || "17:00";
 
       const today = getLocalDateKey();
@@ -346,6 +359,7 @@ export function createTasksLeaveModule(ctx) {
           fromDate: exitDate,
           toDate: exitDate,
           requestedExitTime: exitTime,
+          shiftStart,
           shiftEnd,
           earlyLeavePolicy: state.profile.earlyLeavePolicy === "half_day" ? "half_day" : "proportional",
           mode: "annual",
@@ -425,9 +439,25 @@ export function createTasksLeaveModule(ctx) {
           days = 0.5;
         } else {
           const exitMin = parseTimeToMinutes(reqObj.requestedExitTime);
-          const endMin = parseTimeToMinutes(reqObj.shiftEnd || member.shiftEnd || "17:00");
-          const diffHours = (exitMin !== null && endMin !== null && endMin > exitMin) ? (endMin - exitMin) / 60 : 0;
-          days = Number(Math.min(1, Math.max(0, diffHours / 8)).toFixed(2));
+          const shiftStart = reqObj.shiftStart || member.shiftStart || "09:00";
+          const shiftEnd = reqObj.shiftEnd || member.shiftEnd || "17:00";
+          const startMin = parseTimeToMinutes(shiftStart);
+          const endMin = parseTimeToMinutes(shiftEnd);
+          const shiftHours = getShiftDurationHours(shiftStart, shiftEnd);
+
+          let missingMinutes = 0;
+          if (exitMin !== null && startMin !== null && endMin !== null) {
+            if (endMin > startMin) {
+              missingMinutes = Math.max(0, Math.min(endMin, endMin) - Math.max(startMin, exitMin));
+            } else {
+              // شفت يعبر منتصف الليل
+              const adjustedEnd = endMin + 24 * 60;
+              const adjustedExit = exitMin < startMin ? exitMin + 24 * 60 : exitMin;
+              missingMinutes = Math.max(0, adjustedEnd - adjustedExit);
+            }
+          }
+          const diffHours = missingMinutes / 60;
+          days = Number(Math.min(1, Math.max(0, diffHours / shiftHours)).toFixed(2));
         }
       }
 
