@@ -400,7 +400,22 @@ window.openModal = function(title, htmlContent) {
   lucide.createIcons();
 };
 window.closeModal = function() { stopBarcodeScanner(); const backdrop = document.getElementById("modal-backdrop"); backdrop.classList.add("hidden"); backdrop.classList.remove("flex"); };
-window.openLegalModal = type => openModal(type === "privacy" ? t("privacyPolicy") : t("termsOfUse"), `<p class="text-xs leading-6 text-slate-600">${type === "privacy" ? ui("البيانات محفوظة لكل متجر بشكل مستقل عبر Firebase.", "Store data is isolated per tenant in Firebase.") : ui("يرجى استخدام النظام بمسؤولية.", "Please use the platform responsibly.")}</p>`);
+window.openLegalModal = type => {
+  const isPrivacy = type === "privacy";
+  const url = isPrivacy ? "privacy.html" : "terms.html";
+  openModal(
+    isPrivacy ? t("privacyPolicy") : t("termsOfUse"),
+    `<div class="space-y-3 text-xs leading-6 text-slate-600">
+      <p>${isPrivacy
+        ? ui("نجمع بيانات الحساب والتشغيل (الحضور، العطل، المهام، المخزون، وإعدادات الأجور) لعزل بيانات كل متجر عبر Firebase، ولا نبيع البيانات لأطراف ثالثة لأغراض إعلانية. الأذونات الاختيارية (الموقع، الكاميرا، الإشعارات) تُستخدم فقط عند تفعيلها.", "We collect account and operational data (attendance, leave, tasks, inventory, and payroll settings) to isolate each store workspace in Firebase, without selling data to third parties. Optional permissions (location, camera, notifications) are used only when enabled.")
+        : ui("تُدار الحسابات والصلاحيات بمسؤولية الإدارة، ويُحظر إساءة الاستخدام أو التلاعب بالسجلات. تخضع الباقات للخطة المعتمدة، وعند تفعيل الشراء داخل التطبيق على iOS تُدار الفوترة عبر Apple ID. تقارير الرواتب أداة مساعدة تتطلب مراجعة محاسبية.", "Accounts and permissions are managed by store admins; abuse or record tampering is prohibited. Plans follow the active subscription, and iOS In-App Purchases are billed via Apple ID. Payroll reports are assistive and require accounting review.")}</p>
+      <div class="grid grid-cols-2 gap-2 pt-1">
+        <a href="${url}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center justify-center py-2.5 px-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold">${ui("فتح الصفحة الكاملة", "Open Full Page")}</a>
+        <button type="button" onclick="closeModal(); openContactModal();" class="inline-flex items-center justify-center py-2.5 px-3 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold">${t("contactUs")}</button>
+      </div>
+    </div>`
+  );
+};
 
 window.openContactModal = async function() {
   const user = auth.currentUser || state.user;
