@@ -181,9 +181,16 @@ export function computeDaySummary(entries = [], refDateKey = null) {
     if (workStart !== null && now > workStart) grossWorkedSec += Math.floor((now - workStart) / 1000);
     if (breakStart !== null && now > breakStart) breakSec += Math.floor((now - breakStart) / 1000);
   }
-  const firstInEntry = sorted.find(e => e.type === "in") || sorted[0] || null;
-  const outEntries = sorted.filter(e => e.type === "out");
-  const lastOutEntry = outEntries.length ? outEntries[outEntries.length - 1] : null;
+  const realEntries = sorted.filter(e => !e.synthetic);
+  const firstInEntry =
+    realEntries.find(e => e.type === "in") ||
+    realEntries[0] ||
+    sorted.find(e => e.type === "in") ||
+    sorted[0] ||
+    null;
+  const realOuts = realEntries.filter(e => e.type === "out");
+  const allOuts = sorted.filter(e => e.type === "out");
+  const lastOutEntry = realOuts.length ? realOuts[realOuts.length - 1] : (allOuts.length ? allOuts[allOuts.length - 1] : null);
   return { entries: sorted, firstIn: firstInEntry?.ts || null, lastOut: lastOutEntry?.ts || null, grossWorkedSec, breakSec, netWorkedSec: grossWorkedSec, workedSec: grossWorkedSec, breaksList, status, breakStart };
 }
 export function computeTimesheetSummary(att = {}) {
