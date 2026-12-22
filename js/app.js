@@ -560,18 +560,39 @@ function renderSettingsSection(canManageCfg) {
 window.openBranchesModal = function() {
   if (!can("canManageSettings")) return showToast(t("noPermission"), "error");
   const list = Object.entries(state.branches || {});
+  const allMembers = Object.values(state.members || {}).filter(m => m.role !== "owner");
+
   openModal(ui("إدارة الفروع", "Branches"), `
     <div class="space-y-3 text-xs">
       <form onsubmit="addBranch(event)" class="flex gap-2">
         <input type="text" id="new-branch-name" required placeholder="${ui("اسم الفرع (مثلاً: فرع إربد)", "Branch name...")}" class="flex-1 px-3 py-2 rounded-xl border border-slate-200 text-sm" />
         <button type="submit" class="px-4 py-2 rounded-xl bg-indigo-600 text-white font-bold">${ui("إضافة", "Add")}</button>
       </form>
-      <div class="space-y-1.5">
-        ${list.length ? list.map(([id, b]) => `<div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between"><span class="font-bold">${escapeSupportHtml(b.name || id)}</span><span class="font-mono text-[10px] text-slate-400">${id}</span></div>`).join("") : `<p class="text-slate-400 text-center py-3">${ui("لا توجد فروع بعد", "No branches yet")}</p>`}
+      <div class="space-y-2 max-h-80 overflow-y-auto">
+        ${list.length ? list.map(([id, b]) => {
+          const count = allMembers.filter(m => (m.branchId || "") === id).length;
+          const safeName = (b.name || id).replace(/'/g, "\\'").replace(/"/g, "&quot;");
+          return `
+            <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <p class="font-extrabold text-slate-900 truncate">${escapeSupportHtml(b.name || id)}</p>
+                  <p class="text-[10px] text-slate-500 font-mono">${ui("عدد الموظفين", "Staff")}: ${count} • ${id}</p>
+                </div>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <button type="button" onclick="openBranchStaff('${id}')" class="px-2.5 py-1.5 rounded-xl bg-indigo-600 text-white text-[11px] font-bold">${ui("الموظفين", "Staff")}</button>
+                  <button type="button" onclick="renameBranch('${id}', '${safeName}')" class="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 text-[11px] font-bold">${ui("تعديل", "Edit")}</button>
+                  <button type="button" onclick="deleteBranch('${id}', '${safeName}')" class="px-2.5 py-1.5 rounded-xl bg-rose-50 text-rose-600 border border-rose-200 text-[11px] font-bold">${ui("حذف", "Delete")}</button>
+                </div>
+              </div>
+            </div>
+          `;
+        }).join("") : `<p class="text-slate-400 text-center py-3">${ui("لا توجد فروع بعد", "No branches yet")}</p>`}
       </div>
     </div>
   `);
 };
+
 window.addBranch = async function(e) {
   e.preventDefault();
   if (!can("canManageSettings")) return;
@@ -580,9 +601,55 @@ window.addBranch = async function(e) {
   setLoading(true);
   try {
     const newRef = push(ref(db, `commercial_stores/${state.storeId}/branches`));
-    await withTimeout(set(newRef, { id: newRef.key, name, createdAt: Date.now() }));
+    const branchObj = { id: newRef.key, name, createdAt: Date.now() };
+    await withTimeout(set(newRef, branchObj));
+    state.branches = { ...(state.branches || {}), [newRef.key]: branchObj };
     await writeAuditLog("branch_add", name, newRef.key);
     showToast(t("savedToast"), "success");
+    window.openBranchesModal();
+  } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
+};
+
+window.openBranchStaff = function(branchId) {
+  state.selectedBranchFilter = branchId;
+  state.activeTab = "staff";
+  closeModal();
+  renderApp();
+};
+
+window.renameBranch = async function(branchId, oldName = "") {
+  if (!can("canManageSettings")) return showToast(t("noPermission"), "error");
+  const newName = (prompt(ui("أدخل الاسم الجديد للفرع:", "Enter new branch name:"), oldName) || "").trim();
+  if (!newName || newName === oldName) return;
+  setLoading(true);
+  try {
+    await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/branches/${branchId}`), { name: newName, updatedAt: Date.now() }));
+    if (state.branches?.[branchId]) state.branches[branchId] = { ...state.branches[branchId], name: newName };
+    await writeAuditLog("branch_rename", newName, `${oldName} -> ${newName}`);
+    showToast(t("savedToast"), "success");
+    window.openBranchesModal();
+  } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
+};
+
+window.deleteBranch = async function(branchId, branchName = "") {
+  if (!can("canManageSettings")) return showToast(t("noPermission"), "error");
+  if (!confirm(ui(`هل تريد حذف "${branchName}"؟ سيتم نقل موظفي هذا الفرع إلى (بدون فرع).`, `Delete "${branchName}"? Staff will be unassigned.`))) return;
+  setLoading(true);
+  try {
+    const updates = {};
+    Object.values(state.members || {}).forEach(m => {
+      if ((m.branchId || "") === branchId) {
+        updates[`commercial_stores/${state.storeId}/members/${m.uid}/branchId`] = "";
+      }
+    });
+    updates[`commercial_stores/${state.storeId}/branches/${branchId}`] = null;
+    await withTimeout(update(ref(db), updates));
+    const nextBranches = { ...(state.branches || {}) };
+    delete nextBranches[branchId];
+    state.branches = nextBranches;
+    if (state.selectedBranchFilter === branchId) state.selectedBranchFilter = "all";
+    await writeAuditLog("branch_delete", branchName, branchId);
+    showToast(t("deletedToast"), "info");
     window.openBranchesModal();
   } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
 };
