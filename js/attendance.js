@@ -76,7 +76,89 @@ export function groupEntriesByDate(att = {}) {
   for (const e of entries) { const k = getDateKeyFromTs(e.ts); (grouped[k] ||= []).push(e); }
   return grouped;
 }
-export function computeDaySummary(entries = []) {
+export function getDayStartEndMs(dateKey) {
+  const [y, m, d] = String(dateKey || "").split("-").map(Number);
+  const start = new Date(y, (m || 1) - 1, d || 1, 0, 0, 0, 0).getTime();
+  const end = new Date(y, (m || 1) - 1, d || 1, 23, 59, 59, 999).getTime();
+  return { start, end };
+}
+export function getEffectiveEntriesForDate(att = {}, dateKey) {
+  const { start, end } = getDayStartEndMs(dateKey);
+  const all = Object.entries(att.entries || {})
+    .map(([id, v]) => ({ id, ...v, ts: Number(v.ts || 0) }))
+    .filter(e => e.ts > 0)
+    .sort((a, b) => a.ts - b.ts);
+
+  let carryStatus = "off";
+  let carrySource = null;
+  const dayEntries = [];
+
+  for (const e of all) {
+    if (e.ts < start) {
+      if (e.type === "in") { carryStatus = "working"; carrySource = e; }
+      else if (e.type === "break") { carryStatus = "break"; carrySource = e; }
+      else if (e.type === "out") { carryStatus = "off"; carrySource = null; }
+      continue;
+    }
+    if (e.ts <= end) {
+      dayEntries.push(e);
+    }
+  }
+
+  if (carryStatus !== "off") {
+    if (dayEntries.length > 0) {
+      const first = dayEntries[0];
+      if (first.type === "out" || first.type === "break") {
+        dayEntries.unshift({
+          id: `midnight_in_${dateKey}`,
+          type: "in",
+          ts: start,
+          location: carrySource?.location || "",
+          note: "carry_from_prev_day",
+          synthetic: true
+        });
+        if (carryStatus === "break" && first.type === "out") {
+          dayEntries.splice(1, 0, {
+            id: `midnight_break_${dateKey}`,
+            type: "break",
+            ts: start + 1,
+            location: carrySource?.location || "",
+            note: "carry_break_from_prev_day",
+            synthetic: true
+          });
+        }
+      }
+    } else if (dateKey === getDateKeyFromTs(Date.now())) {
+      dayEntries.push({
+        id: `midnight_in_${dateKey}`,
+        type: "in",
+        ts: start,
+        location: carrySource?.location || "",
+        note: "carry_from_prev_day",
+        synthetic: true
+      });
+    }
+  }
+
+  const nextDayStart = end + 1;
+  const hasNextDayEntry = all.some(e => e.ts >= nextDayStart);
+  if (hasNextDayEntry) {
+    const sim = computeDaySummary(dayEntries);
+    if (sim.status === "working" || sim.status === "break") {
+      dayEntries.push({
+        id: `midnight_out_${dateKey}`,
+        type: "out",
+        ts: end,
+        location: carrySource?.location || "",
+        note: "split_at_midnight",
+        synthetic: true
+      });
+    }
+  }
+
+  return dayEntries;
+}
+export function computeDaySummary(entries = [], refDateKey = null) {
   const sorted = [...entries].sort((a, b) => Number(a.ts) - Number(b.ts));
   let grossWorkedSec = 0, breakSec = 0, workStart = null, breakStart = null, status = "off";
   const breaksList = [];
@@ -94,7 +176,8 @@ export function computeDaySummary(entries = []) {
     }
   }
   const now = Date.now();
-  if ((sorted[0] ? getDateKeyFromTs(sorted[0].ts) : getDateKeyFromTs(now)) === getDateKeyFromTs(now)) {
+  const targetKey = refDateKey || (sorted[0] ? getDateKeyFromTs(sorted[0].ts) : getDateKeyFromTs(now));
+  if (targetKey === getDateKeyFromTs(now)) {
     if (workStart !== null && now > workStart) grossWorkedSec += Math.floor((now - workStart) / 1000);
     if (breakStart !== null && now > breakStart) breakSec += Math.floor((now - breakStart) / 1000);
   }
@@ -220,12 +303,12 @@ export function calcMemberPayrollForRange(member, att = {}, startMs, endMs, over
   const overtimeMode = normalizeOvertimeMode(options.overtimeMode || options.storeMeta?.overtimeMode || member?.overtimeMode);
   const dailyCapHours = Math.max(1, Number(options.dailyStandardHours ?? options.storeMeta?.dailyStandardHours ?? 8));
 
-  const attendedDays = Object.keys(byDay).filter(dk => computeDaySummary(byDay[dk]).grossWorkedSec > 0).length;
+  const attendedDays = Object.keys(byDay).filter(dk => computeDaySummary(byDay[dk], dk).grossWorkedSec > 0).length;
   let regularHours = 0, overtimeHours = 0;
   if (workedHours > 0) {
     if (overtimeMode === "daily") {
       for (const dk of Object.keys(byDay)) {
-        const daySec = computeDaySummary(byDay[dk]).grossWorkedSec;
+        const daySec = computeDaySummary(byDay[dk], dk).grossWorkedSec;
         const dayH = daySec / 3600;
         regularHours += Math.min(dayH, dailyCapHours);
         overtimeHours += Math.max(0, dayH - dailyCapHours);
@@ -285,14 +368,13 @@ export function createAttendanceModule(ctx) {
     const uid = state.profile?.uid;
     if (!uid) return { text: "00:00:00", mode: t("timerStopped"), status: "off" };
     const att = state.attendance[uid] || {};
-    const grouped = groupEntriesByDate(att);
     const now = Date.now(), todayKey = getDateKeyFromTs(now), activeDate = state.selectedShiftDate || todayKey;
-    const dayEntries = grouped[activeDate] || [], daySum = computeDaySummary(dayEntries);
+    const dayEntries = getEffectiveEntriesForDate(att, activeDate), daySum = computeDaySummary(dayEntries, activeDate);
     let displayTimerSec = daySum.netWorkedSec, timerModeLabel = t("timerDailyTotal");
     if (activeDate === todayKey) {
       if (att.status === "off") { displayTimerSec = 0; timerModeLabel = t("timerStopped"); }
       else if (att.status === "break") { displayTimerSec = Math.max(0, Math.floor((now - Number(att.breakCycleResetAt || att.currentBreakStart || daySum.breakStart || now)) / 1000)); timerModeLabel = t("timerBreakSession"); }
-      else { displayTimerSec = computeDaySummary(dayEntries.filter(e => e.ts >= Number(att.cycleResetAt || 0))).grossWorkedSec; timerModeLabel = t("timerWorkSession"); }
+      else { displayTimerSec = computeDaySummary(dayEntries.filter(e => e.ts >= Number(att.cycleResetAt || 0)), activeDate).grossWorkedSec; timerModeLabel = t("timerWorkSession"); }
     }
     return { text: formatHMS(displayTimerSec), mode: timerModeLabel, status: att.status || "off" };
   }
@@ -308,10 +390,11 @@ export function createAttendanceModule(ctx) {
 
   function renderEmployeeShiftTab() {
     const uid = state.profile?.uid; if (!uid || isStoreOwner()) return "";
-    const att = state.attendance[uid] || {}, grouped = groupEntriesByDate(att);
+    const att = state.attendance[uid] || {};
     const now = Date.now(), todayKey = getDateKeyFromTs(now), lastWeekKeys = getLastNDaysKeys(7), activeDate = state.selectedShiftDate || todayKey;
-    const dayEntries = grouped[activeDate] || [], daySum = computeDaySummary(dayEntries), timerSnap = getShiftTimerSnapshot();
-    const punct = evaluatePunctuality(state.profile, daySum.firstIn, activeDate, t), list = [...dayEntries].reverse();
+    const dayEntries = getEffectiveEntriesForDate(att, activeDate), daySum = computeDaySummary(dayEntries, activeDate), timerSnap = getShiftTimerSnapshot();
+    const punct = evaluatePunctuality(state.profile, daySum.firstIn, activeDate, t);
+    const list = [...dayEntries].filter(e => !e.synthetic).reverse();
     const showAllEntries = Boolean(state.shiftEntriesExpanded);
     const visibleList = showAllEntries ? list : list.slice(0, 3);
     const shiftButtonsHtml = att.status === "working"
@@ -341,7 +424,7 @@ export function createAttendanceModule(ctx) {
           </div>
         </div>
         <div id="last-7-days-strip" onscroll="window.__setShiftStrip(this.scrollLeft, 900)" ontouchstart="window.__setShiftStrip(this.scrollLeft, 1500)" ontouchend="window.__setShiftStrip(this.scrollLeft, 900)" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
-          ${lastWeekKeys.map(dk => { const isSelected = dk === activeDate, dSum = computeDaySummary(grouped[dk] || []); return `<button type="button" onclick="window.__setShiftStrip(document.getElementById('last-7-days-strip')?.scrollLeft || 0, 0); selectShiftDate('${dk}');" class="px-3 py-2 rounded-2xl text-start shrink-0 border transition min-w-[84px] ${isSelected ? "bg-indigo-600 text-white border-indigo-600" : "bg-slate-50 text-slate-700 border-slate-200 hover:border-indigo-300"}"><span class="block text-[10px] font-mono font-bold ${isSelected ? "text-indigo-100" : "text-slate-500"}">${dk === todayKey ? t("todayLabel") : dk.slice(5)}</span><span class="block text-[11px] font-mono font-extrabold mt-0.5 ${isSelected ? "text-white" : dSum.netWorkedSec > 0 ? "text-emerald-700" : "text-slate-400"}">${dSum.netWorkedSec > 0 ? formatHM(dSum.netWorkedSec) : "—"}</span></button>`; }).join("")}
+          ${lastWeekKeys.map(dk => { const isSelected = dk === activeDate, dSum = computeDaySummary(getEffectiveEntriesForDate(att, dk), dk); return `<button type="button" onclick="window.__setShiftStrip(document.getElementById('last-7-days-strip')?.scrollLeft || 0, 0); selectShiftDate('${dk}');" class="px-3 py-2 rounded-2xl text-start shrink-0 border transition min-w-[84px] ${isSelected ? "bg-indigo-600 text-white border-indigo-600" : "bg-slate-50 text-slate-700 border-slate-200 hover:border-indigo-300"}"><span class="block text-[10px] font-mono font-bold ${isSelected ? "text-indigo-100" : "text-slate-500"}">${dk === todayKey ? t("todayLabel") : dk.slice(5)}</span><span class="block text-[11px] font-mono font-extrabold mt-0.5 ${isSelected ? "text-white" : dSum.netWorkedSec > 0 ? "text-emerald-700" : "text-slate-400"}">${dSum.netWorkedSec > 0 ? formatHM(dSum.netWorkedSec) : "—"}</span></button>`; }).join("")}
         </div>
         ${visibleList.length === 0 ? `<p class="text-xs text-slate-400 text-center py-3">${t("noData")}</p>` : `<div class="space-y-2">${visibleList.map(e => `<div class="w-full p-3 rounded-2xl bg-slate-50 border border-slate-100 flex items-center justify-between text-start"><div><b class="text-xs font-mono text-slate-900">${formatTimeAMPM(e.ts)}</b><span class="ms-2 px-2 py-0.5 rounded-full text-[10px] font-bold bg-white border border-slate-200 text-slate-700">${e.type.toUpperCase()}${e.earlyLeave ? " • " + t("earlyLeaveTag") : ""}</span><p class="text-[11px] text-slate-500 mt-0.5">${e.location || ""} ${e.note ? "• " + e.note : ""}</p></div></div>`).join("")}</div>`}
       </div>
@@ -379,13 +462,16 @@ export function createAttendanceModule(ctx) {
       const att = state.attendance[m.uid] || {}, grouped = groupEntriesByDate(att);
       let sum, subLine = t("didNotClockIn"), punctBadge = "", isEmpty = false, isOngoing = false;
       if (state.timesheetViewMode === "monthly") {
-        const monthEntries = Object.entries(grouped).filter(([dk]) => dk.startsWith(monthKey)).flatMap(([, arr]) => arr);
-        sum = computeDaySummary(monthEntries);
-        if (monthEntries.length) subLine = t("monthlyEntriesCount", { count: monthEntries.length, month: monthKey });
+        const monthKeys = Object.keys(grouped).filter(dk => dk.startsWith(monthKey));
+        const monthEffective = monthKeys.flatMap(dk => getEffectiveEntriesForDate(att, dk));
+        sum = computeDaySummary(monthEffective);
+        if (monthEffective.length) subLine = t("monthlyEntriesCount", { count: monthEffective.filter(e => !e.synthetic).length, month: monthKey });
         else { subLine = t("noMonthAttendance"); isEmpty = true; }
       } else {
-        const dayEntries = grouped[activeDate] || []; sum = computeDaySummary(dayEntries);
-        if (dayEntries.length > 0) {
+        const dayEntries = getEffectiveEntriesForDate(att, activeDate);
+        const realEntries = dayEntries.filter(e => !e.synthetic);
+        sum = computeDaySummary(dayEntries, activeDate);
+        if (realEntries.length > 0 || dayEntries.length > 0) {
           const ongoing = t("ongoingLabel");
           isOngoing = att.status === "working" || !sum.lastOut;
           subLine = `${formatTime24(sum.firstIn)} - ${att.status === "working" ? ongoing : (sum.lastOut ? formatTime24(sum.lastOut) : ongoing)}`;
@@ -401,7 +487,7 @@ export function createAttendanceModule(ctx) {
       const subColor = isEmpty ? "text-slate-400" : isOngoing ? "text-emerald-600 font-bold" : "text-slate-500";
       return `<button type="button" onclick="openTimesheetModal('${m.uid}', '${safeName}')" class="w-full py-3 px-2 flex items-center justify-between gap-3 text-start hover:bg-slate-50 rounded-2xl transition border-b border-slate-100 last:border-b-0"><div class="flex items-center gap-3 min-w-0"><div class="w-10 h-10 rounded-full border border-slate-200 bg-slate-50 text-slate-500 font-bold text-sm flex items-center justify-center shrink-0">${(m.name || "?").trim().charAt(0).toUpperCase()}</div><div class="min-w-0"><p class="text-sm font-bold text-slate-900 truncate">${m.name}${punctBadge}</p><p class="text-[11px] ${subColor} font-mono truncate">${subLine}</p></div></div><div class="flex items-center gap-2 shrink-0"><div class="text-end font-mono"><span class="text-xs font-extrabold text-slate-800 block">${sum.netWorkedSec > 0 ? formatHM(sum.netWorkedSec) : ""}</span>${sum.breakSec > 0 ? `<span class="text-[10px] text-amber-600 block">B: ${formatHM(sum.breakSec)}</span>` : ""}</div><i data-lucide="chevron-left" class="w-4 h-4 text-slate-400"></i></div></button>`;
     }).join("");
-    return `<div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm space-y-3"><div class="flex items-center justify-between gap-2"><div><h3 class="text-base font-extrabold text-slate-900">${t("navTimesheets")}</h3><input type="month" value="${monthKey}" onchange="setTimesheetMonth(this.value)" class="mt-0.5 text-xs font-bold text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1 font-mono" dir="ltr" /></div><div class="flex items-center gap-1.5"><button type="button" onclick="openFullShiftCalendarModal('${monthKey}', null)" class="px-2.5 py-2 rounded-2xl bg-slate-900 text-white hover:bg-slate-800 text-xs font-bold flex items-center gap-1"><i data-lucide="calendar-days" class="w-4 h-4"></i><span>${t("calendarLabel")}</span></button>${can("canViewPayroll") ? `<button type="button" onclick="openExportPayrollModal()" class="p-2.5 rounded-2xl bg-slate-100 text-slate-700 hover:bg-slate-200" title="CSV"><i data-lucide="download" class="w-4 h-4"></i></button>` : ""}</div></div><div class="grid grid-cols-2 rounded-xl border border-amber-500/70 overflow-hidden text-xs font-extrabold"><button type="button" onclick="setTimesheetViewMode('daily')" class="py-2 ${state.timesheetViewMode === "daily" ? "bg-amber-50/80 text-amber-700" : "bg-white text-slate-500"}">${t("dailyView")}</button><button type="button" onclick="setTimesheetViewMode('monthly')" class="py-2 border-s border-amber-500/70 ${state.timesheetViewMode === "monthly" ? "bg-amber-50/80 text-amber-700" : "bg-white text-slate-500"}">${t("monthlyView")}</button></div>${state.timesheetViewMode === "daily" ? `<div class="grid grid-cols-7 gap-1 text-center pt-1" dir="ltr">${weekDays.map(d => { const selected = d.key === activeDate, dayNetSec = Object.values(state.members || {}).filter(m => m.role !== "owner").reduce((acc, m) => acc + computeDaySummary(groupEntriesByDate(state.attendance[m.uid] || {})[d.key] || []).netWorkedSec, 0); return `<button type="button" onclick="selectShiftDate('${d.key}')" class="py-1.5 px-0.5 rounded-2xl flex flex-col items-center gap-0.5 transition ${selected ? "bg-slate-800 text-white" : "hover:bg-slate-100 text-slate-700"}"><span class="text-[10px] font-bold ${selected ? "text-slate-300" : "text-slate-400"}">${d.label}</span><span class="text-xs font-extrabold">${d.dayNum}</span><span class="text-[8px] font-mono ${selected ? "text-emerald-300" : dayNetSec > 0 ? "text-emerald-700" : "text-slate-300"}">${dayNetSec > 0 ? formatHM(dayNetSec) : "—"}</span></button>`; }).join("")}</div>` : ""}<div class="grid grid-cols-3 gap-2 text-center font-mono text-[11px]"><div class="p-2 rounded-2xl bg-indigo-50/70 border border-indigo-100"><span class="text-indigo-600 block text-[10px]">${t("grossLabel")}</span><b>${formatHM(totalGrossSec)}</b></div><div class="p-2 rounded-2xl bg-amber-50/70 border border-amber-100"><span class="text-amber-700 block text-[10px]">${t("breaksLabel")}</span><b>${formatHM(totalBreakSec)}</b></div><div class="p-2 rounded-2xl bg-emerald-50 border border-emerald-100"><span class="text-emerald-700 block text-[10px]">${t("totalLabel")}</span><b>${formatHM(totalNetSec)}</b></div></div><input type="text" value="${state.timesheetSearch}" oninput="setTimesheetSearch(this.value)" placeholder="${t("searchMemberPlaceholder")}" class="w-full px-3.5 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs" /><div class="divide-y divide-slate-100">${rowsHtml || `<p class="text-xs text-slate-400 text-center py-6">${t("noData")}</p>`}</div></div>`;
+    return `<div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm space-y-3"><div class="flex items-center justify-between gap-2"><div><h3 class="text-base font-extrabold text-slate-900">${t("navTimesheets")}</h3><input type="month" value="${monthKey}" onchange="setTimesheetMonth(this.value)" class="mt-0.5 text-xs font-bold text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1 font-mono" dir="ltr" /></div><div class="flex items-center gap-1.5"><button type="button" onclick="openFullShiftCalendarModal('${monthKey}', null)" class="px-2.5 py-2 rounded-2xl bg-slate-900 text-white hover:bg-slate-800 text-xs font-bold flex items-center gap-1"><i data-lucide="calendar-days" class="w-4 h-4"></i><span>${t("calendarLabel")}</span></button>${can("canViewPayroll") ? `<button type="button" onclick="openExportPayrollModal()" class="p-2.5 rounded-2xl bg-slate-100 text-slate-700 hover:bg-slate-200" title="CSV"><i data-lucide="download" class="w-4 h-4"></i></button>` : ""}</div></div><div class="grid grid-cols-2 rounded-xl border border-amber-500/70 overflow-hidden text-xs font-extrabold"><button type="button" onclick="setTimesheetViewMode('daily')" class="py-2 ${state.timesheetViewMode === "daily" ? "bg-amber-50/80 text-amber-700" : "bg-white text-slate-500"}">${t("dailyView")}</button><button type="button" onclick="setTimesheetViewMode('monthly')" class="py-2 border-s border-amber-500/70 ${state.timesheetViewMode === "monthly" ? "bg-amber-50/80 text-amber-700" : "bg-white text-slate-500"}">${t("monthlyView")}</button></div>${state.timesheetViewMode === "daily" ? `<div class="grid grid-cols-7 gap-1 text-center pt-1" dir="ltr">${weekDays.map(d => { const selected = d.key === activeDate, dayNetSec = Object.values(state.members || {}).filter(m => m.role !== "owner").reduce((acc, m) => acc + computeDaySummary(getEffectiveEntriesForDate(state.attendance[m.uid] || {}, d.key), d.key).netWorkedSec, 0); return `<button type="button" onclick="selectShiftDate('${d.key}')" class="py-1.5 px-0.5 rounded-2xl flex flex-col items-center gap-0.5 transition ${selected ? "bg-slate-800 text-white" : "hover:bg-slate-100 text-slate-700"}"><span class="text-[10px] font-bold ${selected ? "text-slate-300" : "text-slate-400"}">${d.label}</span><span class="text-xs font-extrabold">${d.dayNum}</span><span class="text-[8px] font-mono ${selected ? "text-emerald-300" : dayNetSec > 0 ? "text-emerald-700" : "text-slate-300"}">${dayNetSec > 0 ? formatHM(dayNetSec) : "—"}</span></button>`; }).join("")}</div>` : ""}<div class="grid grid-cols-3 gap-2 text-center font-mono text-[11px]"><div class="p-2 rounded-2xl bg-indigo-50/70 border border-indigo-100"><span class="text-indigo-600 block text-[10px]">${t("grossLabel")}</span><b>${formatHM(totalGrossSec)}</b></div><div class="p-2 rounded-2xl bg-amber-50/70 border border-amber-100"><span class="text-amber-700 block text-[10px]">${t("breaksLabel")}</span><b>${formatHM(totalBreakSec)}</b></div><div class="p-2 rounded-2xl bg-emerald-50 border border-emerald-100"><span class="text-emerald-700 block text-[10px]">${t("totalLabel")}</span><b>${formatHM(totalNetSec)}</b></div></div><input type="text" value="${state.timesheetSearch}" oninput="setTimesheetSearch(this.value)" placeholder="${t("searchMemberPlaceholder")}" class="w-full px-3.5 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs" /><div class="divide-y divide-slate-100">${rowsHtml || `<p class="text-xs text-slate-400 text-center py-6">${t("noData")}</p>`}</div></div>`;
   }
 
   function renderTimesheetsTabOwner() {
@@ -457,8 +543,8 @@ export function createAttendanceModule(ctx) {
       const member = state.members?.[uid] || state.profile || {};
       const policy = normalizeEarlyLeavePolicy(member.earlyLeavePolicy ?? state.meta?.earlyLeavePolicy);
       const userAtt = state.attendance?.[uid] || {};
-      const todayEntries = groupEntriesByDate(userAtt)[todayKey] || [];
-      const daySum = computeDaySummary([...todayEntries, { type: "out", ts: now, earlyLeave: true, note: reason }]);
+      const todayEntries = getEffectiveEntriesForDate(userAtt, todayKey);
+      const daySum = computeDaySummary([...todayEntries, { type: "out", ts: now, earlyLeave: true, note: reason }], todayKey);
       const workedHours = (daySum.netWorkedSec || 0) / 3600;
       const STANDARD_DAY_HOURS = 8;
       const missingHours = Math.max(0, STANDARD_DAY_HOURS - workedHours);
@@ -539,10 +625,12 @@ export function createAttendanceModule(ctx) {
       if (!uid && !isTeamMode) return;
       const now = Date.now(), todayKey = getDateKeyFromTs(now), activeMonth = monthKey || state.timesheetMonth || todayKey.slice(0, 7);
       state.timesheetMonth = activeMonth;
-      const cells = getMonthCalendarCells(activeMonth), weekHeaders = ["S", "M", "T", "W", "T", "F", "S"], memberGrouped = uid ? groupEntriesByDate(state.attendance[uid] || {}) : null;
+      const cells = getMonthCalendarCells(activeMonth), weekHeaders = ["S", "M", "T", "W", "T", "F", "S"];
       const member = uid ? (state.members?.[uid] || state.profile || {}) : null;
       const offDaysSet = new Set(uid ? getEffectiveOffDays(member, state.meta || {}) : normalizeOffDays(state.meta?.weeklyOffDays));
-      const getDayNetSec = (dk) => uid ? computeDaySummary(memberGrouped[dk] || []).netWorkedSec : Object.values(state.members || {}).filter(m => m.role !== "owner").reduce((sum, m) => sum + computeDaySummary(groupEntriesByDate(state.attendance[m.uid] || {})[dk] || []).netWorkedSec, 0);
+      const getDayNetSec = (dk) => uid
+        ? computeDaySummary(getEffectiveEntriesForDate(state.attendance[uid] || {}, dk), dk).netWorkedSec
+        : Object.values(state.members || {}).filter(m => m.role !== "owner").reduce((sum, m) => sum + computeDaySummary(getEffectiveEntriesForDate(state.attendance[m.uid] || {}, dk), dk).netWorkedSec, 0);
       const monthTotalSec = cells.filter(Boolean).reduce((acc, cell) => acc + getDayNetSec(cell.key), 0);
       const staffFilterHtml = can("canViewTimesheets") ? `<select onchange="openFullShiftCalendarModal('${activeMonth}', this.value || null)" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold"><option value="" ${!uid ? "selected" : ""}>${t("allStaffTotal")}</option>${Object.values(state.members || {}).filter(m => m.role !== "owner").map(m => `<option value="${m.uid}" ${uid === m.uid ? "selected" : ""}>${m.name}</option>`).join("")}</select>` : "";
       openModal(`${t("calendarLabel")} — ${activeMonth}`, `<div class="space-y-3 text-xs">${staffFilterHtml}<div class="flex items-center justify-between gap-2 bg-slate-50 p-3 rounded-2xl border border-slate-100"><input type="month" value="${activeMonth}" onchange="openFullShiftCalendarModal(this.value, ${uid ? `'${uid}'` : "null"})" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-mono font-bold" dir="ltr" /><div class="text-end font-mono"><span class="text-[10px] text-slate-500 block">${t("monthNetTotal")}</span><b class="text-emerald-700">${formatHM(monthTotalSec)}</b></div></div><div class="grid grid-cols-7 gap-1 text-center text-[10px] font-bold text-slate-400">${weekHeaders.map(h => `<div class="py-1">${h}</div>`).join("")}</div><div class="grid grid-cols-7 gap-1.5">${cells.map(cell => { if (!cell) return `<div class="h-14 rounded-xl bg-slate-50/40"></div>`; const netSec = getDayNetSec(cell.key), hasWork = netSec > 0, isToday = cell.key === todayKey, isSelected = cell.key === state.selectedShiftDate, isOff = offDaysSet.has(new Date(`${cell.key}T12:00:00`).getDay()); return `<button type="button" onclick="closeModal(); selectShiftDate('${cell.key}', ${uid ? `'${uid}'` : "null"});" class="h-14 rounded-xl border p-1 flex flex-col items-center justify-between transition ${isSelected ? "bg-indigo-600 text-white border-indigo-600" : isToday ? "bg-indigo-50 text-indigo-900 border-indigo-300" : hasWork ? "bg-emerald-50/70 text-slate-900 border-emerald-200 hover:border-emerald-400" : isOff ? "bg-amber-50/80 text-amber-800 border-amber-200" : "bg-white text-slate-500 border-slate-100 hover:border-slate-300"}"><span class="text-[11px] font-extrabold font-mono">${cell.day}</span><span class="text-[9px] font-mono font-bold leading-tight ${isSelected ? "text-indigo-100" : hasWork ? "text-emerald-700" : isOff ? "text-amber-700" : "text-slate-300"}">${hasWork ? formatHM(netSec) : (isOff ? t("offDayLabel") : "—")}</span></button>`; }).join("")}</div></div>`);
@@ -550,8 +638,10 @@ export function createAttendanceModule(ctx) {
     window.openShiftDateModal = function(dateKey, targetUid = null, memberName = "") {
       const uid = targetUid || state.profile?.uid; if (!uid) return;
       const member = state.members?.[uid] || state.profile || {}, displayName = memberName || member.name || "";
-      const dayEntries = groupEntriesByDate(state.attendance[uid] || {})[dateKey] || [], daySum = computeDaySummary(dayEntries), punct = evaluatePunctuality(member, daySum.firstIn, dateKey, t);
-      openModal(`${dateKey}${displayName ? " — " + displayName : ""}`, `<div class="space-y-3 text-xs">${punct.status !== "none" ? `<div class="p-2.5 rounded-xl ${punct.status === "late" ? "bg-rose-50 text-rose-700 border border-rose-200" : "bg-emerald-50 text-emerald-700 border border-emerald-200"} font-bold">${t("shiftLabel")} (${member.shiftStart || "09:00"}): ${punct.label}</div>` : ""}<div class="grid grid-cols-2 gap-2.5 font-mono"><div class="p-3 rounded-2xl bg-slate-50 border border-slate-100"><span class="text-slate-400 block text-[11px]">${t("firstInLabel")}</span><b>${formatTimeAMPM(daySum.firstIn)}</b></div><div class="p-3 rounded-2xl bg-slate-50 border border-slate-100"><span class="text-slate-400 block text-[11px]">${t("lastOutLabel")}</span><b>${formatTimeAMPM(daySum.lastOut)}</b></div><div class="p-3 rounded-2xl bg-indigo-50/70 border border-indigo-100"><span class="text-indigo-700 block text-[11px]">${t("grossLabel")}</span><b class="text-indigo-900">${formatHMS(daySum.grossWorkedSec)}</b></div><div class="p-3 rounded-2xl bg-amber-50/70 border border-amber-100"><span class="text-amber-700 block text-[11px]">${t("breaksLabel")}</span><b class="text-amber-900">${formatHMS(daySum.breakSec)}</b></div><div class="col-span-2 p-3 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-between"><span class="text-emerald-800 font-bold">${t("totalLabel")}</span><b class="text-emerald-900 text-sm">${formatHMS(daySum.netWorkedSec)}</b></div></div><div class="space-y-1.5"><p class="font-extrabold text-slate-800">${t("breaksLabel")}</p>${daySum.breaksList.length === 0 ? `<p class="text-slate-400 text-[11px]">${t("noData")}</p>` : daySum.breaksList.map(b => `<div class="p-2.5 rounded-xl bg-amber-50/50 border border-amber-100 font-mono flex justify-between"><span>${formatTimeAMPM(b.start)}</span><span>→</span><span>${b.end ? formatTimeAMPM(b.end) : t("ongoingLabel")}</span></div>`).join("")}</div><div class="space-y-1.5"><p class="font-extrabold text-slate-800">${t("timeEntriesTitle")} (${dayEntries.length})</p>${dayEntries.length === 0 ? `<p class="text-slate-400 text-[11px]">${t("noData")}</p>` : [...dayEntries].reverse().map(e => `<div class="p-2.5 rounded-xl bg-slate-50 border border-slate-100 flex justify-between items-center"><span class="font-mono font-bold">${formatTimeAMPM(e.ts)}</span><span class="px-2 py-0.5 rounded-full bg-white border text-[10px] font-bold">${e.type.toUpperCase()}${e.earlyLeave ? " • " + t("earlyLeaveTag") : ""}</span></div>`).join("")}</div></div>`);
+      const dayEntries = getEffectiveEntriesForDate(state.attendance[uid] || {}, dateKey);
+      const visibleEntries = dayEntries.filter(e => !e.synthetic);
+      const daySum = computeDaySummary(dayEntries, dateKey), punct = evaluatePunctuality(member, daySum.firstIn, dateKey, t);
+      openModal(`${dateKey}${displayName ? " — " + displayName : ""}`, `<div class="space-y-3 text-xs">${punct.status !== "none" ? `<div class="p-2.5 rounded-xl ${punct.status === "late" ? "bg-rose-50 text-rose-700 border border-rose-200" : "bg-emerald-50 text-emerald-700 border border-emerald-200"} font-bold">${t("shiftLabel")} (${member.shiftStart || "09:00"}): ${punct.label}</div>` : ""}<div class="grid grid-cols-2 gap-2.5 font-mono"><div class="p-3 rounded-2xl bg-slate-50 border border-slate-100"><span class="text-slate-400 block text-[11px]">${t("firstInLabel")}</span><b>${formatTimeAMPM(daySum.firstIn)}</b></div><div class="p-3 rounded-2xl bg-slate-50 border border-slate-100"><span class="text-slate-400 block text-[11px]">${t("lastOutLabel")}</span><b>${formatTimeAMPM(daySum.lastOut)}</b></div><div class="p-3 rounded-2xl bg-indigo-50/70 border border-indigo-100"><span class="text-indigo-700 block text-[11px]">${t("grossLabel")}</span><b class="text-indigo-900">${formatHMS(daySum.grossWorkedSec)}</b></div><div class="p-3 rounded-2xl bg-amber-50/70 border border-amber-100"><span class="text-amber-700 block text-[11px]">${t("breaksLabel")}</span><b class="text-amber-900">${formatHMS(daySum.breakSec)}</b></div><div class="col-span-2 p-3 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-between"><span class="text-emerald-800 font-bold">${t("totalLabel")}</span><b class="text-emerald-900 text-sm">${formatHMS(daySum.netWorkedSec)}</b></div></div><div class="space-y-1.5"><p class="font-extrabold text-slate-800">${t("breaksLabel")}</p>${daySum.breaksList.length === 0 ? `<p class="text-slate-400 text-[11px]">${t("noData")}</p>` : daySum.breaksList.map(b => `<div class="p-2.5 rounded-xl bg-amber-50/50 border border-amber-100 font-mono flex justify-between"><span>${formatTimeAMPM(b.start)}</span><span>→</span><span>${b.end ? formatTimeAMPM(b.end) : t("ongoingLabel")}</span></div>`).join("")}</div><div class="space-y-1.5"><p class="font-extrabold text-slate-800">${t("timeEntriesTitle")} (${visibleEntries.length})</p>${visibleEntries.length === 0 ? `<p class="text-slate-400 text-[11px]">${t("noData")}</p>` : [...visibleEntries].reverse().map(e => `<div class="p-2.5 rounded-xl bg-slate-50 border border-slate-100 flex justify-between items-center"><span class="font-mono font-bold">${formatTimeAMPM(e.ts)}</span><span class="px-2 py-0.5 rounded-full bg-white border text-[10px] font-bold">${e.type.toUpperCase()}${e.earlyLeave ? " • " + t("earlyLeaveTag") : ""}</span></div>`).join("")}</div></div>`);
     };
     window.openTimesheetModal = function(uid, memberName = "") {
       if (state.members?.[uid]?.role === "owner") return;
@@ -564,21 +654,23 @@ export function createAttendanceModule(ctx) {
 
       const att = state.attendance[uid] || {};
       const activeDate = state.selectedShiftDate || getDateKeyFromTs(Date.now());
-      const grouped = groupEntriesByDate(att);
-      const dayEntries = grouped[activeDate] || [];
-      const sum = computeDaySummary(dayEntries);
+      const dayEntries = getEffectiveEntriesForDate(att, activeDate);
+      const sum = computeDaySummary(dayEntries, activeDate);
       const regularSec = Math.min(sum.netWorkedSec, 8 * 3600);
       const overtimeSec = Math.max(0, sum.netWorkedSec - 8 * 3600);
 
-      const entriesWithDuration = dayEntries.map((e, idx) => {
-        const next = dayEntries[idx + 1];
-        let durationSec = 0;
-        if (e.type === "in" && next) durationSec = Math.max(0, Math.floor((next.ts - e.ts) / 1000));
-        else if (e.type === "in" && !next && activeDate === getDateKeyFromTs(Date.now())) {
-          durationSec = Math.max(0, Math.floor((Date.now() - e.ts) / 1000));
-        }
-        return { ...e, durationSec };
-      }).reverse();
+      const entriesWithDuration = dayEntries
+        .map((e, idx) => {
+          const next = dayEntries[idx + 1];
+          let durationSec = 0;
+          if (e.type === "in" && next) durationSec = Math.max(0, Math.floor((next.ts - e.ts) / 1000));
+          else if (e.type === "in" && !next && activeDate === getDateKeyFromTs(Date.now())) {
+            durationSec = Math.max(0, Math.floor((Date.now() - e.ts) / 1000));
+          }
+          return { ...e, durationSec };
+        })
+        .filter(e => !e.synthetic)
+        .reverse();
 
       const headerActions = `
         <div class="flex items-center gap-1.5 shrink-0">
@@ -662,7 +754,7 @@ export function createAttendanceModule(ctx) {
           <div class="space-y-1 pt-2 border-t border-slate-100">
             <div class="flex items-center justify-between pb-1">
               <h4 class="text-sm font-extrabold text-slate-900">${t("timeEntriesTitle")}</h4>
-              <span class="text-[11px] font-mono text-slate-400">${dayEntries.length}</span>
+              <span class="text-[11px] font-mono text-slate-400">${entriesWithDuration.length}</span>
             </div>
             <div class="divide-y divide-slate-100">${entriesRowsHtml}</div>
           </div>
