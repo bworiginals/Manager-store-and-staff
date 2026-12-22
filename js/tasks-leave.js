@@ -22,45 +22,77 @@ export function getLeaveInfo(member = {}) {
   };
 }
 
+function parseTimeToMinutes(hhmm) {
+  if (!hhmm || typeof hhmm !== "string") return null;
+  const parts = hhmm.split(":");
+  if (parts.length < 2) return null;
+  const h = Number(parts[0]);
+  const m = Number(parts[1]);
+  if (!Number.isFinite(h) || !Number.isFinite(m) || h < 0 || h > 23 || m < 0 || m > 59) return null;
+  return h * 60 + m;
+}
+
+function getLocalDateKey(ts = Date.now()) {
+  const d = new Date(ts);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function getLocalTimeHHMM(ts = Date.now()) {
+  const d = new Date(ts);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
 const FALLBACK = {
-  leaveRequests: { ar: "طلبات العطل", en: "Leave Requests", tr: "İzin Talepleri", es: "Solicitudes de baja", fr: "Demandes de congé" },
-  leaveApproved: { ar: "مقبولة", en: "Approved", tr: "Onaylandı", es: "Aprobada", fr: "Approuvée" },
-  leaveRejected: { ar: "مرفوضة", en: "Rejected", tr: "Reddedildi", es: "Rechazada", fr: "Refusée" },
-  leavePending: { ar: "قيد الانتظار", en: "Pending", tr: "Beklemede", es: "Pendiente", fr: "En attente" },
-  annualShort: { ar: "سنوية", en: "Annual", tr: "Yıllık", es: "Anual", fr: "Annuel" },
-  monthlyShort: { ar: "شهرية", en: "Monthly", tr: "Aylık", es: "Mensual", fr: "Mensuel" },
-  dayUnit: { ar: "يوم", en: "d", tr: "gün", es: "d", fr: "j" },
-  leaveBalance: { ar: "رصيد العطل", en: "Leave Balance", tr: "İzin Bakiyesi", es: "Saldo de bajas", fr: "Solde de congés" },
-  remaining: { ar: "المتبقي", en: "Remaining", tr: "Kalan", es: "Restante", fr: "Restant" },
-  used: { ar: "مستخدم", en: "Used", tr: "Kullanılan", es: "Usado", fr: "Utilisé" },
-  requestLeave: { ar: "طلب عطلة", en: "Request Leave", tr: "İzin Talep Et", es: "Solicitar baja", fr: "Demander un congé" },
-  pendingReview: { ar: "بانتظار المراجعة", en: "pending", tr: "beklemede", es: "pendiente", fr: "en attente" },
-  noLeaveRequests: { ar: "لا توجد طلبات عطل حالياً", en: "No leave requests", tr: "İzin talebi yok", es: "Sin solicitudes", fr: "Aucune demande" },
-  approveDeduct: { ar: "اعتماد وخصم الرصيد", en: "Approve & Deduct", tr: "Onayla ve Düş", es: "Aprobar y descontar", fr: "Approuver et déduire" },
-  reject: { ar: "رفض", en: "Reject", tr: "Reddet", es: "Rechazar", fr: "Refuser" },
-  dailyRepeat: { ar: "يومي", en: "Daily", tr: "Günlük", es: "Diario", fr: "Quotidien" },
-  weeklyRepeat: { ar: "أسبوعي", en: "Weekly", tr: "Hebdomadaire", es: "Semanal", fr: "Hebdomadaire" },
-  onceRepeat: { ar: "مرة واحدة", en: "Once", tr: "Tek seferlik", es: "Una vez", fr: "Une fois" },
-  dueLabel: { ar: "استحقاق", en: "Due", tr: "Son tarih", es: "Vence", fr: "Échéance" },
-  fromDate: { ar: "من تاريخ", en: "From", tr: "Başlangıç", es: "Desde", fr: "Du" },
-  toDate: { ar: "إلى تاريخ", en: "To", tr: "Bitiş", es: "Hasta", fr: "Au" },
-  daysCount: { ar: "عدد الأيام", en: "Days", tr: "Gün sayısı", es: "Días", fr: "Jours" },
-  reason: { ar: "السبب", en: "Reason", tr: "Sebep", es: "Motivo", fr: "Motif" },
-  submitRequest: { ar: "إرسال الطلب", en: "Submit Request", tr: "Talep Gönder", es: "Enviar solicitud", fr: "Envoyer" },
-  leaveSubmitted: { ar: "تم إرسال طلب العطلة للإدارة", en: "Leave request submitted", tr: "İzin talebi gönderildi", es: "Solicitud enviada", fr: "Demande envoyée" },
-  leaveApprovedToast: { ar: "تم اعتماد العطلة وخصم الرصيد", en: "Leave approved", tr: "İzin onaylandı", es: "Baja aprobada", fr: "Congé approuvé" },
-  leaveRejectedToast: { ar: "تم رفض طلب العطلة", en: "Leave rejected", tr: "İzin reddedildi", es: "Baja rechazada", fr: "Congé refusé" },
-  confirmTaskDone: { ar: "تأكيد إنجاز المهمة", en: "Complete Task", tr: "Görevi Tamamla", es: "Completar tarea", fr: "Valider la tâche" },
-  proofNoteOptional: { ar: "ملاحظة إثبات (اختياري)", en: "Proof note (optional)", tr: "Kanıt notu (isteğe bağlı)", es: "Nota opcional", fr: "Note (optionnel)" },
-  assignTo: { ar: "إسناد إلى", en: "Assign to", tr: "Atanan kişi", es: "Asignar a", fr: "Assigner à" },
-  repeatLabel: { ar: "التكرار", en: "Repeat", tr: "Tekrar", es: "Repetir", fr: "Répétition" },
-  dueDateLabel: { ar: "موعد التسليم", en: "Due date", tr: "Teslim tarihi", es: "Fecha límite", fr: "Date limite" },
-  taskTitlePlaceholder: { ar: "عنوان المهمة...", en: "Task title...", tr: "Görev başlığı...", es: "Título...", fr: "Titre..." },
-  taskLabel: { ar: "المهمة", en: "Task", tr: "Görev", es: "Tarea", fr: "Tâche" },
-  taskCompletedToast: { ar: "تم تسجيل إنجاز المهمة", en: "Task completed", tr: "Görev tamamlandı", es: "Tarea completada", fr: "Tâche terminée" },
-  taskReopenedToast: { ar: "تمت إعادة فتح المهمة", en: "Task reopened", tr: "Görev yeniden açıldı", es: "Tarea reabierta", fr: "Tâche rouverte" },
-  invalidDateRange: { ar: "تاريخ النهاية يجب أن يكون بعد أو مساوياً لتاريخ البداية", en: "End date must be on or after start date", tr: "Bitiş tarihi başlangıçtan önce olamaz", es: "La fecha final debe ser igual o posterior", fr: "La date de fin doit être postérieure ou égale" },
-  invalidDaysCount: { ar: "أدخل عدد أيام صحيح أكبر من 0", en: "Enter a valid number of days greater than 0", tr: "0'dan büyük geçerli bir gün sayısı girin", es: "Ingrese un número de días válido", fr: "Entrez un nombre de jours valide" },
+  leaveRequests: { ar: "طلبات العطل والمغادرات", en: "Leave & Early Exit Requests" },
+  leaveApproved: { ar: "مقبولة", en: "Approved" },
+  leaveRejected: { ar: "مرفوضة", en: "Rejected" },
+  leavePending: { ar: "قيد الانتظار", en: "Pending" },
+  annualShort: { ar: "سنوية", en: "Annual" },
+  monthlyShort: { ar: "شهرية", en: "Monthly" },
+  dayUnit: { ar: "يوم", en: "d" },
+  leaveBalance: { ar: "رصيد العطل", en: "Leave Balance" },
+  remaining: { ar: "المتبقي", en: "Remaining" },
+  used: { ar: "مستخدم", en: "Used" },
+  requestLeave: { ar: "طلب عطلة", en: "Request Leave" },
+  requestEarlyLeave: { ar: "طلب مغادرة مبكرة", en: "Early Leave Request" },
+  earlyLeaveBadge: { ar: "مغادرة مبكرة", en: "Early Leave" },
+  exitDateLabel: { ar: "يوم الخروج", en: "Exit Date" },
+  exitTimeLabel: { ar: "وقت الخروج", en: "Exit Time" },
+  shiftEndLabel: { ar: "نهاية الدوام", en: "Shift End" },
+  pendingReview: { ar: "بانتظار المراجعة", en: "pending" },
+  noLeaveRequests: { ar: "لا توجد طلبات عطل أو مغادرات حالياً", en: "No requests" },
+  approveDeduct: { ar: "اعتماد وخصم الرصيد", en: "Approve & Deduct" },
+  reject: { ar: "رفض", en: "Reject" },
+  dailyRepeat: { ar: "يومي", en: "Daily" },
+  weeklyRepeat: { ar: "أسبوعي", en: "Weekly" },
+  onceRepeat: { ar: "مرة واحدة", en: "Once" },
+  dueLabel: { ar: "استحقاق", en: "Due" },
+  fromDate: { ar: "من تاريخ", en: "From" },
+  toDate: { ar: "إلى تاريخ", en: "To" },
+  daysCount: { ar: "عدد الأيام", en: "Days" },
+  reason: { ar: "السبب", en: "Reason" },
+  reasonOptional: { ar: "سبب اختياري...", en: "Optional reason..." },
+  submitRequest: { ar: "إرسال الطلب", en: "Submit Request" },
+  leaveSubmitted: { ar: "تم إرسال الطلب للإدارة", en: "Request submitted" },
+  leaveApprovedToast: { ar: "تم اعتماد الطلب وتحديث الرصيد", en: "Request approved" },
+  leaveRejectedToast: { ar: "تم رفض الطلب", en: "Request rejected" },
+  confirmTaskDone: { ar: "تأكيد إنجاز المهمة", en: "Complete Task" },
+  proofNoteOptional: { ar: "ملاحظة إثبات (اختياري)", en: "Proof note (optional)" },
+  assignTo: { ar: "إسناد إلى", en: "Assign to" },
+  repeatLabel: { ar: "التكرار", en: "Repeat" },
+  dueDateLabel: { ar: "موعد التسليم", en: "Due date" },
+  taskTitlePlaceholder: { ar: "عنوان المهمة...", en: "Task title..." },
+  taskLabel: { ar: "المهمة", en: "Task" },
+  taskCompletedToast: { ar: "تم تسجيل إنجاز المهمة", en: "Task completed" },
+  taskReopenedToast: { ar: "تمت إعادة فتح المهمة", en: "Task reopened" },
+  invalidDateRange: { ar: "تاريخ النهاية يجب أن يكون بعد أو مساوياً لتاريخ البداية", en: "Invalid date range" },
+  invalidDaysCount: { ar: "أدخل عدد أيام صحيح أكبر من 0", en: "Invalid days count" },
+  invalidExitDate: { ar: "لا يمكن اختيار يوم مغادرة في الماضي", en: "Exit date cannot be in the past" },
+  exitAfterShiftEnd: { ar: "وقت الخروج يجب أن يكون قبل نهاية الدوام المحددة", en: "Exit time must be before shift end" },
+  exitAlreadyPassed: { ar: "وقت الخروج المختار قد فات بالفعل", en: "Exit time has already passed" },
 };
 
 export function createTasksLeaveModule(ctx) {
@@ -99,25 +131,33 @@ export function createTasksLeaveModule(ctx) {
 
     return `
       <div class="bg-white rounded-3xl p-4 border border-slate-100 shadow-sm space-y-3">
-        <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center justify-between gap-2 flex-wrap">
           <div>
             <h3 class="text-xs font-extrabold text-slate-900">${escapeAttr(tr("leaveBalance"))} (${escapeAttr(modeLabel)})</h3>
             <p class="text-[11px] text-slate-500 mt-0.5">${escapeAttr(tr("remaining"))}: <b class="text-indigo-700">${info.remaining}</b> / <b>${info.allowance}</b> (${escapeAttr(tr("used"))}: ${info.used})</p>
           </div>
-          <button type="button" onclick="openLeaveRequestModal()" class="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shrink-0">${escapeAttr(tr("requestLeave"))}</button>
+          <div class="flex items-center gap-1.5">
+            <button type="button" onclick="openEarlyLeaveRequestModal()" class="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold shrink-0">${escapeAttr(tr("requestEarlyLeave"))}</button>
+            <button type="button" onclick="openLeaveRequestModal()" class="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shrink-0">${escapeAttr(tr("requestLeave"))}</button>
+          </div>
         </div>
         ${myReqs.length > 0 ? `
           <div class="space-y-1.5 pt-2 border-t border-slate-100">
-            ${myReqs.slice(0, 5).map(r => `
-              <div class="p-2.5 rounded-xl bg-slate-50 flex items-center justify-between gap-2 text-[11px]">
-                <div class="min-w-0">
-                  <span class="font-mono font-bold text-slate-800" dir="ltr">${escapeAttr(r.fromDate)} → ${escapeAttr(r.toDate)}</span>
-                  <span class="text-slate-500 ms-1">(${escapeAttr(r.days)} ${escapeAttr(tr("dayUnit"))})</span>
-                  ${r.reason ? `<p class="text-[10px] text-slate-400 truncate">${escapeAttr(r.reason)}</p>` : ""}
+            ${myReqs.slice(0, 6).map(r => {
+              const isEarly = r.type === "early_leave";
+              return `
+                <div class="p-2.5 rounded-xl bg-slate-50 flex items-center justify-between gap-2 text-[11px]">
+                  <div class="min-w-0">
+                    ${isEarly
+                      ? `<span class="font-bold text-amber-800">${escapeAttr(tr("earlyLeaveBadge"))}</span> • <span class="font-mono font-bold text-slate-800" dir="ltr">${escapeAttr(r.exitDate || r.fromDate)} • ${escapeAttr(r.requestedExitTime || "")}</span>`
+                      : `<span class="font-mono font-bold text-slate-800" dir="ltr">${escapeAttr(r.fromDate)} → ${escapeAttr(r.toDate)}</span><span class="text-slate-500 ms-1">(${escapeAttr(r.days)} ${escapeAttr(tr("dayUnit"))})</span>`
+                    }
+                    ${r.reason ? `<p class="text-[10px] text-slate-400 truncate">${escapeAttr(r.reason)}</p>` : ""}
+                  </div>
+                  ${renderStatusBadge(r.status)}
                 </div>
-                ${renderStatusBadge(r.status)}
-              </div>
-            `).join("")}
+              `;
+            }).join("")}
           </div>
         ` : ""}
       </div>
@@ -140,13 +180,23 @@ export function createTasksLeaveModule(ctx) {
         </div>
         ${reqs.length === 0 ? `<p class="text-xs text-slate-400 text-center py-3">${escapeAttr(tr("noLeaveRequests"))}</p>` : reqs.map(r => {
           const name = r.memberName || state.members?.[r.uid]?.name || t("staffRole");
+          const isEarly = r.type === "early_leave";
           const modeLabel = r.mode === "annual" ? tr("annualShort") : tr("monthlyShort");
           return `
             <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200/70 space-y-2 text-xs">
               <div class="flex items-start justify-between gap-2">
                 <div class="min-w-0">
-                  <p class="font-bold text-slate-900">${escapeAttr(name)} <span class="text-[10px] font-normal text-slate-500">• ${escapeAttr(r.days)} ${escapeAttr(tr("dayUnit"))} (${escapeAttr(modeLabel)})</span></p>
-                  <p class="text-[11px] font-mono text-slate-500 mt-0.5" dir="ltr">${escapeAttr(r.fromDate)} → ${escapeAttr(r.toDate)}</p>
+                  <p class="font-bold text-slate-900">
+                    ${escapeAttr(name)}
+                    ${isEarly
+                      ? `<span class="ms-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">${escapeAttr(tr("earlyLeaveBadge"))}</span>`
+                      : `<span class="text-[10px] font-normal text-slate-500">• ${escapeAttr(r.days)} ${escapeAttr(tr("dayUnit"))} (${escapeAttr(modeLabel)})</span>`
+                    }
+                  </p>
+                  ${isEarly
+                    ? `<p class="text-[11px] font-mono text-slate-600 mt-0.5" dir="ltr">${escapeAttr(r.exitDate || r.fromDate)} • ${escapeAttr(tr("exitTimeLabel"))}: ${escapeAttr(r.requestedExitTime || "")} (${escapeAttr(tr("shiftEndLabel"))}: ${escapeAttr(r.shiftEnd || "17:00")})</p>`
+                    : `<p class="text-[11px] font-mono text-slate-500 mt-0.5" dir="ltr">${escapeAttr(r.fromDate)} → ${escapeAttr(r.toDate)}</p>`
+                  }
                   ${r.reason ? `<p class="text-[11px] text-slate-600 mt-0.5">${escapeAttr(r.reason)}</p>` : ""}
                 </div>
                 ${renderStatusBadge(r.status)}
@@ -227,8 +277,91 @@ export function createTasksLeaveModule(ctx) {
   }
 
   function registerWindowHandlers() {
+    window.openEarlyLeaveRequestModal = function() {
+      const member = state.profile || {};
+      const today = getLocalDateKey();
+      const shiftEnd = member.shiftEnd || "17:00";
+      const defaultTime = getLocalTimeHHMM();
+      openModal(tr("requestEarlyLeave"), `
+        <form onsubmit="submitEarlyLeaveRequest(event)" class="space-y-3 text-xs">
+          <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 flex items-center justify-between text-[11px]">
+            <span class="text-slate-600 font-bold">${escapeAttr(tr("shiftEndLabel"))}:</span>
+            <b class="font-mono text-slate-900" dir="ltr">${escapeAttr(shiftEnd)}</b>
+          </div>
+          <div class="grid grid-cols-2 gap-2.5">
+            <div>
+              <label class="block font-bold mb-1">${escapeAttr(tr("exitDateLabel"))}</label>
+              <input type="date" id="early-leave-date" min="${today}" value="${today}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" />
+            </div>
+            <div>
+              <label class="block font-bold mb-1">${escapeAttr(tr("exitTimeLabel"))}</label>
+              <input type="time" id="early-leave-time" value="${escapeAttr(defaultTime)}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" />
+            </div>
+          </div>
+          <div>
+            <label class="block font-bold mb-1">${escapeAttr(tr("reason"))}</label>
+            <input type="text" id="early-leave-reason" required placeholder="${escapeAttr(tr("reasonOptional"))}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200" />
+          </div>
+          <button type="submit" class="w-full py-3 rounded-2xl bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-sm">${escapeAttr(tr("submitRequest"))}</button>
+        </form>
+      `);
+    };
+
+    window.submitEarlyLeaveRequest = async function(e) {
+      e.preventDefault();
+      const uid = state.profile?.uid;
+      if (!uid) return;
+      const exitDate = document.getElementById("early-leave-date")?.value || "";
+      const exitTime = document.getElementById("early-leave-time")?.value || "";
+      const reason = document.getElementById("early-leave-reason")?.value?.trim() || "";
+      const shiftEnd = state.profile?.shiftEnd || "17:00";
+
+      const today = getLocalDateKey();
+      if (!exitDate || exitDate < today) {
+        return showToast(tr("invalidExitDate"), "error");
+      }
+      const exitMin = parseTimeToMinutes(exitTime);
+      const endMin = parseTimeToMinutes(shiftEnd);
+      if (exitMin === null) {
+        return showToast(tr("exitAfterShiftEnd"), "error");
+      }
+      if (endMin !== null && exitMin >= endMin) {
+        return showToast(tr("exitAfterShiftEnd"), "error");
+      }
+      if (exitDate === today) {
+        const nowMin = parseTimeToMinutes(getLocalTimeHHMM());
+        if (nowMin !== null && exitMin < nowMin) {
+          return showToast(tr("exitAlreadyPassed"), "error");
+        }
+      }
+
+      setLoading(true);
+      try {
+        await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/leaveRequests`), {
+          uid,
+          memberName: state.profile.name || "",
+          branchId: state.profile.branchId || "",
+          type: "early_leave",
+          exitDate,
+          fromDate: exitDate,
+          toDate: exitDate,
+          requestedExitTime: exitTime,
+          shiftEnd,
+          earlyLeavePolicy: state.profile.earlyLeavePolicy === "half_day" ? "half_day" : "proportional",
+          mode: "annual",
+          days: 0,
+          reason,
+          status: "pending",
+          createdAt: Date.now()
+        }));
+        closeModal();
+        showToast(tr("leaveSubmitted"), "success");
+        ctx.renderApp?.();
+      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
+    };
+
     window.openLeaveRequestModal = function() {
-      const today = new Date().toISOString().slice(0, 10);
+      const today = getLocalDateKey();
       openModal(tr("requestLeave"), `
         <form onsubmit="submitLeaveRequest(event)" class="space-y-3 text-xs">
           <div class="grid grid-cols-2 gap-2.5">
@@ -261,6 +394,8 @@ export function createTasksLeaveModule(ctx) {
         await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/leaveRequests`), {
           uid,
           memberName: state.profile.name || "",
+          branchId: state.profile.branchId || "",
+          type: "leave",
           mode: info.mode,
           days,
           fromDate,
@@ -281,26 +416,42 @@ export function createTasksLeaveModule(ctx) {
       if (!reqObj || reqObj.status !== "pending") return;
       const member = state.members?.[reqObj.uid] || {};
       const info = getLeaveInfo(member);
-      const days = Math.max(0, Number(reqObj.days || 0));
+      let days = Math.max(0, Number(reqObj.days || 0));
+      const isEarly = reqObj.type === "early_leave";
+
+      if (isEarly && approve) {
+        const policy = reqObj.earlyLeavePolicy || member.earlyLeavePolicy || "proportional";
+        if (policy === "half_day") {
+          days = 0.5;
+        } else {
+          const exitMin = parseTimeToMinutes(reqObj.requestedExitTime);
+          const endMin = parseTimeToMinutes(reqObj.shiftEnd || member.shiftEnd || "17:00");
+          const diffHours = (exitMin !== null && endMin !== null && endMin > exitMin) ? (endMin - exitMin) / 60 : 0;
+          days = Number(Math.min(1, Math.max(0, diffHours / 8)).toFixed(2));
+        }
+      }
+
       setLoading(true);
       try {
         await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/leaveRequests/${reqId}`), {
           status: approve ? "approved" : "rejected",
+          deductedDays: approve ? days : 0,
           reviewedBy: state.profile.name,
           reviewedAt: Date.now()
         }));
-        if (approve) {
+        if (approve && days > 0) {
+          const deductFromAnnual = isEarly || reqObj.mode === "annual";
           const nextConfig = {
             mode: info.mode,
             monthlyAllowance: info.monthlyAllowance,
             annualAllowance: info.annualAllowance,
-            monthlyUsed: reqObj.mode === "monthly" ? Number((info.monthlyUsed + days).toFixed(2)) : info.monthlyUsed,
-            annualUsed: reqObj.mode === "annual" ? Number((info.annualUsed + days).toFixed(2)) : info.annualUsed
+            monthlyUsed: !deductFromAnnual ? Number((info.monthlyUsed + days).toFixed(2)) : info.monthlyUsed,
+            annualUsed: deductFromAnnual ? Number((info.annualUsed + days).toFixed(2)) : info.annualUsed
           };
           await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${reqObj.uid}`), { leaveConfig: nextConfig }));
           if (state.members?.[reqObj.uid]) state.members[reqObj.uid].leaveConfig = nextConfig;
         }
-        try { await writeAuditLog(approve ? "leave_approved" : "leave_rejected", reqObj.memberName || reqObj.uid, `${days}${tr("dayUnit")}`); } catch (_) {}
+        try { await writeAuditLog(approve ? (isEarly ? "early_leave_approved" : "leave_approved") : "leave_rejected", reqObj.memberName || reqObj.uid, `${days}${tr("dayUnit")}`); } catch (_) {}
         showToast(approve ? tr("leaveApprovedToast") : tr("leaveRejectedToast"), "success");
         ctx.renderApp?.();
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
@@ -326,7 +477,7 @@ export function createTasksLeaveModule(ctx) {
 
     window.openAssignTaskModal = function() {
       const staffOptions = Object.values(state.members || {}).filter(m => m.role !== "owner").map(m => `<option value="${escapeAttr(m.uid)}">${escapeAttr(m.name)}${m.jobTitle ? " (" + escapeAttr(m.jobTitle) + ")" : ""}</option>`).join("");
-      const today = new Date().toISOString().slice(0, 10);
+      const today = getLocalDateKey();
       openModal(t("assignTask"), `
         <form onsubmit="createTask(event)" class="space-y-3 text-xs">
           <input type="text" id="task-title" required placeholder="${escapeAttr(tr("taskTitlePlaceholder"))}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
