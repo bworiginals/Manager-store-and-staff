@@ -15,6 +15,42 @@ const FALLBACK_SUPPORT_CATEGORIES = [
   { id: "other", labelAr: "استفسار عام", labelEn: "General Inquiry" },
 ];
 
+const PLAN_CATALOG_FALLBACK = [
+  {
+    id: "starter",
+    nameAr: "فريق صغير",
+    nameEn: "Starter",
+    badgeAr: "أساسي",
+    badgeEn: "Starter",
+    staffLimit: 5,
+    branchLimit: 1,
+    featuresAr: ["فرع واحد", "حضور وانصراف وتايم شيت", "إجازات ومهام", "مخزون كامل وباركود"],
+    featuresEn: ["1 branch", "Attendance & timesheets", "Leave & tasks", "Full inventory & barcode"],
+  },
+  {
+    id: "growth",
+    nameAr: "فريق متوسط",
+    nameEn: "Growth",
+    badgeAr: "الأكثر شيوعاً",
+    badgeEn: "Popular",
+    staffLimit: 15,
+    branchLimit: 3,
+    featuresAr: ["حتى 3 فروع ومديرو فروع", "حساب الرواتب وتصدير CSV", "تقييد الموقع (GPS)", "سجل حركات كامل"],
+    featuresEn: ["Up to 3 branches & managers", "Payroll & CSV export", "GPS geofencing", "Full activity logs"],
+  },
+  {
+    id: "scale",
+    nameAr: "فريق كبير",
+    nameEn: "Scale",
+    badgeAr: "مؤسسات",
+    badgeEn: "Enterprise",
+    staffLimit: 9999,
+    branchLimit: 9999,
+    featuresAr: ["موظفون وفروع غير محدودة", "صلاحيات متقدمة", "سجل تدقيق ونسخ احتياطي", "دعم أولوية"],
+    featuresEn: ["Unlimited staff & branches", "Advanced RBAC", "Audit log & backups", "Priority support"],
+  },
+];
+
 const OFF_DAY_NAMES_AR = ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
 const OFF_DAY_NAMES_EN = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const BRANCH_FILTER_STORAGE_KEY = "almudeer_branch_filter";
@@ -322,7 +358,14 @@ window.setBranchFilter = function(val) {
   if (typeof window.renderApp === "function") window.renderApp();
 };
 
-const getStaffLimitByPlan = (meta = {}) => typeof meta.staffLimit === "number" ? meta.staffLimit : (meta.plan === "scale" || meta.plan === "enterprise") ? 9999 : (meta.plan === "growth" || meta.plan === "pro") ? 15 : 5;
+const getStaffLimitByPlan = (meta = {}) => {
+  if (typeof meta.staffLimit === "number") return meta.staffLimit;
+  const plan = String(meta.plan || "trial").toLowerCase();
+  if (plan === "scale" || plan === "enterprise") return 9999;
+  if (plan === "growth" || plan === "pro") return 15;
+  if (plan === "starter") return 5;
+  return 5;
+};
 const getStaffCount = () => Object.values(state.members || {}).filter(m => m.role !== "owner").length;
 const withTimeout = (promise, ms = 25000) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(t("timeoutError"))), ms))]);
 const formatErr = (err, fallback = "") => `${err?.code ? `[${err.code}] ` : ""}${err?.message || fallback || ui("حدث خطأ", "Error")}`;
@@ -562,7 +605,7 @@ window.handleCreateStore = async function(e) {
     const cred = await withTimeout(createUserWithEmailAndPassword(auth, document.getElementById("reg-email").value.trim(), document.getElementById("reg-password").value), 25000);
     const uid = cred.user.uid, storeId = generateStoreId(), now = Date.now(), storeName = document.getElementById("reg-store-name").value.trim(), ownerName = document.getElementById("reg-owner-name").value.trim(), currency = document.getElementById("reg-currency").value;
     await withTimeout(set(ref(db, `commercial_stores/${storeId}/members/${uid}`), { uid, name: ownerName, jobTitle: t("ownerRole"), email: cred.user.email, role: "owner", branchId: "", status: "active", canAccessInventory: true, permissions: buildPermissionsPreset("full_manager", true), shiftStart: "09:00", shiftEnd: "17:00", graceMinutes: 10, createdAt: now }), 25000);
-    await withTimeout(set(ref(db, `commercial_stores/${storeId}/meta`), { storeId, storeName, currency, ownerUid: uid, plan: "trial", staffLimit: 5, billingStatus: "trialing", trialEndsAt: now + 14 * 86400000, weeklyOffDays: [5], createdAt: now }), 25000);
+    await withTimeout(set(ref(db, `commercial_stores/${storeId}/meta`), { storeId, storeName, currency, ownerUid: uid, plan: "trial", staffLimit: 5, branchLimit: 1, billingStatus: "trialing", trialEndsAt: now + 14 * 86400000, weeklyOffDays: [5], createdAt: now }), 25000);
     localStorage.setItem("almudeer_store_id", storeId); state.storeId = storeId; state.user = cred.user; await bootWorkspace(uid, storeId);
   } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
 };
@@ -682,12 +725,114 @@ window.openStockValueModal = () => { const items = Object.values(state.inventory
 window.openActiveStaffModal = () => { const members = getScopedMembers(); openModal(t("activeStaff"), `<div class="space-y-2 text-xs">${members.map(m => `<div class="flex items-center justify-between p-3 rounded-2xl bg-slate-50"><span class="font-bold">${m.name}</span><span class="font-bold">${state.attendance?.[m.uid]?.status === "working" ? t("onShift") : state.attendance?.[m.uid]?.status === "break" ? t("onBreak") : t("offShift")}</span></div>`).join("")}</div>`); };
 window.openPendingTasksModal = () => { const tasks = Object.entries(state.tasks || {}).map(([id, v]) => ({ id, ...v })).filter(tk => !tk.done); openModal(`${t("pendingTasks")} (${tasks.length})`, `<div class="space-y-2 text-xs">${tasks.map(tk => `<div class="p-3 rounded-2xl bg-slate-50 flex items-center justify-between gap-2"><span class="font-bold">${tk.title}</span><button type="button" onclick="toggleTask('${tk.id}', true).then(() => openPendingTasksModal());" class="px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white font-bold">${t("markDone")}</button></div>`).join("")}</div>`); };
 
+function getMergedSubscriptionPlans() {
+  const rawPlans = Array.isArray(BILLING_CONFIG?.plans) && BILLING_CONFIG.plans.length
+    ? BILLING_CONFIG.plans
+    : PLAN_CATALOG_FALLBACK;
+  return rawPlans.map(p => {
+    const fallback = PLAN_CATALOG_FALLBACK.find(f => f.id === p.id) || {};
+    return {
+      ...fallback,
+      ...p,
+      staffLimit: typeof p.staffLimit === "number" ? p.staffLimit : (fallback.staffLimit ?? 5),
+      branchLimit: typeof p.branchLimit === "number" ? p.branchLimit : (fallback.branchLimit ?? 1),
+    };
+  });
+}
+
 function renderSubscriptionsSection() {
   if (!isStoreOwner()) return `<div class="bg-white rounded-3xl p-8 text-center text-xs text-rose-600 font-bold">${t("noPermission")}</div>`;
-  const plan = state.meta?.plan || "trial", staffLimit = getStaffLimitByPlan(state.meta || {}), staffCount = getStaffCount();
-  return `<div class="bg-white rounded-3xl border border-slate-100 p-5 shadow-sm space-y-3"><div class="flex items-center justify-between"><h3 class="text-sm font-extrabold">${t("navSubscriptions")}</h3><span class="px-3 py-1 rounded-full text-xs font-bold bg-indigo-50 text-indigo-700 uppercase">${plan}</span></div><p class="text-xs text-slate-600">${t("storeIdLabel")}: <span class="font-mono">${state.storeId}</span> • ${t("navStaff")}: ${staffLimit >= 9999 ? "∞" : `${staffCount} / ${staffLimit}`}</p><div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">${BILLING_CONFIG.plans.map(p => `<div class="p-3.5 rounded-2xl border border-slate-200 bg-slate-50/50 space-y-2"><p class="text-xs font-extrabold">${isArLang() ? p.nameAr : p.nameEn}</p><button type="button" onclick="prepareSubscriptionPlan('${p.id}')" class="w-full py-2 rounded-xl bg-indigo-600 text-white text-[11px] font-extrabold">${ui("اختيار", "Select")}</button></div>`).join("")}</div></div>`;
+  const isAr = isArLang();
+  const currentPlan = state.meta?.plan || "trial";
+  const pendingPlan = state.meta?.pendingPlan || "";
+  const staffLimit = getStaffLimitByPlan(state.meta || {});
+  const staffCount = getStaffCount();
+  const branchCount = Object.keys(state.branches || {}).length + 1;
+  const plans = getMergedSubscriptionPlans();
+
+  return `
+    <div class="bg-white rounded-3xl border border-slate-100 p-5 shadow-sm space-y-4">
+      <div class="flex items-start justify-between gap-2">
+        <div>
+          <h3 class="text-sm font-extrabold text-slate-900">${t("navSubscriptions")}</h3>
+          <p class="text-[11px] text-slate-500 mt-0.5">${t("storeIdLabel")}: <span class="font-mono">${escapeSupportHtml(state.storeId)}</span> • ${t("navStaff")}: <span class="font-mono">${staffLimit >= 9999 ? "∞" : `${staffCount} / ${staffLimit}`}</span> • ${isAr ? "الفروع" : "Branches"}: <span class="font-mono">${branchCount}</span></p>
+        </div>
+        <span class="px-3 py-1 rounded-full text-xs font-bold bg-indigo-50 text-indigo-700 uppercase shrink-0">${escapeSupportHtml(currentPlan)}</span>
+      </div>
+
+      ${pendingPlan ? `<div class="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 font-bold">${isAr ? `الباقة المحددة حالياً: ${pendingPlan} (بانتظار ربط الدفع / App Store)` : `Selected plan: ${pendingPlan} (pending billing/IAP)`}</div>` : ""}
+
+      <div class="grid grid-cols-1 gap-3">
+        ${plans.map(p => {
+          const name = (isAr ? p.nameAr : p.nameEn) || p.id;
+          const badge = (isAr ? p.badgeAr : p.badgeEn) || "";
+          const features = (isAr ? p.featuresAr : p.featuresEn) || [];
+          const staffText = (p.staffLimit >= 9999 || !p.staffLimit)
+            ? (isAr ? "موظفون غير محدودين" : "Unlimited staff")
+            : (isAr ? `حتى ${p.staffLimit} موظفين` : `Up to ${p.staffLimit} staff`);
+          const branchText = (p.branchLimit >= 9999 || !p.branchLimit)
+            ? (isAr ? "فروع غير محدودة" : "Unlimited branches")
+            : (isAr ? `حتى ${p.branchLimit} ${p.branchLimit === 1 ? "فرع" : "فروع"}` : `Up to ${p.branchLimit} ${p.branchLimit === 1 ? "branch" : "branches"}`);
+          const priceText = p.priceLabel || (isAr ? "يُحدّد عند التفعيل" : "Set at checkout");
+          const isCurrent = currentPlan === p.id;
+          const isPending = pendingPlan === p.id;
+
+          return `
+            <div class="p-4 rounded-2xl border ${isCurrent ? "border-indigo-500 bg-indigo-50/40" : "border-slate-200 bg-slate-50/60"} space-y-3">
+              <div class="flex items-start justify-between gap-2">
+                <div class="space-y-1">
+                  <div class="flex items-center gap-1.5 flex-wrap">
+                    <p class="text-sm font-extrabold text-slate-900">${escapeSupportHtml(name)}</p>
+                    ${badge ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200/80 text-slate-700">${escapeSupportHtml(badge)}</span>` : ""}
+                    ${isCurrent ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-600 text-white">${isAr ? "الباقة الحالية" : "Current"}</span>` : ""}
+                    ${isPending && !isCurrent ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500 text-white">${isAr ? "محددة" : "Selected"}</span>` : ""}
+                  </div>
+                  <p class="text-[11px] font-mono text-slate-600">${escapeSupportHtml(staffText)} • ${escapeSupportHtml(branchText)}</p>
+                </div>
+                <span class="text-xs font-extrabold text-indigo-700 shrink-0">${escapeSupportHtml(priceText)}</span>
+              </div>
+
+              ${features.length ? `
+                <ul class="space-y-1 text-[11px] text-slate-700">
+                  ${features.map(f => `<li class="flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-indigo-500 shrink-0"></span><span>${escapeSupportHtml(f)}</span></li>`).join("")}
+                </ul>
+              ` : ""}
+
+              <button type="button" onclick="prepareSubscriptionPlan('${escapeSupportHtml(p.id)}')" class="w-full py-2.5 rounded-xl ${isCurrent ? "bg-slate-800 text-white" : "bg-indigo-600 hover:bg-indigo-700 text-white"} text-xs font-extrabold transition">
+                ${isCurrent ? (isAr ? "الباقة مفعّلة" : "Active Plan") : (isAr ? "اختيار الباقة" : "Select Plan")}
+              </button>
+            </div>
+          `;
+        }).join("")}
+      </div>
+    </div>
+  `;
 }
-window.prepareSubscriptionPlan = async planId => { if (!isStoreOwner()) return; const planObj = BILLING_CONFIG.plans.find(p => p.id === planId); if (!planObj) return; setLoading(true); try { await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { pendingPlan: planObj.id, pendingStaffLimit: planObj.staffLimit, billingProvider: BILLING_CONFIG.provider, updatedAt: Date.now() })); showToast(t("savedToast"), "info"); } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); } };
+
+window.prepareSubscriptionPlan = async planId => {
+  if (!isStoreOwner()) return;
+  const planObj = getMergedSubscriptionPlans().find(p => p.id === planId);
+  if (!planObj) return;
+  setLoading(true);
+  try {
+    const updates = {
+      pendingPlan: planObj.id,
+      pendingStaffLimit: planObj.staffLimit ?? 9999,
+      pendingBranchLimit: planObj.branchLimit ?? 9999,
+      billingProvider: BILLING_CONFIG?.provider || "manual",
+      updatedAt: Date.now(),
+    };
+    await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), updates));
+    state.meta = { ...(state.meta || {}), ...updates };
+    await writeAuditLog("plan_select", planObj.id, `staff:${updates.pendingStaffLimit},branches:${updates.pendingBranchLimit}`);
+    showToast(isArLang() ? `تم تحديد باقة: ${planObj.nameAr}` : `Selected: ${planObj.nameEn}`, "success");
+    window.renderApp();
+  } catch (err) {
+    showToast(formatErr(err), "error");
+  } finally {
+    setLoading(false);
+  }
+};
 
 function renderLogsSection() {
   if (!can("canViewLogs")) return `<div class="bg-white rounded-3xl p-8 text-center text-xs text-rose-600 font-bold">${t("noPermission")}</div>`;
