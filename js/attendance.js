@@ -143,7 +143,7 @@ export function getEffectiveEntriesForDate(att = {}, dateKey) {
   const nextDayStart = end + 1;
   const hasNextDayEntry = all.some(e => e.ts >= nextDayStart);
   if (hasNextDayEntry) {
-    const sim = computeDaySummary(dayEntries);
+    const sim = computeDaySummary(dayEntries, dateKey);
     if (sim.status === "working" || sim.status === "break") {
       dayEntries.push({
         id: `midnight_out_${dateKey}`,
@@ -396,7 +396,8 @@ export function createAttendanceModule(ctx) {
     const punct = evaluatePunctuality(state.profile, daySum.firstIn, activeDate, t);
     const list = [...dayEntries].filter(e => !e.synthetic).reverse();
     const showAllEntries = Boolean(state.shiftEntriesExpanded);
-    const visibleList = showAllEntries ? list : list.slice(0, 3);
+    const hasMoreEntries = list.length > 2;
+    const visibleList = showAllEntries ? list : list.slice(0, 2);
     const shiftButtonsHtml = att.status === "working"
       ? `<div class="grid grid-cols-2 gap-2"><button type="button" onclick="setShiftAction('start_break')" class="py-3 rounded-2xl bg-amber-500 hover:bg-amber-600 text-white font-extrabold text-xs">${t("breakAction")}</button><button type="button" onclick="setShiftAction('end_work')" class="py-3 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-xs">${t("clockOutAction")}</button></div>`
       : att.status === "break"
@@ -418,15 +419,13 @@ export function createAttendanceModule(ctx) {
       <div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm space-y-3">
         <div class="flex items-center justify-between gap-2">
           <h3 class="text-xs font-extrabold text-slate-800">${t("timeEntriesTitle")} (${list.length})</h3>
-          <div class="flex items-center gap-2.5">
-            ${list.length > 3 ? `<button type="button" onclick="toggleShiftEntriesExpand()" class="px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold">${showAllEntries ? "إخفاء" : `عرض الكل (${list.length})`}</button>` : ""}
-            <button type="button" onclick="openShiftDateModal('${activeDate}')" class="text-[11px] font-bold text-indigo-600 hover:underline">${t("summaryForDate", { date: activeDate })}</button>
-          </div>
+          <button type="button" onclick="openShiftDateModal('${activeDate}')" class="text-[11px] font-bold text-indigo-600 hover:underline">${t("summaryForDate", { date: activeDate })}</button>
         </div>
         <div id="last-7-days-strip" onscroll="window.__setShiftStrip(this.scrollLeft, 900)" ontouchstart="window.__setShiftStrip(this.scrollLeft, 1500)" ontouchend="window.__setShiftStrip(this.scrollLeft, 900)" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
           ${lastWeekKeys.map(dk => { const isSelected = dk === activeDate, dSum = computeDaySummary(getEffectiveEntriesForDate(att, dk), dk); return `<button type="button" onclick="window.__setShiftStrip(document.getElementById('last-7-days-strip')?.scrollLeft || 0, 0); selectShiftDate('${dk}');" class="px-3 py-2 rounded-2xl text-start shrink-0 border transition min-w-[84px] ${isSelected ? "bg-indigo-600 text-white border-indigo-600" : "bg-slate-50 text-slate-700 border-slate-200 hover:border-indigo-300"}"><span class="block text-[10px] font-mono font-bold ${isSelected ? "text-indigo-100" : "text-slate-500"}">${dk === todayKey ? t("todayLabel") : dk.slice(5)}</span><span class="block text-[11px] font-mono font-extrabold mt-0.5 ${isSelected ? "text-white" : dSum.netWorkedSec > 0 ? "text-emerald-700" : "text-slate-400"}">${dSum.netWorkedSec > 0 ? formatHM(dSum.netWorkedSec) : "—"}</span></button>`; }).join("")}
         </div>
         ${visibleList.length === 0 ? `<p class="text-xs text-slate-400 text-center py-3">${t("noData")}</p>` : `<div class="space-y-2">${visibleList.map(e => `<div class="w-full p-3 rounded-2xl bg-slate-50 border border-slate-100 flex items-center justify-between text-start"><div><b class="text-xs font-mono text-slate-900">${formatTimeAMPM(e.ts)}</b><span class="ms-2 px-2 py-0.5 rounded-full text-[10px] font-bold bg-white border border-slate-200 text-slate-700">${e.type.toUpperCase()}${e.earlyLeave ? " • " + t("earlyLeaveTag") : ""}</span><p class="text-[11px] text-slate-500 mt-0.5">${e.location || ""} ${e.note ? "• " + e.note : ""}</p></div></div>`).join("")}</div>`}
+        ${hasMoreEntries ? `<button type="button" onclick="toggleShiftEntriesExpand()" aria-label="${showAllEntries ? "إخفاء" : "عرض الكل"}" class="w-full py-1.5 rounded-2xl bg-slate-50 hover:bg-slate-100 border border-slate-200/80 text-slate-600 flex items-center justify-center gap-1.5 text-[11px] font-bold transition"><i data-lucide="${showAllEntries ? "chevron-up" : "chevron-down"}" class="w-4 h-4"></i><span>${showAllEntries ? "إخفاء" : `عرض الكل (${list.length - 2})`}</span></button>` : ""}
       </div>
     `;
   }
