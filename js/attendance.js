@@ -1,4 +1,4 @@
-Import { ref, push, update, set } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { ref, push, update, set } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { db } from "./firebase.js";
 
 const DEFAULT_LABELS = {
