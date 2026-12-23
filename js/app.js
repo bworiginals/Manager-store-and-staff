@@ -250,7 +250,7 @@ window.saveStoreOffDays = async function(e) {
     await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { weeklyOffDays, updatedAt: Date.now() }));
     state.meta = { ...(state.meta || {}), weeklyOffDays };
     await writeAuditLog("store_off_days", state.storeId, weeklyOffDays.join(","));
-    closeModal();
+    closeModal({ forceAll: true });
     showToast(t("savedToast"), "success");
     window.renderApp();
   } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
@@ -442,14 +442,60 @@ window.closeDrawer = function() {
   clearTimeout(drawerCloseTimer);
   drawerCloseTimer = setTimeout(() => { if (backdrop.classList.contains("hidden")) drawer.classList.add("hidden"); }, 210);
 };
-window.openModal = function(title, htmlContent) {
+
+// LIFO Modal Stack: preserves every modal opened in order so X returns one step at a time.
+const modalStack = [];
+let currentModalState = null;
+let isRestoringModal = false;
+
+window.openModal = function(title, htmlContent, { resetStack = false } = {}) {
   stopBarcodeScanner();
+  const backdrop = document.getElementById("modal-backdrop");
+  const isAlreadyOpen = backdrop && !backdrop.classList.contains("hidden");
+
+  if (resetStack) {
+    modalStack.length = 0;
+  } else if (!isRestoringModal && isAlreadyOpen && currentModalState) {
+    modalStack.push(currentModalState);
+  }
+
+  currentModalState = { title, htmlContent };
   document.getElementById("modal-title").textContent = title;
   document.getElementById("modal-body").innerHTML = htmlContent;
-  const backdrop = document.getElementById("modal-backdrop"); backdrop.classList.remove("hidden"); backdrop.classList.add("flex");
+  if (backdrop) {
+    backdrop.classList.remove("hidden");
+    backdrop.classList.add("flex");
+  }
   lucide.createIcons();
 };
-window.closeModal = function() { stopBarcodeScanner(); const backdrop = document.getElementById("modal-backdrop"); backdrop.classList.add("hidden"); backdrop.classList.remove("flex"); };
+
+window.closeModal = function({ forceAll = false } = {}) {
+  stopBarcodeScanner();
+  const backdrop = document.getElementById("modal-backdrop");
+
+  if (!forceAll && modalStack.length > 0) {
+    const prev = modalStack.pop();
+    isRestoringModal = true;
+    currentModalState = prev;
+    document.getElementById("modal-title").textContent = prev.title;
+    document.getElementById("modal-body").innerHTML = prev.htmlContent;
+    if (backdrop) {
+      backdrop.classList.remove("hidden");
+      backdrop.classList.add("flex");
+    }
+    lucide.createIcons();
+    isRestoringModal = false;
+    return;
+  }
+
+  modalStack.length = 0;
+  currentModalState = null;
+  if (backdrop) {
+    backdrop.classList.add("hidden");
+    backdrop.classList.remove("flex");
+  }
+};
+
 window.openLegalModal = type => {
   const isPrivacy = type === "privacy";
   const url = isPrivacy ? "privacy.html" : "terms.html";
@@ -461,7 +507,7 @@ window.openLegalModal = type => {
         : ui("تُدار الحسابات والصلاحيات بمسؤولية الإدارة، ويُحظر إساءة الاستخدام أو التلاعب بالسجلات. تخضع الباقات للخطة المعتمدة، وعند تفعيل الشراء داخل التطبيق على iOS تُدار الفوترة عبر Apple ID. تقارير الرواتب أداة مساعدة تتطلب مراجعة محاسبية.", "Accounts and permissions are managed by store admins; abuse or record tampering is prohibited. Plans follow the active subscription, and iOS In-App Purchases are billed via Apple ID. Payroll reports are assistive and require accounting review.")}</p>
       <div class="grid grid-cols-2 gap-2 pt-1">
         <a href="${url}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center justify-center py-2.5 px-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold">${ui("فتح الصفحة الكاملة", "Open Full Page")}</a>
-        <button type="button" onclick="closeModal(); openContactModal();" class="inline-flex items-center justify-center py-2.5 px-3 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold">${t("contactUs")}</button>
+        <button type="button" onclick="closeModal({ forceAll: true }); openContactModal();" class="inline-flex items-center justify-center py-2.5 px-3 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold">${t("contactUs")}</button>
       </div>
     </div>`
   );
@@ -519,7 +565,7 @@ window.submitPlatformSupportTicket = async function(e) {
     const mod = await loadSupportModule();
     if (mod?.submitSupportTicket) {
       const ok = await mod.submitSupportTicket({ category, subject, message, user });
-      if (ok) closeModal();
+      if (ok) closeModal({ forceAll: true });
       return;
     }
     const ticketRef = push(ref(db, "platform_support_tickets"));
@@ -539,7 +585,7 @@ window.submitPlatformSupportTicket = async function(e) {
       updatedAt: Date.now(),
     });
     showToast(ui("تم إرسال تذكرة الدعم بنجاح.", "Support ticket submitted."), "success");
-    closeModal();
+    closeModal({ forceAll: true });
   } catch (err) {
     showToast(formatErr(err, ui("تعذر إرسال التذكرة.", "Failed to send ticket.")), "error");
   } finally {
@@ -576,7 +622,7 @@ window.saveMyInfo = async function(e) {
     if (canEditStore) { await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { storeName: document.getElementById("my-store-name").value.trim(), currency: document.getElementById("my-store-currency").value, updatedAt: Date.now() })); memberUpdates.name = document.getElementById("my-name").value.trim(); memberUpdates.jobTitle = document.getElementById("my-job-title").value.trim(); }
     await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), memberUpdates));
     await writeAuditLog("profile_update", state.profile?.name || uid, "profile");
-    closeModal(); showToast(t("savedToast"), "success");
+    closeModal({ forceAll: true }); showToast(t("savedToast"), "success");
   } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
 };
 
@@ -728,7 +774,7 @@ function renderOwnerOverview() {
     : (isBranchManager() ? `<div class="px-3.5 py-2 rounded-2xl bg-indigo-50 border border-indigo-100 text-indigo-800 text-xs font-extrabold">${ui("مدير فرع", "Branch Manager")}: ${escapeSupportHtml(getBranchName(getMyBranchId()))}</div>` : "");
   return `<div class="bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white rounded-3xl p-5 shadow-xl"><div class="flex items-start justify-between gap-3"><div><span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/10 text-amber-300 text-[11px] font-bold"><i data-lucide="crown" class="w-3.5 h-3.5"></i>${t("trialActive")}</span><h2 class="text-lg font-extrabold mt-2">${state.meta.storeName}</h2><p class="text-xs text-slate-300 mt-0.5">${state.profile.name}${isBranchManager() ? " • " + getBranchName(getMyBranchId()) : ""}${state.profile.jobTitle ? " • " + state.profile.jobTitle : ""} • ${state.meta.currency}</p></div><button type="button" onclick="copyStoreId()" class="bg-white/10 hover:bg-white/20 px-3 py-2 rounded-2xl text-right transition"><span class="block text-[10px] text-slate-300">${t("storeIdLabel")}</span><span class="font-mono font-extrabold text-sm tracking-wider text-amber-300">${state.storeId}</span></button></div></div>${branchFilterHtml}<div class="grid grid-cols-2 gap-3"><button type="button" onclick="switchTab('inventory')" class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm text-start"><div class="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center mb-2"><i data-lucide="boxes" class="w-5 h-5"></i></div><p class="text-xs text-slate-500">${t("totalSkus")}</p><p class="text-xl font-extrabold text-slate-900 mt-0.5">${items.length}</p></button><button type="button" onclick="openStockValueModal()" class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm text-start"><div class="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center mb-2"><i data-lucide="wallet" class="w-5 h-5"></i></div><p class="text-xs text-slate-500">${t("stockValue")}</p><p class="text-lg font-extrabold text-slate-900 mt-0.5 truncate">${formatMoney(totalValue)}</p></button><button type="button" onclick="openActiveStaffModal()" class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm text-start"><div class="w-9 h-9 rounded-xl bg-sky-50 text-sky-600 flex items-center justify-center mb-2"><i data-lucide="user-check" class="w-5 h-5"></i></div><p class="text-xs text-slate-500">${t("activeStaff")}</p><p class="text-xl font-extrabold text-slate-900 mt-0.5" dir="ltr">${activeStaffCount} / ${membersList.length}</p></button><button type="button" onclick="openPendingTasksModal()" class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm text-start"><div class="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center mb-2"><i data-lucide="list-todo" class="w-5 h-5"></i></div><p class="text-xs text-slate-500">${t("pendingTasks")}</p><p class="text-xl font-extrabold text-slate-900 mt-0.5">${pendingTasksCount}</p></button></div>${punctAlerts.length > 0 ? `<div class="bg-white border border-slate-200 rounded-2xl p-3.5 space-y-1.5"><p class="text-xs font-extrabold text-slate-800">${t("attendanceAlerts", { count: punctAlerts.length })}</p><div class="flex flex-wrap gap-1.5">${punctAlerts.map(a => `<span class="px-2.5 py-1 rounded-full text-[11px] font-bold ${a.status === "late" ? "bg-rose-50 text-rose-700" : "bg-sky-50 text-sky-700"}">${a.name}: ${a.label}</span>`).join("")}</div></div>` : ""}${lowStockItems.length > 0 ? `<div class="bg-amber-50 border border-amber-200 rounded-2xl p-4 space-y-2"><div class="flex items-center justify-between"><span class="text-amber-800 font-bold text-xs">${t("lowStock")} (${lowStockItems.length})</span><button type="button" onclick="openRestockListModal()" class="text-[11px] font-extrabold text-amber-900 underline">${ui("قائمة التوريد", "Restock")}</button></div>${lowStockItems.slice(0, 4).map(item => `<div class="flex items-center justify-between bg-white/80 px-3 py-2 rounded-xl text-xs"><span class="font-bold text-slate-800">${item.name}</span><span class="font-mono font-bold text-rose-600">${item.qty} pcs</span></div>`).join("")}</div>` : ""}<div class="grid grid-cols-2 gap-3">${can("canManageInventory") ? `<button type="button" onclick="openProductModal()" class="p-3.5 rounded-2xl bg-indigo-600 text-white font-bold text-xs">+ ${t("addItem")}</button>` : ""}${can("canManageStaff") ? `<button type="button" onclick="openAddStaffModal()" class="${can("canManageInventory") ? "" : "col-span-2"} p-3.5 rounded-2xl bg-slate-900 text-white font-bold text-xs">+ ${t("addStaff")}</button>` : ""}</div>`;
 }
-window.openStockValueModal = () => { const items = Object.values(state.inventory || {}); openModal(t("stockValue"), `<div class="space-y-3 text-xs"><div class="grid grid-cols-2 gap-2.5"><div class="p-3 rounded-2xl bg-slate-50"><span class="text-slate-400 block">${ui("قيمة التكلفة", "Cost Value")}</span><b>${formatMoney(items.reduce((s, i) => s + (Number(i.qty || 0) * Number(i.cost || 0)), 0))}</b></div><div class="p-3 rounded-2xl bg-emerald-50"><span class="text-emerald-700 block">${ui("قيمة البيع", "Retail Value")}</span><b>${formatMoney(items.reduce((s, i) => s + (Number(i.qty || 0) * Number(i.sellPrice || i.cost || 0)), 0))}</b></div></div><button type="button" onclick="closeModal(); switchTab('inventory');" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold">${t("navInventory")}</button></div>`); };
+window.openStockValueModal = () => { const items = Object.values(state.inventory || {}); openModal(t("stockValue"), `<div class="space-y-3 text-xs"><div class="grid grid-cols-2 gap-2.5"><div class="p-3 rounded-2xl bg-slate-50"><span class="text-slate-400 block">${ui("قيمة التكلفة", "Cost Value")}</span><b>${formatMoney(items.reduce((s, i) => s + (Number(i.qty || 0) * Number(i.cost || 0)), 0))}</b></div><div class="p-3 rounded-2xl bg-emerald-50"><span class="text-emerald-700 block">${ui("قيمة البيع", "Retail Value")}</span><b>${formatMoney(items.reduce((s, i) => s + (Number(i.qty || 0) * Number(i.sellPrice || i.cost || 0)), 0))}</b></div></div><button type="button" onclick="closeModal({ forceAll: true }); switchTab('inventory');" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold">${t("navInventory")}</button></div>`); };
 window.openActiveStaffModal = () => { const members = getScopedMembers(); openModal(t("activeStaff"), `<div class="space-y-2 text-xs">${members.map(m => `<div class="flex items-center justify-between p-3 rounded-2xl bg-slate-50"><span class="font-bold">${m.name}</span><span class="font-bold">${state.attendance?.[m.uid]?.status === "working" ? t("onShift") : state.attendance?.[m.uid]?.status === "break" ? t("onBreak") : t("offShift")}</span></div>`).join("")}</div>`); };
 window.openPendingTasksModal = () => { const tasks = Object.entries(state.tasks || {}).map(([id, v]) => ({ id, ...v })).filter(tk => !tk.done); openModal(`${t("pendingTasks")} (${tasks.length})`, `<div class="space-y-2 text-xs">${tasks.map(tk => `<div class="p-3 rounded-2xl bg-slate-50 flex items-center justify-between gap-2"><span class="font-bold">${tk.title}</span><button type="button" onclick="toggleTask('${tk.id}', true).then(() => openPendingTasksModal());" class="px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white font-bold">${t("markDone")}</button></div>`).join("")}</div>`); };
 
@@ -917,7 +963,7 @@ window.prepareSubscriptionPlan = planId => {
           <div class="flex items-center gap-3 text-[11px] font-bold">
             <a href="privacy.html" target="_blank" rel="noopener noreferrer" class="text-indigo-700 underline">${isAr ? "سياسة الخصوصية" : "Privacy Policy"}</a>
             <a href="terms.html" target="_blank" rel="noopener noreferrer" class="text-indigo-700 underline">${isAr ? "شروط الاستخدام" : "Terms of Use"}</a>
-            <button type="button" onclick="closeModal(); openContactModal();" class="text-slate-700 underline">${t("contactUs")}</button>
+            <button type="button" onclick="closeModal({ forceAll: true }); openContactModal();" class="text-slate-700 underline">${t("contactUs")}</button>
           </div>
           <label class="flex items-center gap-2 pt-1 cursor-pointer">
             <input type="checkbox" id="sub-accept-policy" required class="w-4 h-4 accent-indigo-600" />
@@ -959,7 +1005,7 @@ window.confirmSubscriptionCheckout = async (e, planId) => {
     await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), updates));
     state.meta = { ...(state.meta || {}), ...updates };
     await writeAuditLog("plan_select", planObj.id, `cycle:${cycle},method:${paymentMethod}`);
-    closeModal();
+    closeModal({ forceAll: true });
     showToast(isArLang() ? `تم حفظ طلب باقة ${planObj.nameAr} (${paymentMethod})` : `Saved ${planObj.nameEn} request`, "success");
     window.renderApp();
   } catch (err) {
@@ -1067,7 +1113,7 @@ window.addBranch = async function(e) {
 window.openBranchStaff = function(branchId) {
   window.setBranchFilter(branchId || "");
   state.activeTab = "staff";
-  closeModal();
+  closeModal({ forceAll: true });
   window.renderApp();
 };
 
@@ -1143,7 +1189,7 @@ window.createStaffAccount = async e => {
   try {
     const cred = await withTimeout(createUserWithEmailAndPassword(secondaryAuth, email, document.getElementById("staff-password").value), 25000);
     await withTimeout(set(ref(db, `commercial_stores/${state.storeId}/members/${cred.user.uid}`), { uid: cred.user.uid, name, jobTitle, email, role, branchId, status: "active", canAccessInventory: Boolean(finalPerms.canManageInventory), permissions: finalPerms, payType: document.getElementById("staff-pay-type").value === "hourly" ? "hourly" : "fixed", payRate: Number(document.getElementById("staff-pay-rate").value || 0), shiftStart, shiftEnd, graceMinutes: Math.max(0, Number(document.getElementById("staff-grace-min")?.value ?? 10)), offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, leaveConfig, createdAt: Date.now() }), 25000);
-    await signOut(secondaryAuth); await writeAuditLog("staff_add", name, `${role} • ${getBranchName(branchId)}`); closeModal(); showToast(t("savedToast"), "success");
+    await signOut(secondaryAuth); await writeAuditLog("staff_add", name, `${role} • ${getBranchName(branchId)}`); closeModal({ forceAll: true }); showToast(t("savedToast"), "success");
   } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
 };
 window.openEditStaffModal = uid => {
@@ -1172,11 +1218,11 @@ window.saveStaffEdit = async (e, uid) => {
   setLoading(true);
   try {
     await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), { name, jobTitle, role, branchId, payType: document.getElementById("edit-staff-pay-type").value === "hourly" ? "hourly" : "fixed", payRate: Number(document.getElementById("edit-staff-pay-rate").value || 0), canAccessInventory: Boolean(permissions.canManageInventory), permissions, shiftStart, shiftEnd, graceMinutes: Math.max(0, Number(document.getElementById("edit-staff-grace-min")?.value ?? 10)), offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, leaveConfig }));
-    await writeAuditLog("staff_edit", name, `${role} • ${getBranchName(branchId)}`); closeModal(); showToast(t("savedToast"), "success");
+    await writeAuditLog("staff_edit", name, `${role} • ${getBranchName(branchId)}`); closeModal({ forceAll: true }); showToast(t("savedToast"), "success");
   } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
 };
 window.confirmDeleteAccount = () => { if (!isStoreOwner()) return; openModal(t("deleteAccount"), `<div class="space-y-4"><p class="text-xs text-rose-700 font-bold">${ui("سيتم حذف الحساب والبيانات نهائياً.", "Account and store data will be permanently deleted.")}</p><button type="button" onclick="executeDeleteAccount()" class="w-full py-3 rounded-2xl bg-rose-600 text-white font-bold text-sm">${t("deleteAccount")}</button></div>`); };
-window.executeDeleteAccount = async () => { if (!isStoreOwner()) return; const user = auth.currentUser; if (!user) return; setLoading(true); try { detachListeners(); await withTimeout(remove(ref(db, `commercial_stores/${state.storeId}`)), 25000); await withTimeout(deleteUser(user), 25000); localStorage.removeItem("almudeer_store_id"); closeModal(); document.getElementById("app-shell").classList.add("hidden"); document.getElementById("auth-screen").classList.remove("hidden"); showToast(t("deletedToast"), "info"); } catch (err) { showToast(formatErr(err, ui("أعد تسجيل الدخول ثم حاول", "Please re-authenticate and retry")), "error"); } finally { setLoading(false); } };
+window.executeDeleteAccount = async () => { if (!isStoreOwner()) return; const user = auth.currentUser; if (!user) return; setLoading(true); try { detachListeners(); await withTimeout(remove(ref(db, `commercial_stores/${state.storeId}`)), 25000); await withTimeout(deleteUser(user), 25000); localStorage.removeItem("almudeer_store_id"); closeModal({ forceAll: true }); document.getElementById("app-shell").classList.add("hidden"); document.getElementById("auth-screen").classList.remove("hidden"); showToast(t("deletedToast"), "info"); } catch (err) { showToast(formatErr(err, ui("أعد تسجيل الدخول ثم حاول", "Please re-authenticate and retry")), "error"); } finally { setLoading(false); } };
 
 function renderApp() {
   const ownerStore = isStoreOwner(), mgrMode = hasManagerAccess(), canManageInv = can("canManageInventory"), canViewInv = hasInventoryAccess(), canViewTimesheets = can("canViewTimesheets"), canManageStaff = can("canManageStaff"), canViewPayroll = can("canViewPayroll"), canViewLogs = can("canViewLogs"), canManageCfg = can("canManageSettings");
