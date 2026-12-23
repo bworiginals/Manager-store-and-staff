@@ -13,6 +13,11 @@ const OVERTIME_POLICY_LABELS = {
   period_days: { ar: "حسب أيام الفترة كاملة", en: "Period days" },
 };
 
+const WEEKDAY_LABELS = {
+  ar: ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"],
+  en: ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
+};
+
 export function getOvertimePolicyLabel(mode, isAr = true) {
   const m = normalizeOvertimeMode(mode);
   const item = OVERTIME_POLICY_LABELS[m] || OVERTIME_POLICY_LABELS.daily;
@@ -240,12 +245,83 @@ export function evaluatePunctuality(member, firstInTs, dateKey, tFn = null) {
   const onTimeLabel = tFn ? tFn("onTimeLabel") : DEFAULT_LABELS.onTime;
   return { status: "ontime", diffMin, label: onTimeLabel };
 }
-export function getDefaultPayrollRange() {
-  const now = new Date();
+export function normalizePayrollSchedule(raw = {}) {
+  const cycle = raw?.cycle === "weekly" ? "weekly" : "monthly";
+  const weeklyPayMode = raw?.weeklyPayMode === "hourly" ? "hourly" : "monthly_div_4";
+  const paydayWeekday = Number.isInteger(Number(raw?.paydayWeekday))
+    ? Math.min(6, Math.max(0, Number(raw.paydayWeekday)))
+    : 4;
+  const periodStartWeekday = Number.isInteger(Number(raw?.periodStartWeekday))
+    ? Math.min(6, Math.max(0, Number(raw.periodStartWeekday)))
+    : 4;
+  const paydayDayOfMonth = Math.min(28, Math.max(1, Number(raw?.paydayDayOfMonth || 5)));
+  const periodStartDayOfMonth = Math.min(28, Math.max(1, Number(raw?.periodStartDayOfMonth || 1)));
+  return {
+    cycle,
+    weeklyPayMode,
+    paydayWeekday,
+    periodStartWeekday,
+    paydayDayOfMonth,
+    periodStartDayOfMonth,
+  };
+}
+function formatDateKeyLocal(dateObj) {
   const p = n => String(n).padStart(2, "0");
-  const start = `${now.getFullYear()}-${p(now.getMonth() + 1)}-01`;
-  const end = `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
-  return { start, end };
+  return `${dateObj.getFullYear()}-${p(dateObj.getMonth() + 1)}-${p(dateObj.getDate())}`;
+}
+export function getPayrollPeriodAndNextPayday(scheduleRaw = {}, refDate = new Date()) {
+  const s = normalizePayrollSchedule(scheduleRaw);
+  const now = new Date(refDate.getFullYear(), refDate.getMonth(), refDate.getDate(), 12, 0, 0, 0);
+
+  if (s.cycle === "weekly") {
+    const diffToPay = (s.paydayWeekday - now.getDay() + 7) % 7;
+    const nextPayday = new Date(now);
+    nextPayday.setDate(now.getDate() + diffToPay);
+
+    const diffSinceStart = (now.getDay() - s.periodStartWeekday + 7) % 7;
+    const periodStart = new Date(now);
+    periodStart.setDate(now.getDate() - diffSinceStart);
+    const periodEnd = new Date(periodStart);
+    periodEnd.setDate(periodStart.getDate() + 6);
+
+    return {
+      cycle: "weekly",
+      weeklyPayMode: s.weeklyPayMode,
+      start: formatDateKeyLocal(periodStart),
+      end: formatDateKeyLocal(periodEnd),
+      nextPayday: formatDateKeyLocal(nextPayday),
+      daysRemaining: diffToPay,
+    };
+  }
+
+  let payYear = now.getFullYear();
+  let payMonth = now.getMonth();
+  if (now.getDate() > s.paydayDayOfMonth) {
+    payMonth += 1;
+    if (payMonth > 11) { payMonth = 0; payYear += 1; }
+  }
+  const nextPayday = new Date(payYear, payMonth, s.paydayDayOfMonth, 12, 0, 0, 0);
+  const daysRemaining = Math.max(0, Math.round((nextPayday.getTime() - now.getTime()) / 86400000));
+
+  const startMonth = now.getDate() >= s.periodStartDayOfMonth ? now.getMonth() : now.getMonth() - 1;
+  const periodStart = new Date(now.getFullYear(), startMonth, s.periodStartDayOfMonth, 12, 0, 0, 0);
+  const periodEnd = new Date(periodStart.getFullYear(), periodStart.getMonth() + 1, 0, 12, 0, 0, 0);
+  if (s.periodStartDayOfMonth > 1) {
+    periodEnd.setDate(s.periodStartDayOfMonth - 1);
+  }
+
+  return {
+    cycle: "monthly",
+    weeklyPayMode: s.weeklyPayMode,
+    start: formatDateKeyLocal(periodStart),
+    end: formatDateKeyLocal(periodEnd),
+    nextPayday: formatDateKeyLocal(nextPayday),
+    daysRemaining,
+  };
+}
+export function getDefaultPayrollRange(scheduleRaw = {}) {
+  const info = getPayrollPeriodAndNextPayday(scheduleRaw);
+  return { start: info.start, end: info.end, info };
 }
 export function normalizePayType(payType) {
   return payType === "hourly" ? "hourly" : "fixed";
@@ -322,6 +398,9 @@ export function calcMemberPayrollForRange(member, att = {}, startMs, endMs, over
   const overtimeMode = normalizeOvertimeMode(options.overtimeMode || options.storeMeta?.overtimeMode || member?.overtimeMode);
   const dailyCapHours = Math.max(1, Number(options.dailyStandardHours ?? options.storeMeta?.dailyStandardHours ?? 8));
 
+  const schedule = normalizePayrollSchedule(options.payrollSchedule || options.storeMeta?.payrollSchedule || {});
+  const isWeeklyFixedDiv4 = schedule.cycle === "weekly" && schedule.weeklyPayMode === "monthly_div_4";
+
   const attendedDays = Object.keys(byDay).filter(dk => computeDaySummary(byDay[dk], dk).grossWorkedSec > 0).length;
   const attendedWorkingDays = Object.keys(byDay).filter(dk => {
     const dayObj = parseLocalDateStart(dk);
@@ -357,7 +436,9 @@ export function calcMemberPayrollForRange(member, att = {}, startMs, endMs, over
   }
 
   const payRate = Math.max(0, Number(member.payRate || 0));
-  const payType = normalizePayType(member.payType);
+  const payType = (schedule.cycle === "weekly" && schedule.weeklyPayMode === "hourly")
+    ? "hourly"
+    : normalizePayType(member.payType);
   const monthRefDays = 30;
 
   let basePay = 0, overtimePay = 0;
@@ -366,10 +447,11 @@ export function calcMemberPayrollForRange(member, att = {}, startMs, endMs, over
     overtimePay = overtimeHours * payRate * overtimeMult;
   } else if (workedHours > 0) {
     const dailyRate = payRate / monthRefDays;
-    const periodRatio = stats.totalDays >= 28 ? 1 : Math.min(1, stats.totalDays / monthRefDays);
-    const grossPeriodBase = payRate * periodRatio;
+    const periodBase = isWeeklyFixedDiv4
+      ? (payRate / 4)
+      : (payRate * (stats.totalDays >= 28 ? 1 : Math.min(1, stats.totalDays / monthRefDays)));
     const unpaidAbsenceDeduction = chargeableAbsentDays * dailyRate;
-    basePay = Math.max(0, grossPeriodBase - unpaidAbsenceDeduction);
+    basePay = Math.max(0, periodBase - unpaidAbsenceDeduction);
 
     const hourlyRate = overtimeMode === "attended_days"
       ? (basePay / (Math.max(1, attendedDays) * dailyCapHours))
@@ -381,6 +463,8 @@ export function calcMemberPayrollForRange(member, att = {}, startMs, endMs, over
   }
   return {
     payType,
+    payrollCycle: schedule.cycle,
+    weeklyPayMode: schedule.weeklyPayMode,
     overtimeMode,
     attendedDays,
     absentDays,
@@ -824,13 +908,99 @@ export function createAttendanceModule(ctx) {
     window.setTimesheetViewMode = function(mode) { state.timesheetViewMode = mode; renderApp(); };
     window.setTimesheetSearch = function(val) { state.timesheetSearch = val; renderApp(); };
     window.setTimesheetMonth = function(val) { state.timesheetMonth = val; if (val && !state.selectedShiftDate.startsWith(val)) state.selectedShiftDate = `${val}-01`; renderApp(); };
+
+    window.openPayrollScheduleModal = function(returnUid = null, returnName = "") {
+      if (!can("canManageSettings")) return showToast(t("noPermission"), "error");
+      const s = normalizePayrollSchedule(state.meta?.payrollSchedule || {});
+      const ar = isAr();
+      const days = WEEKDAY_LABELS[ar ? "ar" : "en"];
+      const safeName = (returnName || "").replace(/'/g, "\\'");
+      openModal(ar ? "جدولة دفع الرواتب" : "Payroll Schedule", `
+        <form onsubmit="savePayrollScheduleSettings(event, '${returnUid || ""}', '${safeName}')" class="space-y-3 text-xs">
+          <div>
+            <label class="block font-bold mb-1">${ar ? "دورة الدفع" : "Pay Cycle"}</label>
+            <select id="sched-cycle" onchange="togglePayrollScheduleFields()" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold">
+              <option value="weekly" ${s.cycle === "weekly" ? "selected" : ""}>${ar ? "أسبوعي" : "Weekly"}</option>
+              <option value="monthly" ${s.cycle === "monthly" ? "selected" : ""}>${ar ? "شهري" : "Monthly"}</option>
+            </select>
+          </div>
+          <div id="sched-weekly-fields" class="space-y-2.5 ${s.cycle === "weekly" ? "" : "hidden"}">
+            <div class="grid grid-cols-2 gap-2.5">
+              <div>
+                <label class="block font-bold mb-1">${ar ? "يوم الدفع" : "Payday"}</label>
+                <select id="sched-pay-weekday" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold">
+                  ${days.map((lbl, idx) => `<option value="${idx}" ${s.paydayWeekday === idx ? "selected" : ""}>${lbl}</option>`).join("")}
+                </select>
+              </div>
+              <div>
+                <label class="block font-bold mb-1">${ar ? "بداية فترة الحساب" : "Period Start"}</label>
+                <select id="sched-start-weekday" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold">
+                  ${days.map((lbl, idx) => `<option value="${idx}" ${s.periodStartWeekday === idx ? "selected" : ""}>${lbl}</option>`).join("")}
+                </select>
+              </div>
+            </div>
+            <div>
+              <label class="block font-bold mb-1">${ar ? "طريقة احتساب الأسبوع" : "Weekly Calculation"}</label>
+              <select id="sched-weekly-mode" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold">
+                <option value="monthly_div_4" ${s.weeklyPayMode === "monthly_div_4" ? "selected" : ""}>${ar ? "الراتب الشهري ÷ 4" : "Monthly ÷ 4"}</option>
+                <option value="hourly" ${s.weeklyPayMode === "hourly" ? "selected" : ""}>${ar ? "بالساعة" : "Hourly"}</option>
+              </select>
+            </div>
+          </div>
+          <div id="sched-monthly-fields" class="grid grid-cols-2 gap-2.5 ${s.cycle === "monthly" ? "" : "hidden"}">
+            <div>
+              <label class="block font-bold mb-1">${ar ? "يوم الدفع من الشهر" : "Payday Day"}</label>
+              <input type="number" min="1" max="28" id="sched-pay-day" value="${s.paydayDayOfMonth}" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" />
+            </div>
+            <div>
+              <label class="block font-bold mb-1">${ar ? "بداية الفترة من الشهر" : "Period Start Day"}</label>
+              <input type="number" min="1" max="28" id="sched-start-day" value="${s.periodStartDayOfMonth}" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" />
+            </div>
+          </div>
+          <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm">${t("saveBtn")}</button>
+        </form>
+      `);
+    };
+    window.togglePayrollScheduleFields = function() {
+      const cycle = document.getElementById("sched-cycle")?.value;
+      document.getElementById("sched-weekly-fields")?.classList.toggle("hidden", cycle !== "weekly");
+      document.getElementById("sched-monthly-fields")?.classList.toggle("hidden", cycle !== "monthly");
+    };
+    window.savePayrollScheduleSettings = async function(e, returnUid = "", returnName = "") {
+      e.preventDefault(); if (!can("canManageSettings")) return;
+      const payrollSchedule = normalizePayrollSchedule({
+        cycle: document.getElementById("sched-cycle")?.value,
+        weeklyPayMode: document.getElementById("sched-weekly-mode")?.value,
+        paydayWeekday: Number(document.getElementById("sched-pay-weekday")?.value),
+        periodStartWeekday: Number(document.getElementById("sched-start-weekday")?.value),
+        paydayDayOfMonth: Number(document.getElementById("sched-pay-day")?.value),
+        periodStartDayOfMonth: Number(document.getElementById("sched-start-day")?.value),
+      });
+      setLoading(true);
+      try {
+        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { payrollSchedule, updatedAt: Date.now() }));
+        state.meta = { ...(state.meta || {}), payrollSchedule };
+        showToast(t("savedToast"), "success");
+        if (returnUid) window.openStaffSalaryCalcModal(returnUid, returnName);
+        else closeModal();
+      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
+    };
+
     window.openStaffSalaryCalcModal = function(uid, memberName = "") {
       if (!can("canViewPayroll")) return showToast(t("noPermission"), "error");
       const member = state.members?.[uid]; if (!member || member.role === "owner") return;
-      const { start, end } = getDefaultPayrollRange(), displayName = memberName || member.name || uid, payType = normalizePayType(member.payType), offPaidDefault = member.payOffDays !== false;
+      const schedule = normalizePayrollSchedule(state.meta?.payrollSchedule || {});
+      const { start, end, info } = getDefaultPayrollRange(schedule);
+      const displayName = memberName || member.name || uid;
+      const payType = (schedule.cycle === "weekly" && schedule.weeklyPayMode === "hourly") ? "hourly" : normalizePayType(member.payType);
+      const offPaidDefault = member.payOffDays !== false;
       const otModeDefault = normalizeOvertimeMode(state.meta?.overtimeMode || member.overtimeMode);
       const ar = isAr();
-      openModal(`${t("salaryBtn")} — ${displayName}`, `<div class="space-y-3 text-xs"><div class="grid grid-cols-2 gap-2.5"><input type="date" id="sal-start" value="${start}" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="date" id="sal-end" value="${end}" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div class="grid grid-cols-2 gap-2.5"><select id="sal-type" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="fixed" ${payType === "fixed" ? "selected" : ""}>${t("payFixed")}</option><option value="hourly" ${payType === "hourly" ? "selected" : ""}>${t("payHourly")}</option></select><input type="number" step="0.01" id="sal-rate" value="${Number(member.payRate || 0)}" oninput="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div class="grid grid-cols-2 gap-2.5"><select id="sal-mult" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="1">1x</option><option value="1.25">1.25x</option><option value="1.5" selected>1.5x</option><option value="2">2x</option></select><select id="sal-off-paid" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="1" ${offPaidDefault ? "selected" : ""}>${t("offPaid")}</option><option value="0" ${!offPaidDefault ? "selected" : ""}>${t("offUnpaid")}</option></select></div><div><label class="block font-bold text-slate-600 mb-1">${t("overtimeModeLabel")}</label><select id="sal-ot-mode" onchange="recalcStaffSalaryUI('${uid}')" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="daily" ${otModeDefault === "daily" ? "selected" : ""}>${getOvertimePolicyLabel("daily", ar)}</option><option value="attended_days" ${otModeDefault === "attended_days" ? "selected" : ""}>${getOvertimePolicyLabel("attended_days", ar)}</option><option value="period_days" ${otModeDefault === "period_days" ? "selected" : ""}>${getOvertimePolicyLabel("period_days", ar)}</option></select></div><div id="sal-result-box" class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 font-mono space-y-1.5"></div><button type="button" onclick="saveStaffSalaryCalcLog('${uid}', '${displayName.replace(/'/g, "\\'")}')" class="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm">${t("saveBtn")}</button></div>`);
+      const safeName = displayName.replace(/'/g, "\\'");
+      const countdownText = info.daysRemaining === 0
+        ? (ar ? `موعد الدفع اليوم (${info.nextPayday})` : `Payday today (${info.nextPayday})`)
+        : (ar ? `متبقي ${info.daysRemaining} يوم للدفع (${info.nextPayday})` : `${info.daysRemaining}d left (${info.nextPayday})`);
+      openModal(`${t("salaryBtn")} — ${displayName}`, `<div class="space-y-3 text-xs"><div class="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-indigo-50/80 border border-indigo-100"><span class="font-bold text-indigo-900 font-mono">${countdownText}</span>${can("canManageSettings") ? `<button type="button" onclick="openPayrollScheduleModal('${uid}', '${safeName}')" class="px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-bold text-[11px]">${ar ? "جدولة الدفع" : "Schedule"}</button>` : ""}</div><div class="grid grid-cols-2 gap-2.5"><input type="date" id="sal-start" value="${start}" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="date" id="sal-end" value="${end}" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div class="grid grid-cols-2 gap-2.5"><select id="sal-type" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="fixed" ${payType === "fixed" ? "selected" : ""}>${t("payFixed")}</option><option value="hourly" ${payType === "hourly" ? "selected" : ""}>${t("payHourly")}</option></select><input type="number" step="0.01" id="sal-rate" value="${Number(member.payRate || 0)}" oninput="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div class="grid grid-cols-2 gap-2.5"><select id="sal-mult" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="1">1x</option><option value="1.25">1.25x</option><option value="1.5" selected>1.5x</option><option value="2">2x</option></select><select id="sal-off-paid" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="1" ${offPaidDefault ? "selected" : ""}>${t("offPaid")}</option><option value="0" ${!offPaidDefault ? "selected" : ""}>${t("offUnpaid")}</option></select></div><div><label class="block font-bold text-slate-600 mb-1">${t("overtimeModeLabel")}</label><select id="sal-ot-mode" onchange="recalcStaffSalaryUI('${uid}')" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="daily" ${otModeDefault === "daily" ? "selected" : ""}>${getOvertimePolicyLabel("daily", ar)}</option><option value="attended_days" ${otModeDefault === "attended_days" ? "selected" : ""}>${getOvertimePolicyLabel("attended_days", ar)}</option><option value="period_days" ${otModeDefault === "period_days" ? "selected" : ""}>${getOvertimePolicyLabel("period_days", ar)}</option></select></div><div id="sal-result-box" class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 font-mono space-y-1.5"></div><button type="button" onclick="saveStaffSalaryCalcLog('${uid}', '${safeName}')" class="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm">${t("saveBtn")}</button></div>`);
       window.recalcStaffSalaryUI(uid);
     };
     window.recalcStaffSalaryUI = function(uid) {
@@ -867,7 +1037,7 @@ export function createAttendanceModule(ctx) {
     };
     window.openExportPayrollModal = function() {
       if (!can("canViewPayroll")) return showToast(t("noPermission"), "error");
-      const { start, end } = getDefaultPayrollRange(), members = Object.values(state.members || {}).filter(m => m.role !== "owner");
+      const { start, end } = getDefaultPayrollRange(state.meta?.payrollSchedule || {}), members = Object.values(state.members || {}).filter(m => m.role !== "owner");
       const otModeDefault = normalizeOvertimeMode(state.meta?.overtimeMode);
       const ar = isAr();
       openModal("CSV", `<form onsubmit="exportAllStaffPayrollCSV(event)" class="space-y-3.5 text-xs"><div class="grid grid-cols-2 gap-2.5"><input type="date" id="payroll-start" value="${start}" required class="px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="date" id="payroll-end" value="${end}" required class="px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div class="grid grid-cols-2 gap-2.5"><select id="payroll-ot-mult" class="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="1">1x</option><option value="1.25">1.25x</option><option value="1.5" selected>1.5x</option><option value="2">2x</option></select><select id="payroll-ot-mode" class="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="daily" ${otModeDefault === "daily" ? "selected" : ""}>${getOvertimePolicyLabel("daily", ar)}</option><option value="attended_days" ${otModeDefault === "attended_days" ? "selected" : ""}>${getOvertimePolicyLabel("attended_days", ar)}</option><option value="period_days" ${otModeDefault === "period_days" ? "selected" : ""}>${getOvertimePolicyLabel("period_days", ar)}</option></select></div><div class="space-y-2"><div class="flex items-center justify-between"><span class="font-bold">${t("navStaff")} (<span id="payroll-selected-count" class="font-mono text-emerald-700">${members.length} / ${members.length}</span>)</span><button type="button" id="payroll-select-all-btn" data-checked="1" onclick="togglePayrollSelectAll(this.dataset.checked !== '1')" class="px-3 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-bold text-[11px]">${t("deselectAll")}</button></div><div class="max-h-52 overflow-y-auto space-y-1.5 p-2 rounded-2xl bg-slate-50 border border-slate-100">${members.map(m => `<label class="flex items-center justify-between gap-2.5 p-2.5 rounded-xl bg-white border border-slate-200 cursor-pointer"><div class="flex items-center gap-2.5 min-w-0"><input type="checkbox" value="${m.uid}" checked onchange="updatePayrollSelectedCount()" class="payroll-staff-cb w-4 h-4 accent-emerald-600 rounded shrink-0" /><span class="font-bold text-slate-900 truncate">${m.name || m.uid}</span></div><span class="text-[10px] font-mono text-slate-500">${Number(m.payRate || 0).toFixed(2)}</span></label>`).join("")}</div></div><button type="submit" class="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm">CSV</button></form>`);
@@ -892,7 +1062,7 @@ export function createAttendanceModule(ctx) {
     window.openExportSingleStaffPayrollModal = function(uid, memberName = "") {
       if (!can("canViewPayroll")) return;
       const member = state.members?.[uid]; if (!member || member.role === "owner") return;
-      const { start, end } = getDefaultPayrollRange(), displayName = memberName || member.name || uid;
+      const { start, end } = getDefaultPayrollRange(state.meta?.payrollSchedule || {}), displayName = memberName || member.name || uid;
       const otModeDefault = normalizeOvertimeMode(state.meta?.overtimeMode || member.overtimeMode);
       const ar = isAr();
       openModal(`CSV — ${displayName}`, `<form onsubmit="exportSingleStaffPayrollCSV(event, '${uid}', '${displayName.replace(/'/g, "\\'")}')" class="space-y-3.5 text-xs"><div class="grid grid-cols-2 gap-2.5"><input type="date" id="single-payroll-start" value="${start}" required class="px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="date" id="single-payroll-end" value="${end}" required class="px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div class="grid grid-cols-2 gap-2.5"><select id="single-payroll-ot-mult" class="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="1">1x</option><option value="1.25">1.25x</option><option value="1.5" selected>1.5x</option><option value="2">2x</option></select><select id="single-payroll-ot-mode" class="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="daily" ${otModeDefault === "daily" ? "selected" : ""}>${getOvertimePolicyLabel("daily", ar)}</option><option value="attended_days" ${otModeDefault === "attended_days" ? "selected" : ""}>${getOvertimePolicyLabel("attended_days", ar)}</option><option value="period_days" ${otModeDefault === "period_days" ? "selected" : ""}>${getOvertimePolicyLabel("period_days", ar)}</option></select></div><button type="submit" class="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm">CSV</button></form>`);
