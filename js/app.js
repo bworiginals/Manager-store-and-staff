@@ -61,6 +61,33 @@ const OFF_DAY_NAMES_AR = ["الأحد", "الإثنين", "الثلاثاء", "�
 const OFF_DAY_NAMES_EN = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const BRANCH_FILTER_STORAGE_KEY = "almudeer_branch_filter";
 
+const state = {
+  lang: localStorage.getItem("almudeer_lang") || "ar", user: null, storeId: localStorage.getItem("almudeer_store_id") || "",
+  profile: null, meta: null, branches: {}, inventory: {}, logs: {}, auditLogs: {}, members: {}, attendance: {}, tasks: {}, leaveRequests: {},
+  activeTab: "overview", selectedBranchFilter: localStorage.getItem(BRANCH_FILTER_STORAGE_KEY) || "all",
+  billingCycle: "monthly",
+  selectedShiftDate: new Date().toISOString().slice(0, 10), timesheetViewMode: "daily",
+  timesheetSearch: "", timesheetMonth: new Date().toISOString().slice(0, 7), searchQuery: "", expandedInventoryId: null, listeners: [], unsubscribers: []
+};
+window.state = state;
+window.auth = auth;
+
+const t = createT(() => state.lang);
+const formatMoney = createFormatMoney(() => state, t);
+const isArLang = () => state.lang === "ar";
+const ui = (ar, en) => (isArLang() ? ar : en);
+const { isStoreOwner, hasManagerAccess, can, isOwner, hasInventoryAccess } = createPermissionHelpers(() => state);
+window.isOwner = isOwner;
+
+function escapeSupportHtml(str = "") {
+  return String(str)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
 function normalizeOffDaysList(val) {
   if (!Array.isArray(val)) return [];
   return [...new Set(val.map(Number).filter(n => Number.isInteger(n) && n >= 0 && n <= 6))];
@@ -290,17 +317,6 @@ async function loadSupportModule() {
   }
 }
 
-const state = {
-  lang: localStorage.getItem("almudeer_lang") || "ar", user: null, storeId: localStorage.getItem("almudeer_store_id") || "",
-  profile: null, meta: null, branches: {}, inventory: {}, logs: {}, auditLogs: {}, members: {}, attendance: {}, tasks: {}, leaveRequests: {},
-  activeTab: "overview", selectedBranchFilter: localStorage.getItem(BRANCH_FILTER_STORAGE_KEY) || "all",
-  billingCycle: "monthly",
-  selectedShiftDate: new Date().toISOString().slice(0, 10), timesheetViewMode: "daily",
-  timesheetSearch: "", timesheetMonth: new Date().toISOString().slice(0, 7), searchQuery: "", expandedInventoryId: null, listeners: [], unsubscribers: []
-};
-window.state = state;
-window.auth = auth;
-
 let shiftStripScrollLeft = 0, shiftUserInteractingUntil = 0, drawerCloseTimer = null;
 let barcodeStream = null, barcodeScanTimer = null, zxingReader = null, isStoppingBarcode = false;
 
@@ -315,13 +331,6 @@ function stopBarcodeScanner() {
 }
 window.__appStopBarcode = stopBarcodeScanner;
 window.__setShiftStrip = (left, holdMs) => { shiftStripScrollLeft = left; if (holdMs) shiftUserInteractingUntil = Date.now() + holdMs; };
-
-const t = createT(() => state.lang);
-const formatMoney = createFormatMoney(() => state, t);
-const isArLang = () => state.lang === "ar";
-const ui = (ar, en) => (isArLang() ? ar : en);
-const { isStoreOwner, hasManagerAccess, can, isOwner, hasInventoryAccess } = createPermissionHelpers(() => state);
-window.isOwner = isOwner;
 
 function getMyBranchId() {
   return state.profile?.branchId || "";
@@ -376,15 +385,6 @@ const getStaffLimitByPlan = (meta = {}) => {
 const getStaffCount = () => Object.values(state.members || {}).filter(m => m.role !== "owner").length;
 const withTimeout = (promise, ms = 25000) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(t("timeoutError"))), ms))]);
 const formatErr = (err, fallback = "") => `${err?.code ? `[${err.code}] ` : ""}${err?.message || fallback || ui("حدث خطأ", "Error")}`;
-
-function escapeSupportHtml(str = "") {
-  return String(str)
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
 
 function showToast(msg, type = "info") {
   const el = document.createElement("div");
@@ -1256,6 +1256,9 @@ onAuthStateChanged(auth, async user => {
   state.user = user || null;
   if (user && state.storeId) {
     try { await bootWorkspace(user.uid, state.storeId); }
-    catch (_) { document.getElementById("auth-screen").classList.remove("hidden"); }
+    catch (err) {
+      document.getElementById("auth-screen")?.classList.remove("hidden");
+      showToast(formatErr(err), "error");
+    }
   }
 });
