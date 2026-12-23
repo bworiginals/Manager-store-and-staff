@@ -597,6 +597,9 @@ export function createAttendanceModule(ctx) {
   const t = (key, vars) => (typeof ctx.t === "function" ? ctx.t(key, vars) : key);
   const isAr = () => state.lang !== "en";
 
+  let lastCalendarContext = null; // { monthKey, uid, fromPayroll }
+  let lastPayrollModalContext = null; // { uid, name }
+
   async function recomputeAndSaveAttendance(uid, entriesObj, extraFields = {}) {
     const sum = computeTimesheetSummary({ entries: entriesObj || {} });
     const payload = { entries: entriesObj || {}, status: sum.status, totalSeconds: sum.netWorkedSec, totalMinutes: Math.floor(sum.netWorkedSec / 60), grossSeconds: sum.grossWorkedSec, breakSeconds: sum.breakSec, checkInTime: sum.firstIn || null, checkOutTime: sum.lastOut || null, lastCheckIn: sum.workStart || null, currentBreakStart: sum.breakStart || null, updatedAt: Date.now(), ...extraFields };
@@ -813,15 +816,20 @@ export function createAttendanceModule(ctx) {
       if (!uid && !isTeamMode) return;
       const now = Date.now(), todayKey = getDateKeyFromTs(now), activeMonth = monthKey || state.timesheetMonth || todayKey.slice(0, 7);
       state.timesheetMonth = activeMonth;
-      const cells = getMonthCalendarCells(activeMonth), weekHeaders = ["S", "M", "T", "W", "T", "F", "S"];
       const member = uid ? (state.members?.[uid] || state.profile || {}) : null;
+      const safeMemberName = (member?.name || "").replace(/'/g, "\\'");
+      lastCalendarContext = { monthKey: activeMonth, uid: uid || null, fromPayroll: Boolean(lastPayrollModalContext && lastPayrollModalContext.uid === uid) };
+      const cells = getMonthCalendarCells(activeMonth), weekHeaders = ["S", "M", "T", "W", "T", "F", "S"];
       const offDaysSet = new Set(uid ? getEffectiveOffDays(member, state.meta || {}) : normalizeOffDays(state.meta?.weeklyOffDays));
       const getDayNetSec = (dk) => uid
         ? computeDaySummary(getEffectiveEntriesForDate(state.attendance[uid] || {}, dk), dk).netWorkedSec
         : Object.values(state.members || {}).filter(m => m.role !== "owner").reduce((sum, m) => sum + computeDaySummary(getEffectiveEntriesForDate(state.attendance[m.uid] || {}, dk), dk).netWorkedSec, 0);
       const monthTotalSec = cells.filter(Boolean).reduce((acc, cell) => acc + getDayNetSec(cell.key), 0);
       const staffFilterHtml = can("canViewTimesheets") ? `<select onchange="openFullShiftCalendarModal('${activeMonth}', this.value || null)" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold"><option value="" ${!uid ? "selected" : ""}>${t("allStaffTotal")}</option>${Object.values(state.members || {}).filter(m => m.role !== "owner").map(m => `<option value="${m.uid}" ${uid === m.uid ? "selected" : ""}>${m.name}</option>`).join("")}</select>` : "";
-      openModal(`${t("calendarLabel")} — ${activeMonth}`, `<div class="space-y-3 text-xs">${staffFilterHtml}<div class="flex items-center justify-between gap-2 bg-slate-50 p-3 rounded-2xl border border-slate-100"><input type="month" value="${activeMonth}" onchange="openFullShiftCalendarModal(this.value, ${uid ? `'${uid}'` : "null"})" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-mono font-bold" dir="ltr" /><div class="text-end font-mono"><span class="text-[10px] text-slate-500 block">${t("monthNetTotal")}</span><b class="text-emerald-700">${formatHM(monthTotalSec)}</b></div></div><div class="grid grid-cols-7 gap-1 text-center text-[10px] font-bold text-slate-400">${weekHeaders.map(h => `<div class="py-1">${h}</div>`).join("")}</div><div class="grid grid-cols-7 gap-1.5">${cells.map(cell => { if (!cell) return `<div class="h-14 rounded-xl bg-slate-50/40"></div>`; const netSec = getDayNetSec(cell.key), hasWork = netSec > 0, isToday = cell.key === todayKey, isSelected = cell.key === state.selectedShiftDate, isOff = offDaysSet.has(new Date(`${cell.key}T12:00:00`).getDay()); return `<button type="button" onclick="closeModal(); selectShiftDate('${cell.key}', ${uid ? `'${uid}'` : "null"});" class="h-14 rounded-xl border p-1 flex flex-col items-center justify-between transition ${isSelected ? "bg-indigo-600 text-white border-indigo-600" : isToday ? "bg-indigo-50 text-indigo-900 border-indigo-300" : hasWork ? "bg-emerald-50/70 text-slate-900 border-emerald-200 hover:border-emerald-400" : isOff ? "bg-amber-50/80 text-amber-800 border-amber-200" : "bg-white text-slate-500 border-slate-100 hover:border-slate-300"}"><span class="text-[11px] font-extrabold font-mono">${cell.day}</span><span class="text-[9px] font-mono font-bold leading-tight ${isSelected ? "text-indigo-100" : hasWork ? "text-emerald-700" : isOff ? "text-amber-700" : "text-slate-300"}">${hasWork ? formatHM(netSec) : (isOff ? t("offDayLabel") : "—")}</span></button>`; }).join("")}</div></div>`);
+      const backToPayrollBtn = (uid && lastPayrollModalContext && lastPayrollModalContext.uid === uid)
+        ? `<button type="button" onclick="openStaffSalaryCalcModal('${uid}', '${safeMemberName}')" class="px-2.5 py-1.5 rounded-xl bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-[11px] font-extrabold">${isAr() ? "رجوع للراتب" : "Back to Salary"}</button>`
+        : "";
+      openModal(`${t("calendarLabel")} — ${activeMonth}`, `<div class="space-y-3 text-xs">${backToPayrollBtn ? `<div class="flex justify-end">${backToPayrollBtn}</div>` : ""}${staffFilterHtml}<div class="flex items-center justify-between gap-2 bg-slate-50 p-3 rounded-2xl border border-slate-100"><input type="month" value="${activeMonth}" onchange="openFullShiftCalendarModal(this.value, ${uid ? `'${uid}'` : "null"})" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-mono font-bold" dir="ltr" /><div class="text-end font-mono"><span class="text-[10px] text-slate-500 block">${t("monthNetTotal")}</span><b class="text-emerald-700">${formatHM(monthTotalSec)}</b></div></div><div class="grid grid-cols-7 gap-1 text-center text-[10px] font-bold text-slate-400">${weekHeaders.map(h => `<div class="py-1">${h}</div>`).join("")}</div><div class="grid grid-cols-7 gap-1.5">${cells.map(cell => { if (!cell) return `<div class="h-14 rounded-xl bg-slate-50/40"></div>`; const netSec = getDayNetSec(cell.key), hasWork = netSec > 0, isToday = cell.key === todayKey, isSelected = cell.key === state.selectedShiftDate, isOff = offDaysSet.has(new Date(`${cell.key}T12:00:00`).getDay()); return `<button type="button" onclick="closeModal(); selectShiftDate('${cell.key}', ${uid ? `'${uid}'` : "null"});" class="h-14 rounded-xl border p-1 flex flex-col items-center justify-between transition ${isSelected ? "bg-indigo-600 text-white border-indigo-600" : isToday ? "bg-indigo-50 text-indigo-900 border-indigo-300" : hasWork ? "bg-emerald-50/70 text-slate-900 border-emerald-200 hover:border-emerald-400" : isOff ? "bg-amber-50/80 text-amber-800 border-amber-200" : "bg-white text-slate-500 border-slate-100 hover:border-slate-300"}"><span class="text-[11px] font-extrabold font-mono">${cell.day}</span><span class="text-[9px] font-mono font-bold leading-tight ${isSelected ? "text-indigo-100" : hasWork ? "text-emerald-700" : isOff ? "text-amber-700" : "text-slate-300"}">${hasWork ? formatHM(netSec) : (isOff ? t("offDayLabel") : "—")}</span></button>`; }).join("")}</div></div>`);
     };
     window.openShiftDateModal = function(dateKey, targetUid = null, memberName = "") {
       const uid = targetUid || state.profile?.uid; if (!uid) return;
@@ -860,8 +868,13 @@ export function createAttendanceModule(ctx) {
         .filter(e => !e.synthetic)
         .reverse();
 
+      const backToCalendarBtn = lastCalendarContext
+        ? `<button type="button" onclick="openFullShiftCalendarModal('${lastCalendarContext.monthKey}', ${lastCalendarContext.uid ? `'${lastCalendarContext.uid}'` : "null"})" class="px-2.5 py-1.5 rounded-xl bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-[11px] font-extrabold flex items-center gap-1"><i data-lucide="arrow-right" class="w-3.5 h-3.5"></i><span>${isAr() ? "الرزنامة" : "Calendar"}</span></button>`
+        : "";
+
       const headerActions = `
-        <div class="flex items-center gap-1.5 shrink-0">
+        <div class="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+          ${backToCalendarBtn}
           ${canPayroll ? `<button type="button" onclick="openStaffSalaryCalcModal('${uid}', '${safeName}')" class="p-2 rounded-xl bg-indigo-50 text-indigo-700 hover:bg-indigo-100" title="${t("salaryBtn")}"><i data-lucide="calculator" class="w-4 h-4"></i></button>` : ""}
           <button type="button" onclick="openFullShiftCalendarModal('${state.timesheetMonth}', '${uid}')" class="p-2 rounded-xl bg-slate-100 text-slate-700 hover:bg-slate-200" title="${t("calendarLabel")}"><i data-lucide="calendar-days" class="w-4 h-4"></i></button>
           ${canPayroll ? `<button type="button" onclick="openExportSingleStaffPayrollModal('${uid}', '${safeName}')" class="p-2 rounded-xl bg-emerald-50 text-emerald-700 hover:bg-emerald-100" title="CSV"><i data-lucide="download" class="w-4 h-4"></i></button>` : ""}
@@ -1091,6 +1104,7 @@ export function createAttendanceModule(ctx) {
       const payOffDays = document.getElementById("sal-off-paid")?.value !== "0";
       const payType = normalizePayType(document.getElementById("sal-type")?.value || member.payType);
       const payRate = Number(document.getElementById("sal-rate")?.value || 0);
+      lastPayrollModalContext = { uid, name: memberName || member.name || uid };
       const days = buildPayrollDaysBreakdown(
         { ...member, payType, payRate, payOffDays },
         state.attendance?.[uid] || {},
@@ -1149,6 +1163,7 @@ export function createAttendanceModule(ctx) {
       const schedule = normalizePayrollSchedule(state.meta?.payrollSchedule || {});
       const { start, end, info } = getDefaultPayrollRange(schedule);
       const displayName = memberName || member.name || uid;
+      lastPayrollModalContext = { uid, name: displayName };
       const payType = (schedule.cycle === "weekly" && schedule.weeklyPayMode === "hourly") ? "hourly" : normalizePayType(member.payType);
       const offPaidDefault = member.payOffDays !== false;
       const otModeDefault = normalizeOvertimeMode(state.meta?.overtimeMode || member.overtimeMode);
