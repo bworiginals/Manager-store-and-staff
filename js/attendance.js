@@ -811,6 +811,16 @@ export function createAttendanceModule(ctx) {
       if (targetUid) { const safeName = (state.members?.[targetUid]?.name || "").replace(/'/g, "\\'"); renderApp(); window.openTimesheetModal(targetUid, safeName); return; }
       renderApp();
     };
+    window.openTimesheetFromCalendar = function(dateKey, uid, memberName = "") {
+      state.selectedShiftDate = dateKey;
+      state.timesheetMonth = dateKey.slice(0, 7);
+      lastCalendarContext = {
+        monthKey: dateKey.slice(0, 7),
+        uid: uid || null,
+        fromPayroll: Boolean(lastPayrollModalContext && lastPayrollModalContext.uid === uid),
+      };
+      window.openTimesheetModal(uid, memberName);
+    };
     window.openFullShiftCalendarModal = function(monthKey = null, targetUid = null) {
       const uid = targetUid || (isStoreOwner() ? null : state.profile?.uid), isTeamMode = !uid && can("canViewTimesheets");
       if (!uid && !isTeamMode) return;
@@ -1104,7 +1114,9 @@ export function createAttendanceModule(ctx) {
       const payOffDays = document.getElementById("sal-off-paid")?.value !== "0";
       const payType = normalizePayType(document.getElementById("sal-type")?.value || member.payType);
       const payRate = Number(document.getElementById("sal-rate")?.value || 0);
-      lastPayrollModalContext = { uid, name: memberName || member.name || uid };
+      const displayName = memberName || member.name || uid;
+      const safeName = displayName.replace(/'/g, "\\'");
+      lastPayrollModalContext = { uid, name: displayName };
       const days = buildPayrollDaysBreakdown(
         { ...member, payType, payRate, payOffDays },
         state.attendance?.[uid] || {},
@@ -1132,7 +1144,7 @@ export function createAttendanceModule(ctx) {
           ? formatHM(d.netWorkedSec)
           : isDed ? (ar ? "خصم" : "Ded") : d.status === "leave_covered" ? (ar ? "إجازة" : "Leave") : d.status === "off" ? (ar ? "عطلة" : "Off") : "—";
         const titleTxt = `${d.dateKey} • ${formatTimeAMPM(d.firstIn)} → ${formatTimeAMPM(d.lastOut)}${d.deductionReason ? " • " + d.deductionReason : ""}`;
-        return `<button type="button" title="${titleTxt}" onclick="closeModal(); selectShiftDate('${d.dateKey}', '${uid}');" class="h-14 rounded-xl border p-1 flex flex-col items-center justify-between transition hover:ring-2 hover:ring-indigo-400 ${cls}">
+        return `<button type="button" title="${titleTxt}" onclick="openTimesheetFromCalendar('${d.dateKey}', '${uid}', '${safeName}');" class="h-14 rounded-xl border p-1 flex flex-col items-center justify-between transition hover:ring-2 hover:ring-indigo-400 ${cls}">
           <span class="text-[11px] font-extrabold font-mono">${dayNum}</span>
           <span class="text-[9px] font-mono font-bold truncate w-full text-center">${subTxt}</span>
         </button>`;
@@ -1147,7 +1159,7 @@ export function createAttendanceModule(ctx) {
         </div>`;
 
       openModal(
-        `${ar ? "تقويم الفترة" : "Period Calendar"} — ${memberName || member.name}`,
+        `${ar ? "تقويم الفترة" : "Period Calendar"} — ${displayName}`,
         `<div class="space-y-3 text-xs">
           ${legend}
           <div class="grid grid-cols-7 gap-1 text-center text-[10px] font-bold text-slate-400">${weekHeaders.map(h => `<div>${h}</div>`).join("")}</div>
