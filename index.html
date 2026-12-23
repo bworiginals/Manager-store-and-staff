@@ -20,8 +20,35 @@
     .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
     #side-drawer { transition: transform 0.22s ease; }
   </style>
+  <script>
+    (function () {
+      function showBootError(msg) {
+        const box = document.getElementById("boot-error-banner");
+        const text = document.getElementById("boot-error-text");
+        if (box && text) {
+          text.textContent = msg;
+          box.classList.remove("hidden");
+        }
+      }
+      window.addEventListener("error", function (e) {
+        const msg = e.message || (e.error && e.error.message) || "Script error";
+        const src = e.filename ? ` (${e.filename.split("/").pop()}:${e.lineno})` : "";
+        showBootError(msg + src);
+      });
+      window.addEventListener("unhandledrejection", function (e) {
+        const r = e.reason;
+        const msg = (r && r.message) || String(r || "Unhandled promise rejection");
+        showBootError(msg);
+      });
+    })();
+  </script>
 </head>
 <body class="font-ar bg-slate-50 text-slate-900 min-h-screen antialiased">
+
+  <div id="boot-error-banner" class="hidden fixed top-0 inset-x-0 z-[100] bg-rose-700 text-white px-4 py-3 text-xs font-bold shadow-xl flex items-center justify-between gap-3">
+    <span id="boot-error-text" class="break-all" dir="ltr"></span>
+    <button type="button" onclick="document.getElementById('boot-error-banner').classList.add('hidden')" class="px-2 py-1 rounded bg-white/20 shrink-0">إغلاق</button>
+  </div>
 
   <!-- Loading Overlay -->
   <div id="loading-overlay" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-950/50 backdrop-blur-xs">
@@ -207,6 +234,6 @@
   </div>
 
   <!-- Single Module Entry Point -->
-  <script type="module" src="js/app.js?v=0.45"></script>
+  <script type="module" src="js/app.js?v=0.46"></script>
 </body>
 </html>
