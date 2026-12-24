@@ -1,5 +1,5 @@
 import { ref, set, update } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
-import { createUserWithEmailAndPassword, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { createUserWithEmailAndPassword, sendPasswordResetEmail, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { normalizeOffDaysList, formatStoreOffDaysLabel } from "./branches.js";
 
 const OFF_DAY_NAMES_AR = ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
@@ -282,6 +282,7 @@ export function createStaffAdminModule(ctx) {
       if (!can("canManageStaff")) return showToast(t("noPermission"), "error");
       if (getStaffCount() >= getStaffLimitByPlan(state.meta || {})) return showToast(ui("تم الوصول للحد الأقصى للموظفين", "Staff limit reached"), "error");
       const isAr = isArLang();
+      const jobTitlePh = t("jobTitlePlaceholder") !== "jobTitlePlaceholder" ? t("jobTitlePlaceholder") : ui("المسمى الوظيفي", "Job title");
       const defaultBranchId = isStoreOwner() && state.selectedBranchFilter && state.selectedBranchFilter !== "all" ? state.selectedBranchFilter : getMyBranchId();
       const branchSelectHtml = isStoreOwner()
         ? `<div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "الفرع" : "Branch"}</label><select id="staff-branch-id" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold">${getBranchOptionsHtml(defaultBranchId, false, isAr)}</select></div>`
@@ -289,7 +290,7 @@ export function createStaffAdminModule(ctx) {
       const roleSelectHtml = isStoreOwner()
         ? `<div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "الدور" : "Role"}</label><select id="staff-role" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="staff">${isAr ? "موظف" : "Staff"}</option><option value="branch_manager">${isAr ? "مدير فرع" : "Branch Manager"}</option></select></div>`
         : `<div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "الدور" : "Role"}</label><div class="px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700">${isAr ? "موظف" : "Staff"}</div></div>`;
-      openModal(t("addStaff"), `<form onsubmit="createStaffAccount(event)" class="space-y-3 text-xs"><input type="text" id="staff-name" required placeholder="${t("ownerNameLabel")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="text" id="staff-job-title" placeholder="${t("jobTitlePlaceholder")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><div class="grid grid-cols-2 gap-2.5">${branchSelectHtml}${roleSelectHtml}</div><input type="email" id="staff-email" required placeholder="staff@store.com" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="password" id="staff-password" required minlength="6" placeholder="${t("passwordLabel")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><div class="grid grid-cols-2 gap-2.5"><select id="staff-pay-type" class="px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="fixed">${t("payFixed")}</option><option value="hourly">${t("payHourly")}</option></select><input type="number" step="0.01" id="staff-pay-rate" value="0" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200" /></div><div class="p-3 rounded-2xl bg-slate-50 border border-slate-200">${renderStaffShiftInputs("staff", "add-staff", null, isAr)}</div><div class="p-3 rounded-2xl bg-slate-50 border border-slate-200">${renderOffDaysOnlyHtml("add-staff", null, isAr)}</div><div class="p-3 rounded-2xl bg-slate-50 border border-slate-200">${renderLeavesBalanceHtml("add-staff", null, isAr)}</div><div class="p-3 rounded-2xl bg-slate-50 border border-slate-200">${renderPermissionsEditorHtml("staff", buildPermissionsPreset("basic", false))}</div><button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">${t("saveBtn")}</button></form>`);
+      openModal(t("addStaff"), `<form onsubmit="createStaffAccount(event)" class="space-y-3 text-xs"><input type="text" id="staff-name" required placeholder="${t("ownerNameLabel")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="text" id="staff-job-title" placeholder="${escapeSupportHtml(jobTitlePh)}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><div class="grid grid-cols-2 gap-2.5">${branchSelectHtml}${roleSelectHtml}</div><input type="email" id="staff-email" required placeholder="staff@store.com" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="password" id="staff-password" required minlength="6" placeholder="${t("passwordLabel")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><div class="grid grid-cols-2 gap-2.5"><select id="staff-pay-type" class="px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="fixed">${t("payFixed")}</option><option value="hourly">${t("payHourly")}</option></select><input type="number" step="0.01" id="staff-pay-rate" value="0" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200" /></div><div class="p-3 rounded-2xl bg-slate-50 border border-slate-200">${renderStaffShiftInputs("staff", "add-staff", null, isAr)}</div><div class="p-3 rounded-2xl bg-slate-50 border border-slate-200">${renderOffDaysOnlyHtml("add-staff", null, isAr)}</div><div class="p-3 rounded-2xl bg-slate-50 border border-slate-200">${renderLeavesBalanceHtml("add-staff", null, isAr)}</div><div class="p-3 rounded-2xl bg-slate-50 border border-slate-200">${renderPermissionsEditorHtml("staff", buildPermissionsPreset("basic", false))}</div><button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">${t("saveBtn")}</button></form>`);
     };
 
     window.createStaffAccount = async e => {
@@ -310,11 +311,31 @@ export function createStaffAdminModule(ctx) {
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
+    window.sendStaffPasswordReset = async uid => {
+      if (!can("canManageStaff")) return showToast(t("noPermission"), "error");
+      const m = state.members?.[uid]; if (!m) return;
+      const email = (document.getElementById("edit-staff-email")?.value || m.email || "").trim();
+      if (!email) return showToast(ui("اكتب البريد الإلكتروني للموظف أولاً", "Enter the employee email first"), "error");
+      setLoading(true, ui("جاري إرسال رابط تغيير كلمة السر...", "Sending reset link..."));
+      try {
+        const targetAuth = secondaryAuth || ctx.auth;
+        if (!targetAuth) throw new Error(ui("خدمة المصادقة غير متاحة", "Auth service unavailable"));
+        await withTimeout(sendPasswordResetEmail(targetAuth, email), 25000);
+        await writeAuditLog("staff_password_reset_sent", m.name || uid, email);
+        showToast(ui(`تم إرسال رابط تغيير كلمة السر إلى ${email}`, `Reset link sent to ${email}`), "success");
+      } catch (err) {
+        showToast(formatErr(err), "error");
+      } finally {
+        setLoading(false);
+      }
+    };
+
     window.openEditStaffModal = uid => {
       if (!can("canManageStaff")) return showToast(t("noPermission"), "error");
       const m = state.members?.[uid]; if (!m || m.role === "owner") return;
       if (isBranchManager() && (m.branchId || "") !== getMyBranchId()) return showToast(t("noPermission"), "error");
       const perms = normalizeMemberPermissions(m), isAr = isArLang();
+      const jobTitlePh = t("jobTitlePlaceholder") !== "jobTitlePlaceholder" ? t("jobTitlePlaceholder") : ui("المسمى الوظيفي (مثال: كاشير، منسق)", "Job title (e.g. Cashier, Merchandiser)");
       const cfg = normalizeLeaveConfig(m, state.meta || {});
       const storeOffLabel = formatStoreOffDaysLabel(state.meta?.weeklyOffDays ?? [5], isAr);
       const branchSelectHtml = isStoreOwner()
@@ -324,10 +345,42 @@ export function createStaffAdminModule(ctx) {
         ? `<div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "الدور" : "Role"}</label><select id="edit-staff-role" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="staff" ${m.role !== "branch_manager" ? "selected" : ""}>${isAr ? "موظف" : "Staff"}</option><option value="branch_manager" ${m.role === "branch_manager" ? "selected" : ""}>${isAr ? "مدير فرع" : "Branch Manager"}</option></select></div>`
         : `<div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "الدور" : "Role"}</label><div class="px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700">${m.role === "branch_manager" ? (isAr ? "مدير فرع" : "Branch Manager") : (isAr ? "موظف" : "Staff")}</div></div>`;
 
-      const basicBody = `<input type="text" id="edit-staff-name" value="${(m.name || "").replace(/"/g, "&quot;")}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm" /><input type="text" id="edit-staff-job-title" value="${(m.jobTitle || "").replace(/"/g, "&quot;")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm" /><div class="grid grid-cols-2 gap-2.5">${branchSelectHtml}${roleSelectHtml}</div><div class="grid grid-cols-2 gap-2.5"><select id="edit-staff-pay-type" class="px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="fixed" ${m.payType !== "hourly" ? "selected" : ""}>${t("payFixed")}</option><option value="hourly" ${m.payType === "hourly" ? "selected" : ""}>${t("payHourly")}</option></select><input type="number" step="0.01" id="edit-staff-pay-rate" value="${Number(m.payRate || 0)}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white" /></div>`;
+      const basicBody = `
+        <input type="text" id="edit-staff-name" value="${escapeSupportHtml(m.name || "")}" required placeholder="${isAr ? "اسم الموظف" : "Employee name"}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm" />
+        <div>
+          <label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "المسمى الوظيفي" : "Job title"}</label>
+          <input type="text" id="edit-staff-job-title" value="${escapeSupportHtml(m.jobTitle || "")}" placeholder="${escapeSupportHtml(jobTitlePh)}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm" />
+        </div>
+        <div>
+          <label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "البريد الإلكتروني" : "Email address"}</label>
+          <input type="email" id="edit-staff-email" value="${escapeSupportHtml(m.email || "")}" dir="ltr" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-mono text-xs" />
+        </div>
+        <div class="grid grid-cols-2 gap-2.5">${branchSelectHtml}${roleSelectHtml}</div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <select id="edit-staff-pay-type" class="px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold">
+            <option value="fixed" ${m.payType !== "hourly" ? "selected" : ""}>${t("payFixed")}</option>
+            <option value="hourly" ${m.payType === "hourly" ? "selected" : ""}>${t("payHourly")}</option>
+          </select>
+          <input type="number" step="0.01" id="edit-staff-pay-rate" value="${Number(m.payRate || 0)}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white" />
+        </div>
+      `;
+
+      const authBody = `
+        <div class="space-y-2.5">
+          <div>
+            <label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "كلمة السر" : "Password"}</label>
+            <input type="password" id="edit-staff-password" minlength="6" autocomplete="new-password" placeholder="${isAr ? "لا يمكن عرض كلمة السر الحالية" : "Current password is hidden"}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs" />
+          </div>
+          <button type="button" onclick="sendStaffPasswordReset('${uid}')" class="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs">
+            ${isAr ? "تغيير كلمة السر (إرسال رابط)" : "Change Password (Send Link)"}
+          </button>
+          <p class="text-[10px] text-slate-500">${isAr ? "حفظ النافذة يحدّث البريد في سجل المتجر؛ تغيير كلمة السر الفعلية يتم عبر الرابط المرسل إلى البريد." : "Saving updates the store email; password changes are completed via the reset link."}</p>
+        </div>
+      `;
 
       openModal(`${t("editTask")} — ${m.name}`, `<form onsubmit="saveStaffEdit(event, '${uid}')" class="space-y-2.5 text-xs">
         ${wrapAccordionSection("acc-basic", isAr ? "البيانات والراتب" : "Profile & Salary", `${getBranchName(m.branchId)} • ${Number(m.payRate || 0)}`, basicBody, true)}
+        ${wrapAccordionSection("acc-auth", isAr ? "كلمة السر وتغيير كلمة السر" : "Password & Reset", m.email || (isAr ? "غير مسجل" : "No email"), authBody, false)}
         ${wrapAccordionSection("acc-shift", isAr ? "الدوام والسماح" : "Shift & Grace", `${m.shiftStart || "09:00"} - ${m.shiftEnd || "17:00"}`, renderStaffShiftInputs("edit-staff", "edit-staff", m, isAr), false)}
         ${wrapAccordionSection("acc-off-days", isAr ? "العطل الأسبوعية والخصومات" : "Off Days & Deductions", `${isAr ? "الإدارة" : "Admin"}: ${storeOffLabel}`, renderOffDaysOnlyHtml("edit-staff", m, isAr), false)}
         ${wrapAccordionSection("acc-leaves", isAr ? "الإجازات والترحيل" : "Leave & Rollover", `${isAr ? `شهري ${cfg.monthlyAllowance} • سنوي ${cfg.annualAllowance}` : `M ${cfg.monthlyAllowance} • Y ${cfg.annualAllowance}`}`, renderLeavesBalanceHtml("edit-staff", m, isAr), false)}
@@ -340,7 +393,7 @@ export function createStaffAdminModule(ctx) {
       e.preventDefault(); if (!can("canManageStaff")) return;
       const m = state.members?.[uid]; if (!m || m.role === "owner") return;
       if (isBranchManager() && (m.branchId || "") !== getMyBranchId()) return showToast(t("noPermission"), "error");
-      const name = document.getElementById("edit-staff-name").value.trim(), jobTitle = document.getElementById("edit-staff-job-title").value.trim(), permissions = readPermissionsFromEditor("edit-staff");
+      const name = document.getElementById("edit-staff-name").value.trim(), jobTitle = document.getElementById("edit-staff-job-title").value.trim(), email = (document.getElementById("edit-staff-email")?.value ?? m.email ?? "").trim(), permissions = readPermissionsFromEditor("edit-staff");
       const branchId = isStoreOwner() ? (document.getElementById("edit-staff-branch-id")?.value || "") : (m.branchId || getMyBranchId());
       const role = isStoreOwner() && document.getElementById("edit-staff-role")?.value === "branch_manager" ? "branch_manager" : "staff";
       const shiftStart = document.getElementById("edit-staff-shift-start")?.value || "09:00";
@@ -368,7 +421,7 @@ export function createStaffAdminModule(ctx) {
 
       setLoading(true);
       try {
-        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), { name, jobTitle, role, branchId, hireDate, payType: document.getElementById("edit-staff-pay-type").value === "hourly" ? "hourly" : "fixed", payRate: Number(document.getElementById("edit-staff-pay-rate").value || 0), canAccessInventory: Boolean(permissions.canManageInventory), permissions, shiftStart, shiftEnd, graceMinutes: Math.max(0, Number(document.getElementById("edit-staff-grace-min")?.value ?? 10)), offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, leaveConfig: finalLeaveConfig }), 25000);
+        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), { name, jobTitle, email, role, branchId, hireDate, payType: document.getElementById("edit-staff-pay-type").value === "hourly" ? "hourly" : "fixed", payRate: Number(document.getElementById("edit-staff-pay-rate").value || 0), canAccessInventory: Boolean(permissions.canManageInventory), permissions, shiftStart, shiftEnd, graceMinutes: Math.max(0, Number(document.getElementById("edit-staff-grace-min")?.value ?? 10)), offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, leaveConfig: finalLeaveConfig }), 25000);
         await writeAuditLog("staff_edit", name, `${role} • ${getBranchName(branchId)}${applyRolloverNow ? " • rollover" : ""}`); closeModal({ forceAll: true }); showToast(t("savedToast"), "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
