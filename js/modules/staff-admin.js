@@ -1,0 +1,278 @@
+import { ref, set, update, push } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { createUserWithEmailAndPassword, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { normalizeOffDaysList, formatStoreOffDaysLabel } from "./branches.js";
+
+const OFF_DAY_NAMES_AR = ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
+const OFF_DAY_NAMES_EN = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+function computeShiftDurationHours(shiftStart = "09:00", shiftEnd = "17:00") {
+  const parseMin = (hhmm) => {
+    const [h, m] = String(hhmm || "").split(":").map(Number);
+    if (!Number.isFinite(h) || !Number.isFinite(m)) return null;
+    return h * 60 + m;
+  };
+  const s = parseMin(shiftStart);
+  const e = parseMin(shiftEnd);
+  if (s === null || e === null) return 8;
+  let diff = e - s;
+  if (diff <= 0) diff += 24 * 60;
+  return Math.max(0.5, Number((diff / 60).toFixed(2)));
+}
+
+function parseCapOrNull(raw) {
+  if (raw === null || raw === undefined || String(raw).trim() === "") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Number(n.toFixed(2)) : null;
+}
+
+export function createStaffAdminModule(ctx) {
+  const {
+    db, secondaryAuth, state, t, ui, isArLang, isStoreOwner, isBranchManager,
+    can, escapeSupportHtml, getBranchName, getBranchOptionsHtml, getMyBranchId,
+    getStaffLimitByPlan, getStaffCount, permissionKeys, buildPermissionsPreset,
+    normalizeMemberPermissions, normalizeLeaveConfig, getLeaveInfo,
+    getCurrentYearlyPeriodKey, getCurrentMonthlyPeriodKey,
+    withTimeout, formatErr, setLoading, showToast, writeAuditLog, openModal, closeModal
+  } = ctx;
+
+  function renderStaffShiftInputs(prefix = "staff", offPrefix = "staff", member = null, isAr = true) {
+    const startId = `${prefix}-shift-start`;
+    const endId = `${prefix}-shift-end`;
+    const graceId = `${prefix}-grace-min`;
+    const startVal = member?.shiftStart || "09:00";
+    const endVal = member?.shiftEnd || "17:00";
+    const graceVal = Number(member?.graceMinutes ?? 10);
+    const shiftHours = computeShiftDurationHours(startVal, endVal);
+    const syncCall = `syncStaffShiftPolicyLabel('${prefix}', '${offPrefix}')`;
+
+    return `
+      <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs overflow-hidden">
+        <div class="flex items-center justify-between gap-2">
+          <span class="font-extrabold text-slate-800">${isAr ? "مواعيد الدوام والسماح" : "Shift & Grace Period"}</span>
+          <span id="${prefix}-shift-hours-badge" class="text-[10px] font-mono font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-full shrink-0" dir="ltr">${shiftHours}h</span>
+        </div>
+        <div class="space-y-2">
+          <div class="min-w-0"><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "بداية الدوام" : "Shift start"}</label><input type="time" id="${startId}" value="${startVal}" oninput="${syncCall}" onchange="${syncCall}" onblur="${syncCall}" class="block w-full max-w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200 bg-white font-mono text-sm appearance-none" dir="ltr" /></div>
+          <div class="min-w-0"><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "نهاية الدوام" : "Shift end"}</label><input type="time" id="${endId}" value="${endVal}" oninput="${syncCall}" onchange="${syncCall}" onblur="${syncCall}" class="block w-full max-w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200 bg-white font-mono text-sm appearance-none" dir="ltr" /></div>
+        </div>
+        <div class="min-w-0"><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "سماح التأخير (دقيقة)" : "Grace period (min)"}</label><input type="number" min="0" max="120" id="${graceId}" value="${graceVal}" class="block w-full max-w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200 bg-white font-mono text-sm" dir="ltr" /></div>
+      </div>
+    `;
+  }
+
+  function renderStaffOffDaysControls(prefix = "staff", member = null, isAr = true) {
+    const mode = member?.offDayMode || "inherit";
+    const selectedDays = new Set(normalizeOffDaysList(member?.weeklyOffDays));
+    const payOff = member?.payOffDays !== false;
+    const earlyLeavePolicy = member?.earlyLeavePolicy === "half_day" ? "half_day" : "proportional";
+    const shiftHours = computeShiftDurationHours(member?.shiftStart || "09:00", member?.shiftEnd || "17:00");
+    const cfg = normalizeLeaveConfig(member || {}, state.meta || {});
+    const leave = getLeaveInfo(member || {}, state.meta || {});
+    const dayNames = isAr ? OFF_DAY_NAMES_AR : OFF_DAY_NAMES_EN;
+    const storeOffLabel = formatStoreOffDaysLabel(state.meta?.weeklyOffDays ?? [5], isAr);
+
+    return `
+      <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs">
+        <div class="flex items-center justify-between"><span class="font-extrabold text-slate-800">${isAr ? "تفاصيل العطل والإجازات" : "Off Days & Leave"}</span><span class="text-[10px] text-slate-500">${isAr ? "أسبوعية • شهرية • سنوية" : "Weekly • Monthly • Annual"}</span></div>
+        <div class="grid grid-cols-2 gap-2">
+          <div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "نظام العطلة الأسبوعية" : "Weekly off-day rule"}</label><select id="${prefix}-off-mode" onchange="toggleStaffOffDaysBox('${prefix}')" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="inherit" ${mode === "inherit" ? "selected" : ""}>${isAr ? "يتبع عطلة الإدارة" : "Inherit store off days"}</option><option value="none" ${mode === "none" ? "selected" : ""}>${isAr ? "بدون عطل أسبوعية" : "No weekly off days"}</option><option value="custom" ${mode === "custom" ? "selected" : ""}>${isAr ? "أيام عطلة خاصة" : "Custom off days"}</option></select></div>
+          <div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "أجر العطلة" : "Off-day pay"}</label><select id="${prefix}-pay-off" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="1" ${payOff ? "selected" : ""}>${isAr ? "أجر العطلة: مدفوع" : "Off days: Paid"}</option><option value="0" ${!payOff ? "selected" : ""}>${isAr ? "أجر العطلة: غير مدفوع" : "Off days: Unpaid"}</option></select></div>
+        </div>
+        <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-indigo-50/70 border border-indigo-100 text-[11px]">
+          <span class="text-slate-700">${isAr ? "عطلة الإدارة الحالية:" : "Current admin off days:"} <b class="text-indigo-900">${escapeSupportHtml(storeOffLabel)}</b></span>
+          ${can("canManageSettings") ? `<button type="button" onclick="openStoreOffDaysModal('${prefix}')" class="px-2.5 py-1 rounded-lg bg-white border border-indigo-200 text-indigo-700 font-bold shrink-0">${isAr ? "تعديل" : "Edit"}</button>` : ""}
+        </div>
+        <div class="space-y-1">
+          <label class="block text-[10px] font-bold text-slate-600">${isAr ? "خصم المغادرة المبكرة (من الرصيد السنوي)" : "Early leave deduction (annual)"}</label>
+          <select id="${prefix}-early-leave-policy" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold">
+            <option value="proportional" ${earlyLeavePolicy === "proportional" ? "selected" : ""}>${isAr ? `نسبة وتناسب (حسب الساعات الناقصة من ${shiftHours}h)` : `Proportional (${shiftHours}h shift)`}</option>
+            <option value="half_day" ${earlyLeavePolicy === "half_day" ? "selected" : ""}>${isAr ? "نصف يوم ثابت (0.5 يوم)" : "Fixed half day (0.5)"}</option>
+          </select>
+        </div>
+        <div id="${prefix}-off-days-box" class="${mode === "custom" ? "" : "hidden"} space-y-1.5 pt-1">
+          <span class="block text-[11px] font-bold text-slate-600">${isAr ? "اختر أيام العطلة الخاصة بالموظف:" : "Select custom off days:"}</span>
+          <div class="grid grid-cols-4 gap-1.5">${dayNames.map((label, idx) => `<label class="flex items-center gap-1.5 p-1.5 rounded-lg bg-white border border-slate-200 font-bold cursor-pointer"><input type="checkbox" class="${prefix}-off-day-cb w-3.5 h-3.5 accent-indigo-600" value="${idx}" ${selectedDays.has(idx) ? "checked" : ""} /><span>${label}</span></label>`).join("")}</div>
+        </div>
+        <div class="grid grid-cols-3 gap-2 pt-1 border-t border-slate-200/80">
+          <div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "إجازات شهرية" : "Monthly"}</label><input type="number" step="0.5" min="0" id="${prefix}-leave-monthly" value="${cfg.monthlyAllowance}" class="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white font-mono" dir="ltr" /></div>
+          <div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "إجازات سنوية" : "Annual"}</label><input type="number" step="0.5" min="0" id="${prefix}-leave-annual" value="${cfg.annualAllowance}" class="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white font-mono" dir="ltr" /></div>
+          <div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "المستخدم (تلقائي)" : "Used (auto)"}</label><div id="${prefix}-leave-used-display" class="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-100 text-slate-700 font-mono text-xs" dir="ltr">${Number(leave.used ?? 0).toFixed(2)}</div></div>
+        </div>
+        <div class="p-2.5 rounded-xl bg-white border border-slate-200 space-y-2">
+          <div class="flex items-center justify-between gap-2"><span class="font-bold text-slate-800">${isAr ? "تجديد وترحيل المتبقي" : "Renewal & Rollover"}</span><span class="text-[10px] font-mono text-indigo-700">${isAr ? "مرحّل" : "Carried"}: ${cfg.yearlyCarriedOver}س / ${cfg.monthlyCarriedOver}ش</span></div>
+          <div class="grid grid-cols-2 gap-2">
+            <div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "تاريخ التعيين" : "Hire date"}</label><input type="date" id="${prefix}-hire-date" value="${escapeSupportHtml(cfg.hireDate)}" class="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white font-mono text-[11px]" dir="ltr" /></div>
+            <div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "مرجع التجديد السنوي" : "Annual anchor"}</label><select id="${prefix}-renewal-anchor" class="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white font-bold text-[11px]"><option value="hire_date" ${cfg.renewalAnchor === "hire_date" ? "selected" : ""}>${isAr ? "من تاريخ التعيين" : "From hire date"}</option><option value="calendar_year" ${cfg.renewalAnchor === "calendar_year" ? "selected" : ""}>${isAr ? "بداية السنة" : "Calendar year"}</option></select></div>
+          </div>
+          <div class="grid grid-cols-3 gap-2">
+            <div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "مرجع الشهري" : "Monthly anchor"}</label><select id="${prefix}-monthly-anchor" class="w-full px-2 py-1.5 rounded-xl border border-slate-200 bg-white font-bold text-[11px]"><option value="calendar_month" ${cfg.monthlyAnchorMode === "calendar_month" ? "selected" : ""}>${isAr ? "شهري" : "Monthly"}</option><option value="hire_day" ${cfg.monthlyAnchorMode === "hire_day" ? "selected" : ""}>${isAr ? "يوم التعيين" : "Hire day"}</option></select></div>
+            <div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "حد ترحيل السنوي" : "Yearly cap"}</label><input type="number" step="0.5" min="0" id="${prefix}-yearly-cap" value="${cfg.yearlyRolloverCap ?? ""}" placeholder="∞" class="w-full px-2 py-1.5 rounded-xl border border-slate-200 bg-white font-mono text-[11px]" dir="ltr" /></div>
+            <div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "حد ترحيل الشهري" : "Monthly cap"}</label><input type="number" step="0.5" min="0" id="${prefix}-monthly-cap" value="${cfg.monthlyRolloverCap ?? ""}" placeholder="∞" class="w-full px-2 py-1.5 rounded-xl border border-slate-200 bg-white font-mono text-[11px]" dir="ltr" /></div>
+          </div>
+          <label class="flex items-center gap-2 pt-0.5 cursor-pointer text-[11px] font-bold text-indigo-900"><input type="checkbox" id="${prefix}-apply-rollover-now" class="w-3.5 h-3.5 accent-indigo-600 rounded" /><span>${isAr ? "ترحيل المتبقي وتجديد الفترة الآن عند الحفظ" : "Apply rollover & reset period on save"}</span></label>
+        </div>
+      </div>
+    `;
+  }
+
+  function readStaffOffDaysFromForm(prefix = "staff", prevMember = null) {
+    const rawMode = document.getElementById(`${prefix}-off-mode`)?.value;
+    const offDayMode = rawMode === "custom" || rawMode === "none" ? rawMode : "inherit";
+    const payOffDays = document.getElementById(`${prefix}-pay-off`)?.value !== "0";
+    const earlyLeavePolicy = document.getElementById(`${prefix}-early-leave-policy`)?.value === "half_day" ? "half_day" : "proportional";
+    const weeklyOffDays = offDayMode === "custom"
+      ? normalizeOffDaysList(Array.from(document.querySelectorAll(`.${prefix}-off-day-cb:checked`)).map(cb => cb.value))
+      : [];
+
+    const prevCfg = normalizeLeaveConfig(prevMember || {}, state.meta || {});
+    const monthlyAllowance = Math.max(0, Number(document.getElementById(`${prefix}-leave-monthly`)?.value ?? prevCfg.monthlyAllowance));
+    const annualAllowance = Math.max(0, Number(document.getElementById(`${prefix}-leave-annual`)?.value ?? prevCfg.annualAllowance));
+    const hireDate = document.getElementById(`${prefix}-hire-date`)?.value || prevCfg.hireDate;
+    const renewalAnchor = document.getElementById(`${prefix}-renewal-anchor`)?.value === "calendar_year" ? "calendar_year" : "hire_date";
+    const monthlyAnchorMode = document.getElementById(`${prefix}-monthly-anchor`)?.value === "hire_day" ? "hire_day" : "calendar_month";
+    const yearlyRolloverCap = parseCapOrNull(document.getElementById(`${prefix}-yearly-cap`)?.value);
+    const monthlyRolloverCap = parseCapOrNull(document.getElementById(`${prefix}-monthly-cap`)?.value);
+    const applyRolloverNow = Boolean(document.getElementById(`${prefix}-apply-rollover-now`)?.checked);
+
+    let { yearlyCarriedOver, monthlyCarriedOver, annualUsed, monthlyUsed, lastYearlyPeriodKey, lastMonthlyPeriodKey } = prevCfg;
+    const mode = annualAllowance > 0 && monthlyAllowance === 0 ? "annual" : "monthly";
+
+    let leaveConfig = { ...prevCfg, mode, hireDate, renewalAnchor, monthlyAnchorMode, monthlyAllowance, annualAllowance, monthlyUsed, annualUsed, yearlyCarriedOver, monthlyCarriedOver, yearlyRolloverCap, monthlyRolloverCap, lastYearlyPeriodKey, lastMonthlyPeriodKey };
+
+    if (applyRolloverNow) {
+      const now = new Date();
+      lastYearlyPeriodKey = getCurrentYearlyPeriodKey(leaveConfig, state.meta || {}, now);
+      lastMonthlyPeriodKey = getCurrentMonthlyPeriodKey(leaveConfig, state.meta || {}, now);
+      const prevYearRem = Math.max(0, yearlyCarriedOver + annualAllowance - annualUsed);
+      yearlyCarriedOver = Number((yearlyRolloverCap === null ? prevYearRem : Math.min(prevYearRem, yearlyRolloverCap)).toFixed(2));
+      annualUsed = 0;
+      if (monthlyAllowance > 0 || monthlyCarriedOver > 0 || monthlyUsed > 0) {
+        const prevMonthRem = Math.max(0, monthlyCarriedOver + monthlyAllowance - monthlyUsed);
+        monthlyCarriedOver = Number((monthlyRolloverCap === null ? prevMonthRem : Math.min(prevMonthRem, monthlyRolloverCap)).toFixed(2));
+        monthlyUsed = 0;
+      }
+      leaveConfig = { ...leaveConfig, yearlyCarriedOver, monthlyCarriedOver, annualUsed, monthlyUsed, lastYearlyPeriodKey, lastMonthlyPeriodKey };
+    }
+    return { offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, hireDate, leaveConfig, applyRolloverNow };
+  }
+
+  function renderPermissionsEditorHtml(prefix = "staff", currentPerms = {}) {
+    const p = { ...buildPermissionsPreset("basic", false), ...(currentPerms || {}) };
+    const isAr = isArLang();
+    const labels = [
+      { key: "fullManagerView", title: isAr ? "وصول كامل مثل المدير" : "Full Manager Access", desc: isAr ? "يرى كل شيء يراه المدير" : "Same visibility as owner" },
+      { key: "canViewTimesheets", title: isAr ? "عرض التايم شيت وطلبات العطل" : "View Timesheets & Leave", desc: isAr ? "مراجعة دوام الموظفين والرزنامة الشهرية" : "Review shifts and calendars" },
+      { key: "canEditAttendance", title: isAr ? "تعديل وإضافة حركات الدوام" : "Edit Attendance", desc: isAr ? "إضافة/تعديل/حذف أوقات الدخول والبريك والخروج" : "Add, edit, or delete punches" },
+      { key: "canManageStaff", title: isAr ? "إدارة الموظفين وصلاحياتهم" : "Manage Staff", desc: isAr ? "إضافة موظف وتعديل بياناته" : "Add and edit staff accounts" },
+      { key: "canViewPayroll", title: isAr ? "حساب وتصدير الرواتب" : "Payroll & Export", desc: isAr ? "عرض الأجور وحساب الراتب وتصدير CSV" : "Calculate payroll and export CSV" },
+      { key: "canViewLogs", title: isAr ? "عرض الحركات وسجل التدقيق" : "View Logs & Audit", desc: isAr ? "الاطلاع على سجل المخزون والعمليات" : "View inventory and audit logs" },
+      { key: "canManageSettings", title: isAr ? "إدارة إعدادات المتجر وGPS" : "Manage Settings & GPS", desc: isAr ? "تعديل اسم المتجر والعملة والنسخ الاحتياطي" : "Edit store info, GPS, and backups" },
+      { key: "canManageInventory", title: isAr ? "إدارة وتعديل المخزون" : "Manage Inventory", desc: isAr ? "إضافة/تعديل/حذف الأصناف والجرد" : "Add, edit, and delete products" }
+    ];
+    return `<div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs"><div class="flex items-center justify-between gap-2 flex-wrap"><p class="font-extrabold text-slate-800">${isAr ? "مستوى الصلاحيات" : "Permissions"}</p><div class="flex items-center gap-1"><button type="button" onclick="applyPermPreset('${prefix}', 'basic')" class="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[10px] font-bold">${isAr ? "صلاحيات أقل" : "Basic"}</button><button type="button" onclick="applyPermPreset('${prefix}', 'supervisor')" class="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 text-[10px] font-bold">${isAr ? "مشرف" : "Supervisor"}</button><button type="button" onclick="applyPermPreset('${prefix}', 'full_manager')" class="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[10px] font-bold">${isAr ? "كامل مثل المدير" : "Full"}</button></div></div><div class="space-y-1.5">${labels.map(item => `<label class="flex items-start justify-between gap-2.5 p-2 rounded-xl bg-white border border-slate-200/80 cursor-pointer"><div class="min-w-0"><p class="font-bold text-slate-900">${item.title}</p><p class="text-[10px] text-slate-500">${item.desc}</p></div><input type="checkbox" id="${prefix}-perm-${item.key}" ${p[item.key] ? "checked" : ""} onchange="onPermCheckboxChange('${prefix}', '${item.key}')" class="w-4 h-4 accent-indigo-600 mt-0.5 shrink-0" /></label>`).join("")}</div></div>`;
+  }
+
+  function readPermissionsFromEditor(prefix = "staff") {
+    const perms = {};
+    permissionKeys.forEach(k => { perms[k] = Boolean(document.getElementById(`${prefix}-perm-${k}`)?.checked); });
+    if (perms.fullManagerView) permissionKeys.forEach(k => { perms[k] = true; });
+    return perms;
+  }
+
+  function registerWindowHandlers() {
+    window.toggleStaffOffDaysBox = function(prefix = "staff") {
+      const mode = document.getElementById(`${prefix}-off-mode`)?.value;
+      const box = document.getElementById(`${prefix}-off-days-box`);
+      if (box) box.classList.toggle("hidden", mode !== "custom");
+    };
+
+    window.syncStaffShiftPolicyLabel = function(prefix = "staff", offPrefix = "") {
+      const isAr = isArLang();
+      const startVal = document.getElementById(`${prefix}-shift-start`)?.value || "09:00";
+      const endVal = document.getElementById(`${prefix}-shift-end`)?.value || "17:00";
+      const shiftHours = computeShiftDurationHours(startVal, endVal);
+      const badge = document.getElementById(`${prefix}-shift-hours-badge`);
+      if (badge) badge.textContent = `${shiftHours}h`;
+      const resolvedOffPrefix = offPrefix || (prefix === "staff" ? "add-staff" : prefix);
+      const sel = document.getElementById(`${resolvedOffPrefix}-early-leave-policy`);
+      const propOpt = sel?.querySelector('option[value="proportional"]');
+      if (propOpt) propOpt.textContent = isAr ? `نسبة وتناسب (حسب الساعات الناقصة من ${shiftHours}h)` : `Proportional (${shiftHours}h shift)`;
+    };
+
+    window.applyPermPreset = (prefix, preset) => {
+      const p = buildPermissionsPreset(preset, preset !== "basic");
+      permissionKeys.forEach(k => { const el = document.getElementById(`${prefix}-perm-${k}`); if (el) el.checked = Boolean(p[k]); });
+    };
+    window.onPermCheckboxChange = (prefix, key) => {
+      if (key === "fullManagerView" && document.getElementById(`${prefix}-perm-fullManagerView`)?.checked) window.applyPermPreset(prefix, "full_manager");
+    };
+
+    window.openAddStaffModal = () => {
+      if (!can("canManageStaff")) return showToast(t("noPermission"), "error");
+      if (getStaffCount() >= getStaffLimitByPlan(state.meta || {})) return showToast(ui("تم الوصول للحد الأقصى للموظفين", "Staff limit reached"), "error");
+      const isAr = isArLang();
+      const defaultBranchId = isStoreOwner() && state.selectedBranchFilter && state.selectedBranchFilter !== "all" ? state.selectedBranchFilter : getMyBranchId();
+      const branchSelectHtml = isStoreOwner()
+        ? `<div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "الفرع" : "Branch"}</label><select id="staff-branch-id" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold">${getBranchOptionsHtml(defaultBranchId, false, isAr)}</select></div>`
+        : `<div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "الفرع" : "Branch"}</label><div class="px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700">${escapeSupportHtml(getBranchName(getMyBranchId()))}</div></div>`;
+      const roleSelectHtml = isStoreOwner()
+        ? `<div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "الدور" : "Role"}</label><select id="staff-role" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="staff">${isAr ? "موظف" : "Staff"}</option><option value="branch_manager">${isAr ? "مدير فرع" : "Branch Manager"}</option></select></div>`
+        : `<div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "الدور" : "Role"}</label><div class="px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700">${isAr ? "موظف" : "Staff"}</div></div>`;
+      openModal(t("addStaff"), `<form onsubmit="createStaffAccount(event)" class="space-y-3 text-xs"><input type="text" id="staff-name" required placeholder="${t("ownerNameLabel")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="text" id="staff-job-title" placeholder="${t("jobTitlePlaceholder")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><div class="grid grid-cols-2 gap-2.5">${branchSelectHtml}${roleSelectHtml}</div><input type="email" id="staff-email" required placeholder="staff@store.com" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="password" id="staff-password" required minlength="6" placeholder="${t("passwordLabel")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><div class="grid grid-cols-2 gap-2.5"><select id="staff-pay-type" class="px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="fixed">${t("payFixed")}</option><option value="hourly">${t("payHourly")}</option></select><input type="number" step="0.01" id="staff-pay-rate" value="0" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200" /></div>${renderStaffShiftInputs("staff", "add-staff", null, isAr)}${renderStaffOffDaysControls("add-staff", null, isAr)}${renderPermissionsEditorHtml("staff", buildPermissionsPreset("basic", false))}<button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">${t("saveBtn")}</button></form>`);
+    };
+
+    window.createStaffAccount = async e => {
+      e.preventDefault(); if (!can("canManageStaff")) return;
+      const name = document.getElementById("staff-name").value.trim(), jobTitle = document.getElementById("staff-job-title").value.trim() || t("staffRole"), email = document.getElementById("staff-email").value.trim(), permissions = readPermissionsFromEditor("staff");
+      const branchId = isStoreOwner() ? (document.getElementById("staff-branch-id")?.value || "") : getMyBranchId();
+      const role = isStoreOwner() && document.getElementById("staff-role")?.value === "branch_manager" ? "branch_manager" : "staff";
+      const finalPerms = role === "branch_manager" ? buildPermissionsPreset("supervisor", false) : permissions;
+      const shiftStart = document.getElementById("staff-shift-start")?.value || "09:00";
+      const shiftEnd = document.getElementById("staff-shift-end")?.value || "17:00";
+      const { offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, hireDate, leaveConfig } = readStaffOffDaysFromForm("add-staff", null);
+      const now = Date.now();
+      setLoading(true, ui("جاري إنشاء حساب الموظف...", "Creating account..."));
+      try {
+        const cred = await withTimeout(createUserWithEmailAndPassword(secondaryAuth, email, document.getElementById("staff-password").value), 25000);
+        await withTimeout(set(ref(db, `commercial_stores/${state.storeId}/members/${cred.user.uid}`), { uid: cred.user.uid, name, jobTitle, email, role, branchId, hireDate, status: "active", canAccessInventory: Boolean(finalPerms.canManageInventory), permissions: finalPerms, payType: document.getElementById("staff-pay-type").value === "hourly" ? "hourly" : "fixed", payRate: Number(document.getElementById("staff-pay-rate").value || 0), shiftStart, shiftEnd, graceMinutes: Math.max(0, Number(document.getElementById("staff-grace-min")?.value ?? 10)), offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, leaveConfig, createdAt: now }), 25000);
+        await signOut(secondaryAuth); await writeAuditLog("staff_add", name, `${role} • ${getBranchName(branchId)}`); closeModal({ forceAll: true }); showToast(t("savedToast"), "success");
+      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
+    };
+
+    window.openEditStaffModal = uid => {
+      if (!can("canManageStaff")) return showToast(t("noPermission"), "error");
+      const m = state.members?.[uid]; if (!m || m.role === "owner") return;
+      if (isBranchManager() && (m.branchId || "") !== getMyBranchId()) return showToast(t("noPermission"), "error");
+      const perms = normalizeMemberPermissions(m), isAr = isArLang();
+      const branchSelectHtml = isStoreOwner()
+        ? `<div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "الفرع" : "Branch"}</label><select id="edit-staff-branch-id" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold">${getBranchOptionsHtml(m.branchId || "", false, isAr)}</select></div>`
+        : `<div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "الفرع" : "Branch"}</label><div class="px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700">${escapeSupportHtml(getBranchName(m.branchId || getMyBranchId()))}</div></div>`;
+      const roleSelectHtml = isStoreOwner()
+        ? `<div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "الدور" : "Role"}</label><select id="edit-staff-role" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="staff" ${m.role !== "branch_manager" ? "selected" : ""}>${isAr ? "موظف" : "Staff"}</option><option value="branch_manager" ${m.role === "branch_manager" ? "selected" : ""}>${isAr ? "مدير فرع" : "Branch Manager"}</option></select></div>`
+        : `<div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "الدور" : "Role"}</label><div class="px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700">${m.role === "branch_manager" ? (isAr ? "مدير فرع" : "Branch Manager") : (isAr ? "موظف" : "Staff")}</div></div>`;
+      openModal(`${t("editTask")} — ${m.name}`, `<form onsubmit="saveStaffEdit(event, '${uid}')" class="space-y-3 text-xs"><input type="text" id="edit-staff-name" value="${(m.name || "").replace(/"/g, "&quot;")}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="text" id="edit-staff-job-title" value="${(m.jobTitle || "").replace(/"/g, "&quot;")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><div class="grid grid-cols-2 gap-2.5">${branchSelectHtml}${roleSelectHtml}</div><div class="grid grid-cols-2 gap-2.5"><select id="edit-staff-pay-type" class="px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="fixed" ${m.payType !== "hourly" ? "selected" : ""}>${t("payFixed")}</option><option value="hourly" ${m.payType === "hourly" ? "selected" : ""}>${t("payHourly")}</option></select><input type="number" step="0.01" id="edit-staff-pay-rate" value="${Number(m.payRate || 0)}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200" /></div>${renderStaffShiftInputs("edit-staff", "edit-staff", m, isAr)}${renderStaffOffDaysControls("edit-staff", m, isAr)}${renderPermissionsEditorHtml("edit-staff", perms)}<button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">${t("saveBtn")}</button></form>`);
+    };
+
+    window.saveStaffEdit = async (e, uid) => {
+      e.preventDefault(); if (!can("canManageStaff")) return;
+      const m = state.members?.[uid]; if (!m || m.role === "owner") return;
+      if (isBranchManager() && (m.branchId || "") !== getMyBranchId()) return showToast(t("noPermission"), "error");
+      const name = document.getElementById("edit-staff-name").value.trim(), jobTitle = document.getElementById("edit-staff-job-title").value.trim(), permissions = readPermissionsFromEditor("edit-staff");
+      const branchId = isStoreOwner() ? (document.getElementById("edit-staff-branch-id")?.value || "") : (m.branchId || getMyBranchId());
+      const role = isStoreOwner() && document.getElementById("edit-staff-role")?.value === "branch_manager" ? "branch_manager" : "staff";
+      const shiftStart = document.getElementById("edit-staff-shift-start")?.value || "09:00";
+      const shiftEnd = document.getElementById("edit-staff-shift-end")?.value || "17:00";
+      const { offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, hireDate, leaveConfig, applyRolloverNow } = readStaffOffDaysFromForm("edit-staff", m);
+      setLoading(true);
+      try {
+        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), { name, jobTitle, role, branchId, hireDate, payType: document.getElementById("edit-staff-pay-type").value === "hourly" ? "hourly" : "fixed", payRate: Number(document.getElementById("edit-staff-pay-rate").value || 0), canAccessInventory: Boolean(permissions.canManageInventory), permissions, shiftStart, shiftEnd, graceMinutes: Math.max(0, Number(document.getElementById("edit-staff-grace-min")?.value ?? 10)), offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, leaveConfig }));
+        if (applyRolloverNow) {
+          await push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "leave_rollover_manual", itemName: name, user: state.profile?.name || "", note: `${leaveConfig.renewalAnchor} • ${hireDate} • carried: ${leaveConfig.yearlyCarriedOver}y / ${leaveConfig.monthlyCarriedOver}m`, ts: Date.now() });
+        }
+        await writeAuditLog("staff_edit", name, `${role} • ${getBranchName(branchId)}`); closeModal({ forceAll: true }); showToast(applyRolloverNow ? ui("تم حفظ التعديلات وتطبيق الترحيل", "Saved & rollover applied") : t("savedToast"), "success");
+      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
+    };
+  }
+
+  return { registerWindowHandlers };
+}
