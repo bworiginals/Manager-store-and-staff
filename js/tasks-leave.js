@@ -282,6 +282,19 @@ export function createTasksLeaveModule(ctx) {
   const { state, t, formatTimeAMPM, formatErr, withTimeout, setLoading, showToast, writeAuditLog, openModal, closeModal, hasManagerAccess, can } = ctx;
   const checkedMembersInSession = new Set();
 
+  const canReviewLeave = () =>
+    Boolean(can("canViewTimesheets") || can("canEditAttendance") || can("canManageStaff"));
+
+  const canReviewRequestForMember = (reqObj) => {
+    if (!canReviewLeave()) return false;
+    if (state.profile?.role === "owner") return true;
+    const perms = state.profile?.permissions || {};
+    if (perms.fullManagerView) return true;
+    const myBranch = state.profile?.branchId || "";
+    const reqBranch = reqObj?.branchId || state.members?.[reqObj?.uid]?.branchId || "";
+    return !myBranch || myBranch === reqBranch;
+  };
+
   const tr = (key) => {
     const val = t(key);
     if (val && val !== key) return val;
@@ -388,6 +401,7 @@ export function createTasksLeaveModule(ctx) {
   function renderOwnerLeaveRequestsSection() {
     const reqs = Object.entries(state.leaveRequests || {})
       .map(([id, v]) => ({ id, ...v }))
+      .filter(r => canReviewRequestForMember(r))
       .sort((a, b) => (a.status === "pending" ? -1 : 1) - (b.status === "pending" ? -1 : 1) || (b.createdAt || 0) - (a.createdAt || 0));
     const pendingCount = reqs.filter(r => r.status === "pending").length;
 
@@ -747,9 +761,9 @@ export function createTasksLeaveModule(ctx) {
     };
 
     window.reviewLeaveRequest = async function(reqId, approve) {
-      if (!can("canViewTimesheets")) return;
       const reqObj = state.leaveRequests?.[reqId];
       if (!reqObj || reqObj.status !== "pending") return;
+      if (!canReviewRequestForMember(reqObj)) return showToast(t("noPermission"), "error");
       const member = state.members?.[reqObj.uid] || {};
       const cfg = normalizeLeaveConfig(member, state.meta || {});
       let days = Math.max(0, Number(reqObj.days || 0));
