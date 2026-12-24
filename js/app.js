@@ -198,7 +198,11 @@ async function bootWorkspace(uid, storeId) {
 
   if (can("canManageStaff") || can("canViewTimesheets") || can("canViewPayroll")) {
     const membersRef = ref(db, `commercial_stores/${storeId}/members`);
-    onValue(membersRef, snap => { state.members = snap.val() || {}; tasksLeaveMod.runLeaveRolloverForStore(false).catch(() => {}); window.renderApp(); });
+    onValue(membersRef, snap => {
+      state.members = snap.val() || {};
+      tasksLeaveMod.runLeaveRolloverForStore(false).catch(() => {});
+      window.renderApp();
+    });
     state.listeners.push(membersRef);
   }
   if (can("canViewTimesheets") || can("canViewPayroll")) { const attRef = ref(db, `commercial_stores/${storeId}/attendance`); onValue(attRef, snap => { state.attendance = snap.val() || {}; window.renderApp(); }); state.listeners.push(attRef); }
