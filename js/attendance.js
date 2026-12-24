@@ -215,7 +215,7 @@ export function computeTimesheetSummary(att = {}) {
   let grossWorkedSec = 0, breakSec = 0, workStart = null, breakStart = null, status = "off";
   for (const e of entries) {
     if (e.type === "in") { if (breakStart !== null) { breakSec += Math.max(0, Math.floor((e.ts - breakStart) / 1000)); breakStart = null; } workStart = e.ts; status = "working"; }
-    else if (e.type === "break") { if (workStart !== null) { grossWorkedSec += Math.max(0, Math.floor((e.ts - workStart) / 1000)); workStart = null; } breakStart = e.ts; status = "break"; }
+    else if (e.type === "break") { if (workStart !== null) { grossWorkedSec += Math.max(0, Math.floor((e.ts - workStart) / 1000)); workStart = null; } breakStart = ts; status = "break"; }
     else if (e.type === "out") { if (workStart !== null) { grossWorkedSec += Math.max(0, Math.floor((e.ts - workStart) / 1000)); workStart = null; } if (breakStart !== null) { breakSec += Math.max(0, Math.floor((e.ts - breakStart) / 1000)); breakStart = null; } status = "off"; }
   }
   const now = Date.now();
@@ -333,6 +333,28 @@ export function normalizeOvertimeMode(mode) {
 export function normalizeEarlyLeavePolicy(policy) {
   return policy === "half_day" ? "half_day" : "proportional";
 }
+function computeMemberShiftHours(member = {}) {
+  const parseMin = (hhmm) => {
+    const [h, m] = String(hhmm || "").split(":").map(Number);
+    if (!Number.isFinite(h) || !Number.isFinite(m)) return null;
+    return h * 60 + m;
+  };
+  const s = parseMin(member?.shiftStart || "09:00");
+  const e = parseMin(member?.shiftEnd || "17:00");
+  if (s === null || e === null) return 8;
+  let diff = e - s;
+  if (diff <= 0) diff += 24 * 60;
+  return Math.max(0.5, Number((diff / 60).toFixed(2)));
+}
+function computeEarlyLeaveDaysForDay(member = {}, dayEntries = [], workedHours = 0) {
+  const hasEarlyLeave = dayEntries.some(e => !e.synthetic && e.type === "out" && Boolean(e.earlyLeave));
+  if (!hasEarlyLeave) return 0;
+  const policy = normalizeEarlyLeavePolicy(member?.earlyLeavePolicy);
+  if (policy === "half_day") return 0.5;
+  const shiftHours = computeMemberShiftHours(member);
+  const missingHours = Math.max(0, shiftHours - workedHours);
+  return Math.min(1, Number((missingHours / shiftHours).toFixed(4)));
+}
 export function normalizeOffDays(days) {
   if (!Array.isArray(days)) return [];
   return [...new Set(days.map(Number).filter(d => Number.isInteger(d) && d >= 0 && d <= 6))];
@@ -400,6 +422,7 @@ export function buildPayrollDaysBreakdown(member, att = {}, startStr, endStr, ov
     let status = "absent";
     let deductionReason = "";
     let dayPay = 0;
+    let earlyLeaveDeductDays = 0;
 
     if (workedH > 0) {
       status = "present";
@@ -412,6 +435,16 @@ export function buildPayrollDaysBreakdown(member, att = {}, startStr, endStr, ov
           ? (payRate / 4) / 7
           : payRate / 30;
         dayPay = dailyBase + (otH * (dailyBase / dailyCapHours) * overtimeMult);
+      }
+      const rawEarlyDays = computeEarlyLeaveDaysForDay(member, dayEntries, workedH);
+      if (rawEarlyDays > 0) {
+        if (remainingLeave > 0) {
+          remainingLeave = Math.max(0, remainingLeave - rawEarlyDays);
+          deductionReason = "مغادرة مبكرة مغطاة من الرصيد";
+        } else {
+          earlyLeaveDeductDays = rawEarlyDays;
+          deductionReason = `خصم مغادرة مبكرة (${(rawEarlyDays * 100).toFixed(0)}%)`;
+        }
       }
     } else if (isOff) {
       status = "off";
@@ -444,6 +477,7 @@ export function buildPayrollDaysBreakdown(member, att = {}, startStr, endStr, ov
       netWorkedSec: sum.netWorkedSec,
       workedHours: workedH,
       dayPay,
+      earlyLeaveDeductDays,
       deductionReason,
     });
     cur.setDate(cur.getDate() + 1);
@@ -497,7 +531,8 @@ export function calcMemberPayrollForRange(member, att = {}, startMs, endMs, over
   const breakdownLeaveDays = daysBreakdown.filter(d => d.status === "leave_covered").length;
   const breakdownAbsentDays = daysBreakdown.filter(d => d.status === "absent_unpaid").length;
   const breakdownUnpaidOffDays = daysBreakdown.filter(d => d.status === "off_unpaid").length;
-  const totalDeductibleDays = breakdownAbsentDays + breakdownUnpaidOffDays;
+  const earlyLeaveDeductDays = Number(daysBreakdown.reduce((acc, d) => acc + Number(d.earlyLeaveDeductDays || 0), 0).toFixed(4));
+  const totalDeductibleDays = breakdownAbsentDays + breakdownUnpaidOffDays + earlyLeaveDeductDays;
 
   const attendedDays = Object.keys(byDay).filter(dk => computeDaySummary(byDay[dk], dk).grossWorkedSec > 0).length;
   const absentDays = breakdownAbsentDays;
@@ -534,7 +569,7 @@ export function calcMemberPayrollForRange(member, att = {}, startMs, endMs, over
     : normalizePayType(member.payType);
   const monthRefDays = 30;
 
-  let basePay = 0, overtimePay = 0, unpaidDeduction = 0;
+  let basePay = 0, overtimePay = 0, unpaidDeduction = 0, earlyLeaveDeduction = 0;
   if (payType === "hourly") {
     basePay = regularHours * payRate;
     overtimePay = overtimeHours * payRate * overtimeMult;
@@ -543,6 +578,7 @@ export function calcMemberPayrollForRange(member, att = {}, startMs, endMs, over
     const periodBase = isWeeklyFixedDiv4
       ? (payRate / 4)
       : (payRate * (stats.totalDays >= 28 ? 1 : Math.min(1, stats.totalDays / monthRefDays)));
+    earlyLeaveDeduction = earlyLeaveDeductDays * dailyRate;
     unpaidDeduction = totalDeductibleDays * dailyRate;
     basePay = Math.max(0, periodBase - unpaidDeduction);
 
@@ -563,6 +599,10 @@ export function calcMemberPayrollForRange(member, att = {}, startMs, endMs, over
     absentDays,
     leaveDays: breakdownLeaveDays,
     unpaidOffDays: breakdownUnpaidOffDays,
+    earlyLeaveDeductDays,
+    earlyLeaveDeduction: earlyLeaveDeduction.toFixed(2),
+    annualAllowance,
+    annualUsed,
     annualRemaining,
     chargeableAbsentDays,
     deductionAmount: unpaidDeduction.toFixed(2),
@@ -597,8 +637,8 @@ export function createAttendanceModule(ctx) {
   const t = (key, vars) => (typeof ctx.t === "function" ? ctx.t(key, vars) : key);
   const isAr = () => state.lang !== "en";
 
-  let lastCalendarContext = null; // { monthKey, uid, fromPayroll }
-  let lastPayrollModalContext = null; // { uid, name }
+  let lastCalendarContext = null;
+  let lastPayrollModalContext = null;
 
   async function recomputeAndSaveAttendance(uid, entriesObj, extraFields = {}) {
     const sum = computeTimesheetSummary({ entries: entriesObj || {} });
@@ -935,30 +975,12 @@ export function createAttendanceModule(ctx) {
           <div class="space-y-3">
             <h4 class="text-sm font-extrabold text-slate-900">Tracked Time</h4>
             <div class="grid grid-cols-2 gap-y-4 gap-x-6 text-xs">
-              <div>
-                <span class="block text-slate-400 mb-0.5">${t("firstInLabel")}</span>
-                <b class="text-sm font-extrabold text-slate-900 font-mono" dir="ltr">${formatTimeAMPM(sum.firstIn)}</b>
-              </div>
-              <div>
-                <span class="block text-slate-400 mb-0.5">${t("lastOutLabel")}</span>
-                <b class="text-sm font-extrabold text-slate-900 font-mono" dir="ltr">${formatTimeAMPM(sum.lastOut)}</b>
-              </div>
-              <div>
-                <span class="block text-slate-400 mb-0.5">Rounded First in</span>
-                <b class="text-sm font-bold text-slate-400 font-mono">—</b>
-              </div>
-              <div>
-                <span class="block text-slate-400 mb-0.5">Rounded Last out</span>
-                <b class="text-sm font-bold text-slate-400 font-mono">—</b>
-              </div>
-              <div>
-                <span class="block text-slate-400 mb-0.5">${t("breaksLabel")}</span>
-                <b class="text-sm font-extrabold text-slate-900 font-mono" dir="ltr">${formatHM(sum.breakSec)}</b>
-              </div>
-              <div>
-                <span class="block text-slate-400 mb-0.5">${t("totalLabel")}</span>
-                <b class="text-sm font-extrabold text-slate-900 font-mono" dir="ltr">${formatHM(sum.netWorkedSec)}</b>
-              </div>
+              <div><span class="block text-slate-400 mb-0.5">${t("firstInLabel")}</span><b class="text-sm font-extrabold text-slate-900 font-mono" dir="ltr">${formatTimeAMPM(sum.firstIn)}</b></div>
+              <div><span class="block text-slate-400 mb-0.5">${t("lastOutLabel")}</span><b class="text-sm font-extrabold text-slate-900 font-mono" dir="ltr">${formatTimeAMPM(sum.lastOut)}</b></div>
+              <div><span class="block text-slate-400 mb-0.5">Rounded First in</span><b class="text-sm font-bold text-slate-400 font-mono">—</b></div>
+              <div><span class="block text-slate-400 mb-0.5">Rounded Last out</span><b class="text-sm font-bold text-slate-400 font-mono">—</b></div>
+              <div><span class="block text-slate-400 mb-0.5">${t("breaksLabel")}</span><b class="text-sm font-extrabold text-slate-900 font-mono" dir="ltr">${formatHM(sum.breakSec)}</b></div>
+              <div><span class="block text-slate-400 mb-0.5">${t("totalLabel")}</span><b class="text-sm font-extrabold text-slate-900 font-mono" dir="ltr">${formatHM(sum.netWorkedSec)}</b></div>
             </div>
           </div>
 
@@ -973,14 +995,8 @@ export function createAttendanceModule(ctx) {
           <div class="space-y-3 pt-3 border-t border-slate-100">
             <h4 class="text-sm font-extrabold text-slate-900">Payroll Hours</h4>
             <div class="grid grid-cols-2 gap-6 text-xs">
-              <div>
-                <span class="block text-slate-400 mb-0.5">${t("regularHoursLabel")}</span>
-                <b class="text-sm font-extrabold text-slate-900 font-mono" dir="ltr">${formatHM(regularSec)}</b>
-              </div>
-              <div>
-                <span class="block text-slate-400 mb-0.5">${t("overtimeHoursLabel")}</span>
-                <b class="text-sm font-extrabold text-slate-900 font-mono" dir="ltr">${formatHM(overtimeSec)}</b>
-              </div>
+              <div><span class="block text-slate-400 mb-0.5">${t("regularHoursLabel")}</span><b class="text-sm font-extrabold text-slate-900 font-mono" dir="ltr">${formatHM(regularSec)}</b></div>
+              <div><span class="block text-slate-400 mb-0.5">${t("overtimeHoursLabel")}</span><b class="text-sm font-extrabold text-slate-900 font-mono" dir="ltr">${formatHM(overtimeSec)}</b></div>
             </div>
           </div>
         </div>
@@ -1045,36 +1061,14 @@ export function createAttendanceModule(ctx) {
           </div>
           <div id="sched-weekly-fields" class="space-y-2.5 ${s.cycle === "weekly" ? "" : "hidden"}">
             <div class="grid grid-cols-2 gap-2.5">
-              <div>
-                <label class="block font-bold mb-1">${ar ? "يوم الدفع" : "Payday"}</label>
-                <select id="sched-pay-weekday" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold">
-                  ${days.map((lbl, idx) => `<option value="${idx}" ${s.paydayWeekday === idx ? "selected" : ""}>${lbl}</option>`).join("")}
-                </select>
-              </div>
-              <div>
-                <label class="block font-bold mb-1">${ar ? "بداية فترة الحساب" : "Period Start"}</label>
-                <select id="sched-start-weekday" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold">
-                  ${days.map((lbl, idx) => `<option value="${idx}" ${s.periodStartWeekday === idx ? "selected" : ""}>${lbl}</option>`).join("")}
-                </select>
-              </div>
+              <div><label class="block font-bold mb-1">${ar ? "يوم الدفع" : "Payday"}</label><select id="sched-pay-weekday" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold">${days.map((lbl, idx) => `<option value="${idx}" ${s.paydayWeekday === idx ? "selected" : ""}>${lbl}</option>`).join("")}</select></div>
+              <div><label class="block font-bold mb-1">${ar ? "بداية فترة الحساب" : "Period Start"}</label><select id="sched-start-weekday" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold">${days.map((lbl, idx) => `<option value="${idx}" ${s.periodStartWeekday === idx ? "selected" : ""}>${lbl}</option>`).join("")}</select></div>
             </div>
-            <div>
-              <label class="block font-bold mb-1">${ar ? "طريقة احتساب الأسبوع" : "Weekly Calculation"}</label>
-              <select id="sched-weekly-mode" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold">
-                <option value="monthly_div_4" ${s.weeklyPayMode === "monthly_div_4" ? "selected" : ""}>${ar ? "الراتب الشهري ÷ 4" : "Monthly ÷ 4"}</option>
-                <option value="hourly" ${s.weeklyPayMode === "hourly" ? "selected" : ""}>${ar ? "بالساعة" : "Hourly"}</option>
-              </select>
-            </div>
+            <div><label class="block font-bold mb-1">${ar ? "طريقة احتساب الأسبوع" : "Weekly Calculation"}</label><select id="sched-weekly-mode" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="monthly_div_4" ${s.weeklyPayMode === "monthly_div_4" ? "selected" : ""}>${ar ? "الراتب الشهري ÷ 4" : "Monthly ÷ 4"}</option><option value="hourly" ${s.weeklyPayMode === "hourly" ? "selected" : ""}>${ar ? "بالساعة" : "Hourly"}</option></select></div>
           </div>
           <div id="sched-monthly-fields" class="grid grid-cols-2 gap-2.5 ${s.cycle === "monthly" ? "" : "hidden"}">
-            <div>
-              <label class="block font-bold mb-1">${ar ? "يوم الدفع من الشهر" : "Payday Day"}</label>
-              <input type="number" min="1" max="28" id="sched-pay-day" value="${s.paydayDayOfMonth}" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" />
-            </div>
-            <div>
-              <label class="block font-bold mb-1">${ar ? "بداية الفترة من الشهر" : "Period Start Day"}</label>
-              <input type="number" min="1" max="28" id="sched-start-day" value="${s.periodStartDayOfMonth}" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" />
-            </div>
+            <div><label class="block font-bold mb-1">${ar ? "يوم الدفع من الشهر" : "Payday Day"}</label><input type="number" min="1" max="28" id="sched-pay-day" value="${s.paydayDayOfMonth}" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
+            <div><label class="block font-bold mb-1">${ar ? "بداية الفترة من الشهر" : "Period Start Day"}</label><input type="number" min="1" max="28" id="sched-start-day" value="${s.periodStartDayOfMonth}" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
           </div>
           <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm">${t("saveBtn")}</button>
         </form>
@@ -1130,8 +1124,8 @@ export function createAttendanceModule(ctx) {
 
       const cells = days.map(d => {
         const dayNum = d.dateKey.slice(-2);
-        const isDed = d.status === "absent_unpaid" || d.status === "off_unpaid";
-        const cls = d.status === "present"
+        const isDed = d.status === "absent_unpaid" || d.status === "off_unpaid" || d.earlyLeaveDeductDays > 0;
+        const cls = d.status === "present" && d.earlyLeaveDeductDays === 0
           ? "bg-emerald-50 border-emerald-200 text-emerald-900"
           : isDed
             ? "bg-rose-50 border-rose-200 text-rose-800"
@@ -1140,9 +1134,11 @@ export function createAttendanceModule(ctx) {
               : d.status === "off"
                 ? "bg-slate-100 border-slate-200 text-slate-600"
                 : "bg-white border-slate-100 text-slate-400";
-        const subTxt = d.netWorkedSec > 0
-          ? formatHM(d.netWorkedSec)
-          : isDed ? (ar ? "خصم" : "Ded") : d.status === "leave_covered" ? (ar ? "إجازة" : "Leave") : d.status === "off" ? (ar ? "عطلة" : "Off") : "—";
+        const subTxt = d.earlyLeaveDeductDays > 0
+          ? `${formatHM(d.netWorkedSec)} -${(d.earlyLeaveDeductDays * 100).toFixed(0)}%`
+          : d.netWorkedSec > 0
+            ? formatHM(d.netWorkedSec)
+            : isDed ? (ar ? "خصم" : "Ded") : d.status === "leave_covered" ? (ar ? "إجازة" : "Leave") : d.status === "off" ? (ar ? "عطلة" : "Off") : "—";
         const titleTxt = `${d.dateKey} • ${formatTimeAMPM(d.firstIn)} → ${formatTimeAMPM(d.lastOut)}${d.deductionReason ? " • " + d.deductionReason : ""}`;
         return `<button type="button" title="${titleTxt}" onclick="openTimesheetFromCalendar('${d.dateKey}', '${uid}', '${safeName}');" class="h-14 rounded-xl border p-1 flex flex-col items-center justify-between transition hover:ring-2 hover:ring-indigo-400 ${cls}">
           <span class="text-[11px] font-extrabold font-mono">${dayNum}</span>
@@ -1155,7 +1151,7 @@ export function createAttendanceModule(ctx) {
           <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">${ar ? "حضور" : "Present"}</span>
           <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">${ar ? "عطلة" : "Off"}</span>
           <span class="px-2 py-0.5 rounded-full bg-sky-100 text-sky-800">${ar ? "إجازة" : "Leave"}</span>
-          <span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800">${ar ? "خصم" : "Deducted"}</span>
+          <span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800">${ar ? "خصم / مغادرة" : "Deducted"}</span>
         </div>`;
 
       openModal(
@@ -1200,11 +1196,17 @@ export function createAttendanceModule(ctx) {
       const calc = calcMemberPayrollForRange({ ...member, payType, payRate, payOffDays }, state.attendance?.[uid] || {}, startMs, endMs, mult, { storeMeta: state.meta || {}, payOffDays, overtimeMode });
       const ar = isAr();
       const deductionAmount = Number(calc.deductionAmount || 0);
+      const earlyLeaveDeduction = Number(calc.earlyLeaveDeduction || 0);
+      const policyLabel = normalizeEarlyLeavePolicy(member.earlyLeavePolicy) === "half_day"
+        ? (ar ? "نصف يوم (0.5)" : "Half day")
+        : (ar ? "نسبة وتناسب" : "Proportional");
       box.innerHTML = `
         <div class="flex justify-between text-slate-700 font-bold"><span>${ar ? "نوع الحساب" : "Pay type"}</span><span>${calc.payType === "hourly" ? (ar ? `بالساعة (${formatMoney(payRate)}/h)` : "Hourly") : (ar ? "ثابت" : "Fixed")}</span></div>
+        <div class="flex justify-between text-[11px] text-slate-600"><span>${ar ? "رصيد الإجازات (ممنوح / مستخدم / متبقي)" : "Leave (allow/used/rem)"}</span><b>${calc.annualAllowance} / ${calc.annualUsed.toFixed(2)} / ${calc.annualRemaining.toFixed(2)}</b></div>
         <div class="flex justify-between"><span>${ar ? "أيام الحضور / العطلة" : "Present / Off"}</span><b>${calc.attendedDays} / ${calc.offDaysCount}</b></div>
-        <div class="flex justify-between"><span>${ar ? "إجازة / خصم (متبقي " + calc.annualRemaining + ")" : "Leave / Deducted"}</span><b>${calc.leaveDays} / ${calc.absentDays}</b></div>
-        ${calc.payType === "fixed" && deductionAmount > 0 ? `<div class="flex justify-between text-rose-700 font-bold"><span>${ar ? "خصم الغياب/العطلة" : "Deduction"}</span><b>-${formatMoney(deductionAmount)}</b></div>` : ""}
+        <div class="flex justify-between"><span>${ar ? "إجازة / غياب مخصوم" : "Leave / Absent"}</span><b>${calc.leaveDays} / ${calc.absentDays}</b></div>
+        ${calc.earlyLeaveDeductDays > 0 ? `<div class="flex justify-between text-amber-700 font-bold"><span>${ar ? `مغادرة مبكرة (${policyLabel}: ${calc.earlyLeaveDeductDays.toFixed(2)}ي)` : `Early leave (${calc.earlyLeaveDeductDays.toFixed(2)}d)`}</span><b>${calc.payType === "fixed" ? "-" + formatMoney(earlyLeaveDeduction) : (ar ? "مخصوم بالساعة" : "Hourly")}</b></div>` : ""}
+        ${calc.payType === "fixed" && deductionAmount > 0 ? `<div class="flex justify-between text-rose-700 font-bold"><span>${ar ? "إجمالي خصم الغياب/المغادرة" : "Total deduction"}</span><b>-${formatMoney(deductionAmount)}</b></div>` : ""}
         <div class="flex justify-between"><span>${t("basePayLabel")}</span><b>${formatMoney(calc.basePay)}</b></div>
         <div class="flex justify-between"><span>${t("overtimePayLabel")} (${mult}x)</span><b>${formatMoney(calc.overtimePay)}</b></div>
         <div class="flex justify-between pt-1.5 border-t border-slate-200 text-emerald-700 text-sm font-extrabold"><span>${t("totalPayLabel")}</span><b>${formatMoney(calc.totalPay)}</b></div>
@@ -1221,7 +1223,7 @@ export function createAttendanceModule(ctx) {
       try {
         await update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), { payType, payRate, payOffDays, overtimeMode });
         if (can("canManageSettings")) await update(ref(db, `commercial_stores/${state.storeId}/meta`), { overtimeMode });
-        await push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "salary_calc", itemName: displayName, user: state.profile?.name || "", note: `${s} → ${e} • ${calc.totalPay} ${state.meta?.currency || ""}`, ts: Date.now() });
+        await push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "salary_calc", itemName: displayName, user: state.profile?.name || "", note: `${s} → ${e} • ${calc.totalPay} ${state.meta?.currency || ""} • earlyDed: ${calc.earlyLeaveDeductDays}d`, ts: Date.now() });
         try { await writeAuditLog("salary_calc", displayName, `${calc.totalPay} ${state.meta?.currency || ""}`); } catch (_) {}
         closeModal();
         showToast(t("savedToast"), "success");
@@ -1248,10 +1250,10 @@ export function createAttendanceModule(ctx) {
       const startStr = document.getElementById("payroll-start")?.value, endStr = document.getElementById("payroll-end")?.value, overtimeMult = Number(document.getElementById("payroll-ot-mult")?.value || 1.5);
       const overtimeMode = normalizeOvertimeMode(document.getElementById("payroll-ot-mode")?.value || state.meta?.overtimeMode);
       const startMs = parseLocalDateStart(startStr).getTime(), endMs = parseLocalDateStart(endStr).getTime() + 86399999, currency = state.meta?.currency || "USD";
-      const headers = ["Store ID", "Store Name", "From", "To", "Staff Name", "Role", "Job Title", "Pay Type", "Overtime Mode", "Pay Rate", "Off Days Paid", "Attended Days", "Absent Days", "Chargeable Absent Days", "Off Days Count", "Working Days Count", "Gross Hours", "Break Hours", "Total Worked Hours", "Regular Hours", "Overtime Hours", "Base Pay", "Overtime Pay", "Total Pay", "Currency"];
+      const headers = ["Store ID", "Store Name", "From", "To", "Staff Name", "Role", "Job Title", "Pay Type", "Overtime Mode", "Pay Rate", "Off Days Paid", "Attended Days", "Absent Days", "Early Leave Deduct Days", "Chargeable Absent Days", "Off Days Count", "Working Days Count", "Gross Hours", "Break Hours", "Total Worked Hours", "Regular Hours", "Overtime Hours", "Base Pay", "Overtime Pay", "Total Pay", "Currency"];
       let grandTotal = 0;
-      const rows = selectedUids.map(uid => state.members?.[uid]).filter(Boolean).map(m => { const calc = calcMemberPayrollForRange(m, state.attendance?.[m.uid] || {}, startMs, endMs, overtimeMult, { storeMeta: state.meta || {}, overtimeMode }); grandTotal += Number(calc.totalPay || 0); return [state.storeId, state.meta?.storeName || "", startStr, endStr, m.name || "", m.role || "staff", m.jobTitle || "", calc.payType, calc.overtimeMode, Number(m.payRate || 0).toFixed(2), calc.payOffDays ? "yes" : "no", calc.attendedDays, calc.absentDays, calc.chargeableAbsentDays, calc.offDaysCount, calc.workingDaysCount, calc.grossHours, calc.breakHours, calc.workedHours, calc.regularHours, calc.overtimeHours, calc.basePay, calc.overtimePay, calc.totalPay, currency].map(escapeCsvCell).join(","); });
-      rows.push(["", "", "", "", "TOTAL", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", grandTotal.toFixed(2), currency].map(escapeCsvCell).join(","));
+      const rows = selectedUids.map(uid => state.members?.[uid]).filter(Boolean).map(m => { const calc = calcMemberPayrollForRange(m, state.attendance?.[m.uid] || {}, startMs, endMs, overtimeMult, { storeMeta: state.meta || {}, overtimeMode }); grandTotal += Number(calc.totalPay || 0); return [state.storeId, state.meta?.storeName || "", startStr, endStr, m.name || "", m.role || "staff", m.jobTitle || "", calc.payType, calc.overtimeMode, Number(m.payRate || 0).toFixed(2), calc.payOffDays ? "yes" : "no", calc.attendedDays, calc.absentDays, calc.earlyLeaveDeductDays, calc.chargeableAbsentDays, calc.offDaysCount, calc.workingDaysCount, calc.grossHours, calc.breakHours, calc.workedHours, calc.regularHours, calc.overtimeHours, calc.basePay, calc.overtimePay, calc.totalPay, currency].map(escapeCsvCell).join(","); });
+      rows.push(["", "", "", "", "TOTAL", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", grandTotal.toFixed(2), currency].map(escapeCsvCell).join(","));
       const url = URL.createObjectURL(new Blob(["\uFEFF" + [headers.map(escapeCsvCell).join(","), ...rows].join("\n")], { type: "text/csv;charset=utf-8;" }));
       const a = document.createElement("a"); a.href = url; a.download = `payroll_${state.storeId}_${startStr}_to_${endStr}.csv`; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
       try { await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "payroll_export", itemName: `CSV (${selectedUids.length})`, user: state.profile?.name || "", note: `${startStr} → ${endStr} • ${grandTotal.toFixed(2)} ${currency}`, ts: Date.now() })); } catch (_) {}
@@ -1272,8 +1274,8 @@ export function createAttendanceModule(ctx) {
       const overtimeMode = normalizeOvertimeMode(document.getElementById("single-payroll-ot-mode")?.value || state.meta?.overtimeMode || member.overtimeMode);
       const startMs = parseLocalDateStart(startStr).getTime(), endMs = parseLocalDateStart(endStr).getTime() + 86399999, currency = state.meta?.currency || "USD";
       const calc = calcMemberPayrollForRange(member, state.attendance?.[uid] || {}, startMs, endMs, overtimeMult, { storeMeta: state.meta || {}, overtimeMode });
-      const headers = ["Store ID", "Store Name", "From", "To", "Staff Name", "Role", "Job Title", "Pay Type", "Overtime Mode", "Pay Rate", "Off Days Paid", "Attended Days", "Absent Days", "Chargeable Absent Days", "Off Days Count", "Working Days Count", "Gross Hours", "Break Hours", "Total Worked Hours", "Regular Hours", "Overtime Hours", "Base Pay", "Overtime Pay", "Total Pay", "Currency"];
-      const row = [state.storeId, state.meta?.storeName || "", startStr, endStr, member.name || memberName || "", member.role || "staff", member.jobTitle || "", calc.payType, calc.overtimeMode, Number(member.payRate || 0).toFixed(2), calc.payOffDays ? "yes" : "no", calc.attendedDays, calc.absentDays, calc.chargeableAbsentDays, calc.offDaysCount, calc.workingDaysCount, calc.grossHours, calc.breakHours, calc.workedHours, calc.regularHours, calc.overtimeHours, calc.basePay, calc.overtimePay, calc.totalPay, currency].map(escapeCsvCell).join(",");
+      const headers = ["Store ID", "Store Name", "From", "To", "Staff Name", "Role", "Job Title", "Pay Type", "Overtime Mode", "Pay Rate", "Off Days Paid", "Attended Days", "Absent Days", "Early Leave Deduct Days", "Chargeable Absent Days", "Off Days Count", "Working Days Count", "Gross Hours", "Break Hours", "Total Worked Hours", "Regular Hours", "Overtime Hours", "Base Pay", "Overtime Pay", "Total Pay", "Currency"];
+      const row = [state.storeId, state.meta?.storeName || "", startStr, endStr, member.name || memberName || "", member.role || "staff", member.jobTitle || "", calc.payType, calc.overtimeMode, Number(member.payRate || 0).toFixed(2), calc.payOffDays ? "yes" : "no", calc.attendedDays, calc.absentDays, calc.earlyLeaveDeductDays, calc.chargeableAbsentDays, calc.offDaysCount, calc.workingDaysCount, calc.grossHours, calc.breakHours, calc.workedHours, calc.regularHours, calc.overtimeHours, calc.basePay, calc.overtimePay, calc.totalPay, currency].map(escapeCsvCell).join(",");
       const url = URL.createObjectURL(new Blob(["\uFEFF" + [headers.map(escapeCsvCell).join(","), row].join("\n")], { type: "text/csv;charset=utf-8;" }));
       const a = document.createElement("a"); a.href = url; a.download = `payroll_${state.storeId}_${String(member.name || uid).replace(/[^\w\u0600-\u06FF-]+/g, "_")}_${startStr}_to_${endStr}.csv`; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
       try { await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "payroll_export_single", itemName: member.name || memberName || uid, user: state.profile?.name || "", note: `${startStr} → ${endStr} • ${calc.totalPay} ${currency}`, ts: Date.now() })); } catch (_) {}
