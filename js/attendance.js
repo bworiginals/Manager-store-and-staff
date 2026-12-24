@@ -754,6 +754,8 @@ export function createAttendanceModule(ctx) {
   const isAr = () => state.lang !== "en";
   const tz = () => setStoreTimeZone(state.meta?.timezone || DEFAULT_STORE_TIMEZONE);
 
+  const canManageStorePolicy = () => Boolean(typeof isStoreOwner === "function" && isStoreOwner() && can("canManageSettings"));
+
   const hasFullBranchScope = () => {
     if (isStoreOwner()) return true;
     return Boolean(state.profile?.permissions?.fullManagerView);
@@ -907,16 +909,17 @@ export function createAttendanceModule(ctx) {
       renderApp();
     };
     window.openGeoFenceModal = function() {
-      if (!can("canManageSettings")) return showToast(t("noPermission"), "error");
+      if (!canManageStorePolicy()) return showToast(t("noPermission"), "error");
       const geo = state.meta?.geoFence || {};
       openModal(t("geoTitle"), `<form onsubmit="saveGeoFenceSettings(event)" class="space-y-3 text-xs"><label class="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200 font-bold"><span>${t("geoEnableLabel")}</span><input type="checkbox" id="geo-enabled" ${geo.enabled ? "checked" : ""} class="w-4 h-4 accent-indigo-600" /></label><div class="grid grid-cols-2 gap-2.5"><div><label class="block font-bold mb-1">Latitude</label><input type="number" step="any" id="geo-lat" value="${geo.lat ?? ""}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div><label class="block font-bold mb-1">Longitude</label><input type="number" step="any" id="geo-lng" value="${geo.lng ?? ""}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div></div><div><label class="block font-bold mb-1">${t("geoRadiusLabel")}</label><input type="number" min="10" max="2000" id="geo-radius" value="${geo.radiusMeters ?? 100}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><button type="button" onclick="fillCurrentLocationToGeoModal()" class="w-full py-2.5 rounded-xl bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-bold">${t("geoCaptureBtn")}</button><button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm">${t("saveBtn")}</button></form>`);
     };
     window.fillCurrentLocationToGeoModal = function() {
+      if (!canManageStorePolicy()) return showToast(t("noPermission"), "error");
       if (!navigator.geolocation) return showToast("GPS not supported", "error");
       navigator.geolocation.getCurrentPosition(pos => { document.getElementById("geo-lat").value = pos.coords.latitude.toFixed(6); document.getElementById("geo-lng").value = pos.coords.longitude.toFixed(6); showToast(t("geoCapturedToast"), "success"); }, () => showToast("GPS error", "error"), { enableHighAccuracy: true, timeout: 10000 });
     };
     window.saveGeoFenceSettings = async function(e) {
-      e.preventDefault(); if (!can("canManageSettings")) return;
+      e.preventDefault(); if (!canManageStorePolicy()) return showToast(t("noPermission"), "error");
       const geoFence = { enabled: Boolean(document.getElementById("geo-enabled")?.checked), lat: Number(document.getElementById("geo-lat")?.value), lng: Number(document.getElementById("geo-lng")?.value), radiusMeters: Math.max(10, Number(document.getElementById("geo-radius")?.value || 100)) };
       setLoading(true);
       try {
@@ -1028,6 +1031,9 @@ export function createAttendanceModule(ctx) {
     };
     window.openShiftDateModal = function(dateKey, targetUid = null, memberName = "") {
       const uid = targetUid || state.profile?.uid; if (!uid) return;
+      if (uid !== state.profile?.uid && state.members?.[uid] && !isMemberInMyBranch(state.members[uid])) {
+        return showToast(t("noPermission"), "error");
+      }
       const storeTz = tz();
       const member = state.members?.[uid] || state.profile || {}, displayName = memberName || member.name || "";
       const dayEntries = getEffectiveEntriesForDate(state.attendance[uid] || {}, dateKey, storeTz);
@@ -1159,11 +1165,13 @@ export function createAttendanceModule(ctx) {
     };
     window.openAddEntryModal = function(uid, memberName = "") {
       if (!can("canEditAttendance")) return;
+      if (uid !== state.profile?.uid && state.members?.[uid] && !isMemberInMyBranch(state.members[uid])) return showToast(t("noPermission"), "error");
       const safeName = (memberName || "").replace(/'/g, "\\'");
       openModal(t("addEntryBtn"), `<form onsubmit="saveNewEntry(event, '${uid}', '${safeName}')" class="space-y-3.5"><select id="new-entry-type" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm"><option value="in">IN</option><option value="break">BREAK</option><option value="out">OUT</option></select><input type="datetime-local" id="new-entry-dt" value="${toDatetimeLocalValue(Date.now(), tz())}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" dir="ltr" /><div class="flex gap-1.5"><button type="button" onclick="nudgeEntryDt('new-entry-dt', -15)" class="flex-1 py-1.5 rounded-lg bg-slate-100 text-[11px] font-bold">-15m</button><button type="button" onclick="nudgeEntryDt('new-entry-dt', 15)" class="flex-1 py-1.5 rounded-lg bg-slate-100 text-[11px] font-bold">+15m</button><button type="button" onclick="nudgeEntryDt('new-entry-dt', 999999)" class="flex-1 py-1.5 rounded-lg bg-indigo-50 text-indigo-700 text-[11px] font-bold">Now</button></div><input type="text" id="new-entry-loc" value="${state.meta?.storeName || ""}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="text" id="new-entry-note" placeholder="${t("notePlaceholder")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><button type="submit" class="w-full py-3.5 rounded-2xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-sm">${t("saveBtn")}</button></form>`);
     };
     window.saveNewEntry = async function(e, uid, memberName = "") {
       e.preventDefault(); if (!can("canEditAttendance")) return;
+      if (uid !== state.profile?.uid && state.members?.[uid] && !isMemberInMyBranch(state.members[uid])) return showToast(t("noPermission"), "error");
       const storeTz = tz();
       const ts = new Date(document.getElementById("new-entry-dt").value).getTime(); if (isNaN(ts)) return;
       const entries = { ...(state.attendance[uid]?.entries || {}) }, id = `e_${ts}_${Math.random().toString(36).slice(2, 6)}`;
@@ -1173,12 +1181,14 @@ export function createAttendanceModule(ctx) {
     };
     window.openEditEntryModal = function(uid, entryId, memberName = "") {
       if (!can("canEditAttendance")) return;
+      if (uid !== state.profile?.uid && state.members?.[uid] && !isMemberInMyBranch(state.members[uid])) return showToast(t("noPermission"), "error");
       const entry = state.attendance[uid]?.entries?.[entryId]; if (!entry) return;
       const safeName = (memberName || "").replace(/'/g, "\\'");
       openModal(t("editTask"), `<form onsubmit="saveEditedEntry(event, '${uid}', '${entryId}', '${safeName}')" class="space-y-3.5"><select id="edit-entry-type" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm"><option value="in" ${entry.type === "in" ? "selected" : ""}>IN</option><option value="break" ${entry.type === "break" ? "selected" : ""}>BREAK</option><option value="out" ${entry.type === "out" ? "selected" : ""}>OUT</option></select><input type="datetime-local" id="edit-entry-dt" value="${toDatetimeLocalValue(entry.ts, tz())}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" dir="ltr" /><div class="flex gap-1.5"><button type="button" onclick="nudgeEntryDt('edit-entry-dt', -15)" class="flex-1 py-1.5 rounded-lg bg-slate-100 text-[11px] font-bold">-15m</button><button type="button" onclick="nudgeEntryDt('edit-entry-dt', 15)" class="flex-1 py-1.5 rounded-lg bg-slate-100 text-[11px] font-bold">+15m</button><button type="button" onclick="nudgeEntryDt('edit-entry-dt', 999999)" class="flex-1 py-1.5 rounded-lg bg-indigo-50 text-indigo-700 text-[11px] font-bold">Now</button></div><input type="text" id="edit-entry-loc" value="${entry.location || state.meta?.storeName || ""}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="text" id="edit-entry-note" value="${entry.note || ""}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><button type="button" onclick="deleteTimeEntry('${uid}', '${entryId}', '${safeName}')" class="w-full py-2.5 text-rose-600 font-bold text-xs hover:bg-rose-50 rounded-xl transition">${t("deleteTask")}</button><button type="submit" class="w-full py-3.5 rounded-2xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-sm">${t("saveBtn")}</button></form>`);
     };
     window.saveEditedEntry = async function(e, uid, entryId, memberName = "") {
       e.preventDefault(); if (!can("canEditAttendance")) return;
+      if (uid !== state.profile?.uid && state.members?.[uid] && !isMemberInMyBranch(state.members[uid])) return showToast(t("noPermission"), "error");
       const storeTz = tz();
       const ts = new Date(document.getElementById("edit-entry-dt").value).getTime(); if (isNaN(ts)) return;
       const entries = { ...(state.attendance[uid]?.entries || {}) }; if (!entries[entryId]) return;
@@ -1188,6 +1198,7 @@ export function createAttendanceModule(ctx) {
     };
     window.deleteTimeEntry = async function(uid, entryId, memberName = "") {
       if (!can("canEditAttendance")) return;
+      if (uid !== state.profile?.uid && state.members?.[uid] && !isMemberInMyBranch(state.members[uid])) return showToast(t("noPermission"), "error");
       const storeTz = tz();
       const entries = { ...(state.attendance[uid]?.entries || {}) }, removed = entries[entryId]; delete entries[entryId];
       setLoading(true);
@@ -1198,7 +1209,7 @@ export function createAttendanceModule(ctx) {
     window.setTimesheetMonth = function(val) { state.timesheetMonth = val; if (val && !state.selectedShiftDate.startsWith(val)) state.selectedShiftDate = `${val}-01`; renderApp(); };
 
     window.openPayrollScheduleModal = function(returnUid = null, returnName = "") {
-      if (!can("canManageSettings")) return showToast(t("noPermission"), "error");
+      if (!canManageStorePolicy()) return showToast(t("noPermission"), "error");
       const s = normalizePayrollSchedule(state.meta?.payrollSchedule || {});
       const ar = isAr();
       const days = WEEKDAY_LABELS[ar ? "ar" : "en"];
@@ -1233,7 +1244,7 @@ export function createAttendanceModule(ctx) {
       document.getElementById("sched-monthly-fields")?.classList.toggle("hidden", cycle !== "monthly");
     };
     window.savePayrollScheduleSettings = async function(e, returnUid = "", returnName = "") {
-      e.preventDefault(); if (!can("canManageSettings")) return;
+      e.preventDefault(); if (!canManageStorePolicy()) return showToast(t("noPermission"), "error");
       const payrollSchedule = normalizePayrollSchedule({
         cycle: document.getElementById("sched-cycle")?.value,
         weeklyPayMode: document.getElementById("sched-weekly-mode")?.value,
@@ -1337,7 +1348,7 @@ export function createAttendanceModule(ctx) {
       const countdownText = info.daysRemaining === 0
         ? (ar ? `موعد الدفع اليوم (${info.nextPayday})` : `Payday today (${info.nextPayday})`)
         : (ar ? `متبقي ${info.daysRemaining} يوم للدفع (${info.nextPayday})` : `${info.daysRemaining}d left (${info.nextPayday})`);
-      openModal(`${t("salaryBtn")} — ${displayName}`, `<div class="space-y-3 text-xs"><div class="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-indigo-50/80 border border-indigo-100"><span class="font-bold text-indigo-900 font-mono">${countdownText}</span>${can("canManageSettings") ? `<button type="button" onclick="openPayrollScheduleModal('${uid}', '${safeName}')" class="px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-bold text-[11px]">${ar ? "جدولة الدفع" : "Schedule"}</button>` : ""}</div><div class="grid grid-cols-2 gap-2.5"><input type="date" id="sal-start" value="${start}" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="date" id="sal-end" value="${end}" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div class="grid grid-cols-2 gap-2.5"><select id="sal-type" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="fixed" ${payType === "fixed" ? "selected" : ""}>${t("payFixed")}</option><option value="hourly" ${payType === "hourly" ? "selected" : ""}>${t("payHourly")}</option></select><input type="number" step="0.01" id="sal-rate" value="${Number(member.payRate || 0)}" oninput="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div class="grid grid-cols-2 gap-2.5"><select id="sal-mult" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="1">1x</option><option value="1.25">1.25x</option><option value="1.5" selected>1.5x</option><option value="2">2x</option></select><select id="sal-off-paid" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="1" ${offPaidDefault ? "selected" : ""}>${t("offPaid")}</option><option value="0" ${!offPaidDefault ? "selected" : ""}>${t("offUnpaid")}</option></select></div><div><label class="block font-bold text-slate-600 mb-1">${t("overtimeModeLabel")}</label><select id="sal-ot-mode" onchange="recalcStaffSalaryUI('${uid}')" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="daily" ${otModeDefault === "daily" ? "selected" : ""}>${getOvertimePolicyLabel("daily", ar)}</option><option value="attended_days" ${otModeDefault === "attended_days" ? "selected" : ""}>${getOvertimePolicyLabel("attended_days", ar)}</option><option value="period_days" ${otModeDefault === "period_days" ? "selected" : ""}>${getOvertimePolicyLabel("period_days", ar)}</option></select></div><button type="button" onclick="openPayrollMonthBreakdownModal('${uid}', '${safeName}')" class="w-full py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-extrabold text-xs flex items-center justify-center gap-1.5"><i data-lucide="calendar-days" class="w-4 h-4"></i><span>${ar ? "عرض أيام الشهر والتفاصيل (فتح التايم شيت)" : "View Month Days & Timesheet"}</span></button><div id="sal-result-box" class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 font-mono space-y-1.5"></div><button type="button" onclick="saveStaffSalaryCalcLog('${uid}', '${safeName}')" class="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm">${t("saveBtn")}</button></div>`);
+      openModal(`${t("salaryBtn")} — ${displayName}`, `<div class="space-y-3 text-xs"><div class="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-indigo-50/80 border border-indigo-100"><span class="font-bold text-indigo-900 font-mono">${countdownText}</span>${canManageStorePolicy() ? `<button type="button" onclick="openPayrollScheduleModal('${uid}', '${safeName}')" class="px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-bold text-[11px]">${ar ? "جدولة الدفع" : "Schedule"}</button>` : ""}</div><div class="grid grid-cols-2 gap-2.5"><input type="date" id="sal-start" value="${start}" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="date" id="sal-end" value="${end}" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div class="grid grid-cols-2 gap-2.5"><select id="sal-type" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="fixed" ${payType === "fixed" ? "selected" : ""}>${t("payFixed")}</option><option value="hourly" ${payType === "hourly" ? "selected" : ""}>${t("payHourly")}</option></select><input type="number" step="0.01" id="sal-rate" value="${Number(member.payRate || 0)}" oninput="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div class="grid grid-cols-2 gap-2.5"><select id="sal-mult" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="1">1x</option><option value="1.25">1.25x</option><option value="1.5" selected>1.5x</option><option value="2">2x</option></select><select id="sal-off-paid" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="1" ${offPaidDefault ? "selected" : ""}>${t("offPaid")}</option><option value="0" ${!offPaidDefault ? "selected" : ""}>${t("offUnpaid")}</option></select></div><div><label class="block font-bold text-slate-600 mb-1">${t("overtimeModeLabel")}</label><select id="sal-ot-mode" onchange="recalcStaffSalaryUI('${uid}')" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="daily" ${otModeDefault === "daily" ? "selected" : ""}>${getOvertimePolicyLabel("daily", ar)}</option><option value="attended_days" ${otModeDefault === "attended_days" ? "selected" : ""}>${getOvertimePolicyLabel("attended_days", ar)}</option><option value="period_days" ${otModeDefault === "period_days" ? "selected" : ""}>${getOvertimePolicyLabel("period_days", ar)}</option></select></div><button type="button" onclick="openPayrollMonthBreakdownModal('${uid}', '${safeName}')" class="w-full py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-extrabold text-xs flex items-center justify-center gap-1.5"><i data-lucide="calendar-days" class="w-4 h-4"></i><span>${ar ? "عرض أيام الشهر والتفاصيل (فتح التايم شيت)" : "View Month Days & Timesheet"}</span></button><div id="sal-result-box" class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 font-mono space-y-1.5"></div><button type="button" onclick="saveStaffSalaryCalcLog('${uid}', '${safeName}')" class="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm">${t("saveBtn")}</button></div>`);
       window.recalcStaffSalaryUI(uid);
     };
     window.recalcStaffSalaryUI = function(uid) {
@@ -1383,7 +1394,7 @@ export function createAttendanceModule(ctx) {
       setLoading(true);
       try {
         await update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), { payType, payRate, payOffDays, overtimeMode });
-        if (can("canManageSettings")) await update(ref(db, `commercial_stores/${state.storeId}/meta`), { overtimeMode });
+        if (canManageStorePolicy()) await update(ref(db, `commercial_stores/${state.storeId}/meta`), { overtimeMode });
         await push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "salary_calc", itemName: displayName, user: state.profile?.name || "", note: `${s} → ${e} • ${calc.totalPay} ${state.meta?.currency || ""} • earlyDed: ${calc.earlyLeaveDeductDays}d`, ts: Date.now() });
         try { await writeAuditLog("salary_calc", displayName, `${calc.totalPay} ${state.meta?.currency || ""}`); } catch (_) {}
         closeModal();
