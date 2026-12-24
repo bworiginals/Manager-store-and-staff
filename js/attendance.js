@@ -754,6 +754,22 @@ export function createAttendanceModule(ctx) {
   const isAr = () => state.lang !== "en";
   const tz = () => setStoreTimeZone(state.meta?.timezone || DEFAULT_STORE_TIMEZONE);
 
+  const hasFullBranchScope = () => {
+    if (isStoreOwner()) return true;
+    return Boolean(state.profile?.permissions?.fullManagerView);
+  };
+
+  const isMemberInMyBranch = (member) => {
+    if (!member) return false;
+    if (hasFullBranchScope()) return true;
+    const myBranch = state.profile?.branchId || "";
+    const memberBranch = member.branchId || "";
+    return !myBranch || myBranch === memberBranch;
+  };
+
+  const getScopedMembers = () =>
+    Object.values(state.members || {}).filter(m => m.role !== "owner" && isMemberInMyBranch(m));
+
   let lastCalendarContext = null;
   let lastPayrollModalContext = null;
 
@@ -846,7 +862,8 @@ export function createAttendanceModule(ctx) {
     const todayKey = getDateKeyFromTs(Date.now(), storeTz);
     const activeDate = state.selectedShiftDate || todayKey, weekDays = getWeekDaysForDate(activeDate);
     const q = (state.timesheetSearch || "").trim().toLowerCase(), monthKey = state.timesheetMonth || activeDate.slice(0, 7);
-    const members = Object.values(state.members || {}).filter(m => m.role !== "owner").filter(m => !q || (m.name || "").toLowerCase().includes(q) || (m.jobTitle || "").toLowerCase().includes(q));
+    const scopedMembers = getScopedMembers();
+    const members = scopedMembers.filter(m => !q || (m.name || "").toLowerCase().includes(q) || (m.jobTitle || "").toLowerCase().includes(q));
     let totalGrossSec = 0, totalBreakSec = 0, totalNetSec = 0;
     const rowsHtml = members.map(m => {
       const att = state.attendance[m.uid] || {}, grouped = groupEntriesByDate(att, storeTz);
@@ -877,7 +894,7 @@ export function createAttendanceModule(ctx) {
       const subColor = isEmpty ? "text-slate-400" : isOngoing ? "text-emerald-600 font-bold" : "text-slate-500";
       return `<button type="button" onclick="openTimesheetModal('${m.uid}', '${safeName}')" class="w-full py-3 px-2 flex items-center justify-between gap-3 text-start hover:bg-slate-50 rounded-2xl transition border-b border-slate-100 last:border-b-0"><div class="flex items-center gap-3 min-w-0"><div class="w-10 h-10 rounded-full border border-slate-200 bg-slate-50 text-slate-500 font-bold text-sm flex items-center justify-center shrink-0">${(m.name || "?").trim().charAt(0).toUpperCase()}</div><div class="min-w-0"><p class="text-sm font-bold text-slate-900 truncate">${m.name}${punctBadge}</p><p class="text-[11px] ${subColor} font-mono truncate">${subLine}</p></div></div><div class="flex items-center gap-2 shrink-0"><div class="text-end font-mono"><span class="text-xs font-extrabold text-slate-800 block">${sum.netWorkedSec > 0 ? formatHM(sum.netWorkedSec) : ""}</span>${sum.breakSec > 0 ? `<span class="text-[10px] text-amber-600 block">B: ${formatHM(sum.breakSec)}</span>` : ""}</div><i data-lucide="chevron-left" class="w-4 h-4 text-slate-400"></i></div></button>`;
     }).join("");
-    return `<div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm space-y-3"><div class="flex items-center justify-between gap-2"><div><h3 class="text-base font-extrabold text-slate-900">${t("navTimesheets")}</h3><input type="month" value="${monthKey}" onchange="setTimesheetMonth(this.value)" class="mt-0.5 text-xs font-bold text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1 font-mono" dir="ltr" /></div><div class="flex items-center gap-1.5"><button type="button" onclick="openFullShiftCalendarModal('${monthKey}', null)" class="px-2.5 py-2 rounded-2xl bg-slate-900 text-white hover:bg-slate-800 text-xs font-bold flex items-center gap-1"><i data-lucide="calendar-days" class="w-4 h-4"></i><span>${t("calendarLabel")}</span></button>${can("canViewPayroll") ? `<button type="button" onclick="openExportPayrollModal()" class="p-2.5 rounded-2xl bg-slate-100 text-slate-700 hover:bg-slate-200" title="CSV"><i data-lucide="download" class="w-4 h-4"></i></button>` : ""}</div></div><div class="grid grid-cols-2 rounded-xl border border-amber-500/70 overflow-hidden text-xs font-extrabold"><button type="button" onclick="setTimesheetViewMode('daily')" class="py-2 ${state.timesheetViewMode === "daily" ? "bg-amber-50/80 text-amber-700" : "bg-white text-slate-500"}">${t("dailyView")}</button><button type="button" onclick="setTimesheetViewMode('monthly')" class="py-2 border-s border-amber-500/70 ${state.timesheetViewMode === "monthly" ? "bg-amber-50/80 text-amber-700" : "bg-white text-slate-500"}">${t("monthlyView")}</button></div>${state.timesheetViewMode === "daily" ? `<div class="grid grid-cols-7 gap-1 text-center pt-1" dir="ltr">${weekDays.map(d => { const selected = d.key === activeDate, dayNetSec = Object.values(state.members || {}).filter(m => m.role !== "owner").reduce((acc, m) => acc + computeDaySummary(getEffectiveEntriesForDate(state.attendance[m.uid] || {}, d.key, storeTz), d.key, storeTz).netWorkedSec, 0); return `<button type="button" onclick="selectShiftDate('${d.key}')" class="py-1.5 px-0.5 rounded-2xl flex flex-col items-center gap-0.5 transition ${selected ? "bg-slate-800 text-white" : "hover:bg-slate-100 text-slate-700"}"><span class="text-[10px] font-bold ${selected ? "text-slate-300" : "text-slate-400"}">${d.label}</span><span class="text-xs font-extrabold">${d.dayNum}</span><span class="text-[8px] font-mono ${selected ? "text-emerald-300" : dayNetSec > 0 ? "text-emerald-700" : "text-slate-300"}">${dayNetSec > 0 ? formatHM(dayNetSec) : "—"}</span></button>`; }).join("")}</div>` : ""}<div class="grid grid-cols-3 gap-2 text-center font-mono text-[11px]"><div class="p-2 rounded-2xl bg-indigo-50/70 border border-indigo-100"><span class="text-indigo-600 block text-[10px]">${t("grossLabel")}</span><b>${formatHM(totalGrossSec)}</b></div><div class="p-2 rounded-2xl bg-amber-50/70 border border-amber-100"><span class="text-amber-700 block text-[10px]">${t("breaksLabel")}</span><b>${formatHM(totalBreakSec)}</b></div><div class="p-2 rounded-2xl bg-emerald-50 border border-emerald-100"><span class="text-emerald-700 block text-[10px]">${t("totalLabel")}</span><b>${formatHM(totalNetSec)}</b></div></div><input type="text" value="${state.timesheetSearch}" oninput="setTimesheetSearch(this.value)" placeholder="${t("searchMemberPlaceholder")}" class="w-full px-3.5 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs" /><div class="divide-y divide-slate-100">${rowsHtml || `<p class="text-xs text-slate-400 text-center py-6">${t("noData")}</p>`}</div></div>`;
+    return `<div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm space-y-3"><div class="flex items-center justify-between gap-2"><div><h3 class="text-base font-extrabold text-slate-900">${t("navTimesheets")}</h3><input type="month" value="${monthKey}" onchange="setTimesheetMonth(this.value)" class="mt-0.5 text-xs font-bold text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1 font-mono" dir="ltr" /></div><div class="flex items-center gap-1.5"><button type="button" onclick="openFullShiftCalendarModal('${monthKey}', null)" class="px-2.5 py-2 rounded-2xl bg-slate-900 text-white hover:bg-slate-800 text-xs font-bold flex items-center gap-1"><i data-lucide="calendar-days" class="w-4 h-4"></i><span>${t("calendarLabel")}</span></button>${can("canViewPayroll") ? `<button type="button" onclick="openExportPayrollModal()" class="p-2.5 rounded-2xl bg-slate-100 text-slate-700 hover:bg-slate-200" title="CSV"><i data-lucide="download" class="w-4 h-4"></i></button>` : ""}</div></div><div class="grid grid-cols-2 rounded-xl border border-amber-500/70 overflow-hidden text-xs font-extrabold"><button type="button" onclick="setTimesheetViewMode('daily')" class="py-2 ${state.timesheetViewMode === "daily" ? "bg-amber-50/80 text-amber-700" : "bg-white text-slate-500"}">${t("dailyView")}</button><button type="button" onclick="setTimesheetViewMode('monthly')" class="py-2 border-s border-amber-500/70 ${state.timesheetViewMode === "monthly" ? "bg-amber-50/80 text-amber-700" : "bg-white text-slate-500"}">${t("monthlyView")}</button></div>${state.timesheetViewMode === "daily" ? `<div class="grid grid-cols-7 gap-1 text-center pt-1" dir="ltr">${weekDays.map(d => { const selected = d.key === activeDate, dayNetSec = scopedMembers.reduce((acc, m) => acc + computeDaySummary(getEffectiveEntriesForDate(state.attendance[m.uid] || {}, d.key, storeTz), d.key, storeTz).netWorkedSec, 0); return `<button type="button" onclick="selectShiftDate('${d.key}')" class="py-1.5 px-0.5 rounded-2xl flex flex-col items-center gap-0.5 transition ${selected ? "bg-slate-800 text-white" : "hover:bg-slate-100 text-slate-700"}"><span class="text-[10px] font-bold ${selected ? "text-slate-300" : "text-slate-400"}">${d.label}</span><span class="text-xs font-extrabold">${d.dayNum}</span><span class="text-[8px] font-mono ${selected ? "text-emerald-300" : dayNetSec > 0 ? "text-emerald-700" : "text-slate-300"}">${dayNetSec > 0 ? formatHM(dayNetSec) : "—"}</span></button>`; }).join("")}</div>` : ""}<div class="grid grid-cols-3 gap-2 text-center font-mono text-[11px]"><div class="p-2 rounded-2xl bg-indigo-50/70 border border-indigo-100"><span class="text-indigo-600 block text-[10px]">${t("grossLabel")}</span><b>${formatHM(totalGrossSec)}</b></div><div class="p-2 rounded-2xl bg-amber-50/70 border border-amber-100"><span class="text-amber-700 block text-[10px]">${t("breaksLabel")}</span><b>${formatHM(totalBreakSec)}</b></div><div class="p-2 rounded-2xl bg-emerald-50 border border-emerald-100"><span class="text-emerald-700 block text-[10px]">${t("totalLabel")}</span><b>${formatHM(totalNetSec)}</b></div></div><input type="text" value="${state.timesheetSearch}" oninput="setTimesheetSearch(this.value)" placeholder="${t("searchMemberPlaceholder")}" class="w-full px-3.5 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs" /><div class="divide-y divide-slate-100">${rowsHtml || `<p class="text-xs text-slate-400 text-center py-6">${t("noData")}</p>`}</div></div>`;
   }
 
   function renderTimesheetsTabOwner() {
@@ -987,6 +1004,10 @@ export function createAttendanceModule(ctx) {
     window.openFullShiftCalendarModal = function(monthKey = null, targetUid = null) {
       const uid = targetUid || (isStoreOwner() ? null : state.profile?.uid), isTeamMode = !uid && can("canViewTimesheets");
       if (!uid && !isTeamMode) return;
+      const scopedMembers = getScopedMembers();
+      if (uid && state.members?.[uid]?.role !== "owner" && !isMemberInMyBranch(state.members?.[uid])) {
+        return showToast(t("noPermission"), "error");
+      }
       const storeTz = tz();
       const now = Date.now(), todayKey = getDateKeyFromTs(now, storeTz), activeMonth = monthKey || state.timesheetMonth || todayKey.slice(0, 7);
       state.timesheetMonth = activeMonth;
@@ -997,9 +1018,9 @@ export function createAttendanceModule(ctx) {
       const offDaysSet = new Set(uid ? getEffectiveOffDays(member, state.meta || {}) : normalizeOffDays(state.meta?.weeklyOffDays));
       const getDayNetSec = (dk) => uid
         ? computeDaySummary(getEffectiveEntriesForDate(state.attendance[uid] || {}, dk, storeTz), dk, storeTz).netWorkedSec
-        : Object.values(state.members || {}).filter(m => m.role !== "owner").reduce((sum, m) => sum + computeDaySummary(getEffectiveEntriesForDate(state.attendance[m.uid] || {}, dk, storeTz), dk, storeTz).netWorkedSec, 0);
+        : scopedMembers.reduce((sum, m) => sum + computeDaySummary(getEffectiveEntriesForDate(state.attendance[m.uid] || {}, dk, storeTz), dk, storeTz).netWorkedSec, 0);
       const monthTotalSec = cells.filter(Boolean).reduce((acc, cell) => acc + getDayNetSec(cell.key), 0);
-      const staffFilterHtml = can("canViewTimesheets") ? `<select onchange="openFullShiftCalendarModal('${activeMonth}', this.value || null)" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold"><option value="" ${!uid ? "selected" : ""}>${t("allStaffTotal")}</option>${Object.values(state.members || {}).filter(m => m.role !== "owner").map(m => `<option value="${m.uid}" ${uid === m.uid ? "selected" : ""}>${m.name}</option>`).join("")}</select>` : "";
+      const staffFilterHtml = can("canViewTimesheets") ? `<select onchange="openFullShiftCalendarModal('${activeMonth}', this.value || null)" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold"><option value="" ${!uid ? "selected" : ""}>${t("allStaffTotal")}</option>${scopedMembers.map(m => `<option value="${m.uid}" ${uid === m.uid ? "selected" : ""}>${m.name}</option>`).join("")}</select>` : "";
       const backToPayrollBtn = (uid && lastPayrollModalContext && lastPayrollModalContext.uid === uid)
         ? `<button type="button" onclick="openStaffSalaryCalcModal('${uid}', '${safeMemberName}')" class="px-2.5 py-1.5 rounded-xl bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-[11px] font-extrabold">${isAr() ? "رجوع للراتب" : "Back to Salary"}</button>`
         : "";
@@ -1016,6 +1037,9 @@ export function createAttendanceModule(ctx) {
     };
     window.openTimesheetModal = function(uid, memberName = "") {
       if (state.members?.[uid]?.role === "owner") return;
+      if (uid !== state.profile?.uid && state.members?.[uid] && !isMemberInMyBranch(state.members[uid])) {
+        return showToast(t("noPermission"), "error");
+      }
       const storeTz = tz();
       const canEdit = can("canEditAttendance");
       const canPayroll = can("canViewPayroll");
@@ -1230,6 +1254,7 @@ export function createAttendanceModule(ctx) {
 
     window.openPayrollMonthBreakdownModal = function(uid, memberName = "") {
       const member = state.members?.[uid]; if (!member) return;
+      if (!isMemberInMyBranch(member)) return showToast(t("noPermission"), "error");
       const storeTz = tz();
       const ar = isAr();
       const startStr = document.getElementById("sal-start")?.value || getDefaultPayrollRange(state.meta?.payrollSchedule || {}, storeTz).start;
@@ -1298,6 +1323,7 @@ export function createAttendanceModule(ctx) {
     window.openStaffSalaryCalcModal = function(uid, memberName = "") {
       if (!can("canViewPayroll")) return showToast(t("noPermission"), "error");
       const member = state.members?.[uid]; if (!member || member.role === "owner") return;
+      if (!isMemberInMyBranch(member)) return showToast(t("noPermission"), "error");
       const storeTz = tz();
       const schedule = normalizePayrollSchedule(state.meta?.payrollSchedule || {});
       const { start, end, info } = getDefaultPayrollRange(schedule, storeTz);
@@ -1346,6 +1372,7 @@ export function createAttendanceModule(ctx) {
     };
     window.saveStaffSalaryCalcLog = async function(uid, displayName) {
       const member = state.members?.[uid]; if (!member || member.role === "owner" || !can("canViewPayroll")) return;
+      if (!isMemberInMyBranch(member)) return showToast(t("noPermission"), "error");
       const storeTz = tz();
       const s = document.getElementById("sal-start")?.value, e = document.getElementById("sal-end")?.value;
       const { start: startMs } = getDayStartEndMs(s, storeTz);
@@ -1371,7 +1398,7 @@ export function createAttendanceModule(ctx) {
     };
     window.openExportPayrollModal = function() {
       if (!can("canViewPayroll")) return showToast(t("noPermission"), "error");
-      const { start, end } = getDefaultPayrollRange(state.meta?.payrollSchedule || {}, tz()), members = Object.values(state.members || {}).filter(m => m.role !== "owner");
+      const { start, end } = getDefaultPayrollRange(state.meta?.payrollSchedule || {}, tz()), members = getScopedMembers();
       const otModeDefault = normalizeOvertimeMode(state.meta?.overtimeMode);
       const ar = isAr();
       openModal("CSV", `<form onsubmit="exportAllStaffPayrollCSV(event)" class="space-y-3.5 text-xs"><div class="grid grid-cols-2 gap-2.5"><input type="date" id="payroll-start" value="${start}" required class="px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="date" id="payroll-end" value="${end}" required class="px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div class="grid grid-cols-2 gap-2.5"><select id="payroll-ot-mult" class="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="1">1x</option><option value="1.25">1.25x</option><option value="1.5" selected>1.5x</option><option value="2">2x</option></select><select id="payroll-ot-mode" class="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="daily" ${otModeDefault === "daily" ? "selected" : ""}>${getOvertimePolicyLabel("daily", ar)}</option><option value="attended_days" ${otModeDefault === "attended_days" ? "selected" : ""}>${getOvertimePolicyLabel("attended_days", ar)}</option><option value="period_days" ${otModeDefault === "period_days" ? "selected" : ""}>${getOvertimePolicyLabel("period_days", ar)}</option></select></div><div class="space-y-2"><div class="flex items-center justify-between"><span class="font-bold">${t("navStaff")} (<span id="payroll-selected-count" class="font-mono text-emerald-700">${members.length} / ${members.length}</span>)</span><button type="button" id="payroll-select-all-btn" data-checked="1" onclick="togglePayrollSelectAll(this.dataset.checked !== '1')" class="px-3 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-bold text-[11px]">${t("deselectAll")}</button></div><div class="max-h-52 overflow-y-auto space-y-1.5 p-2 rounded-2xl bg-slate-50 border border-slate-100">${members.map(m => `<label class="flex items-center justify-between gap-2.5 p-2.5 rounded-xl bg-white border border-slate-200 cursor-pointer"><div class="flex items-center gap-2.5 min-w-0"><input type="checkbox" value="${m.uid}" checked onchange="updatePayrollSelectedCount()" class="payroll-staff-cb w-4 h-4 accent-emerald-600 rounded shrink-0" /><span class="font-bold text-slate-900 truncate">${m.name || m.uid}</span></div><span class="text-[10px] font-mono text-slate-500">${Number(m.payRate || 0).toFixed(2)}</span></label>`).join("")}</div></div><button type="submit" class="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm">CSV</button></form>`);
@@ -1380,7 +1407,10 @@ export function createAttendanceModule(ctx) {
     window.exportAllStaffPayrollCSV = async function(e) {
       e.preventDefault(); if (!can("canViewPayroll")) return;
       const storeTz = tz();
-      const selectedUids = Array.from(document.querySelectorAll(".payroll-staff-cb:checked")).map(cb => cb.value).filter(uid => state.members?.[uid]?.role !== "owner");
+      const selectedUids = Array.from(document.querySelectorAll(".payroll-staff-cb:checked")).map(cb => cb.value).filter(uid => {
+        const m = state.members?.[uid];
+        return m && m.role !== "owner" && isMemberInMyBranch(m);
+      });
       if (!selectedUids.length) return showToast(t("selectAtLeastOne"), "error");
       const startStr = document.getElementById("payroll-start")?.value, endStr = document.getElementById("payroll-end")?.value, overtimeMult = Number(document.getElementById("payroll-ot-mult")?.value || 1.5);
       const overtimeMode = normalizeOvertimeMode(document.getElementById("payroll-ot-mode")?.value || state.meta?.overtimeMode);
@@ -1399,6 +1429,7 @@ export function createAttendanceModule(ctx) {
     window.openExportSingleStaffPayrollModal = function(uid, memberName = "") {
       if (!can("canViewPayroll")) return;
       const member = state.members?.[uid]; if (!member || member.role === "owner") return;
+      if (!isMemberInMyBranch(member)) return showToast(t("noPermission"), "error");
       const { start, end } = getDefaultPayrollRange(state.meta?.payrollSchedule || {}, tz()), displayName = memberName || member.name || uid;
       const otModeDefault = normalizeOvertimeMode(state.meta?.overtimeMode || member.overtimeMode);
       const ar = isAr();
@@ -1408,6 +1439,7 @@ export function createAttendanceModule(ctx) {
       e.preventDefault(); if (!can("canViewPayroll")) return;
       const storeTz = tz();
       const member = state.members?.[uid]; if (!member || member.role === "owner") return;
+      if (!isMemberInMyBranch(member)) return showToast(t("noPermission"), "error");
       const startStr = document.getElementById("single-payroll-start")?.value, endStr = document.getElementById("single-payroll-end")?.value, overtimeMult = Number(document.getElementById("single-payroll-ot-mult")?.value || 1.5);
       const overtimeMode = normalizeOvertimeMode(document.getElementById("single-payroll-ot-mode")?.value || state.meta?.overtimeMode || member.overtimeMode);
       const { start: startMs } = getDayStartEndMs(startStr, storeTz);
