@@ -17,14 +17,18 @@ export function formatStoreOffDaysLabel(weeklyOffDays, isAr = true) {
 
 export function createBranchesModule(ctx) {
   const {
-    db, state, t, ui, isArLang, can, escapeSupportHtml,
-    getMainBranchName, setBranchFilter, withTimeout, formatErr,
+    db, state, t, ui, isArLang, isStoreOwner, can, escapeSupportHtml,
+    getMainBranchName, getMyBranchId, setBranchFilter, withTimeout, formatErr,
     setLoading, showToast, writeAuditLog, openModal, closeModal, renderApp
   } = ctx;
 
+  function canManageBranches() {
+    return Boolean(typeof isStoreOwner === "function" && isStoreOwner());
+  }
+
   function registerWindowHandlers() {
     window.openBranchesModal = function() {
-      if (!can("canManageSettings")) return showToast(t("noPermission"), "error");
+      if (!canManageBranches() || !can("canManageSettings")) return showToast(t("noPermission"), "error");
       const list = Object.entries(state.branches || {});
       const allMembers = Object.values(state.members || {}).filter(m => m.role !== "owner");
       const mainCount = allMembers.filter(m => !(m.branchId || "")).length;
@@ -67,7 +71,7 @@ export function createBranchesModule(ctx) {
     };
 
     window.renameMainBranch = async function(encodedOldName = "") {
-      if (!can("canManageSettings")) return showToast(t("noPermission"), "error");
+      if (!canManageBranches() || !can("canManageSettings")) return showToast(t("noPermission"), "error");
       const oldName = decodeURIComponent(encodedOldName || "");
       const newName = (prompt(ui("أدخل الاسم الجديد للفرع الرئيسي:", "Enter new main branch name:"), oldName) || "").trim();
       if (!newName || newName === oldName) return;
@@ -84,7 +88,7 @@ export function createBranchesModule(ctx) {
 
     window.addBranch = async function(e) {
       e.preventDefault();
-      if (!can("canManageSettings")) return;
+      if (!canManageBranches() || !can("canManageSettings")) return showToast(t("noPermission"), "error");
       const name = (document.getElementById("new-branch-name")?.value || "").trim();
       if (!name) return;
       setLoading(true);
@@ -100,14 +104,19 @@ export function createBranchesModule(ctx) {
     };
 
     window.openBranchStaff = function(branchId) {
-      setBranchFilter(branchId || "");
+      const targetBranch = branchId || "";
+      if (!canManageBranches()) {
+        const myBranch = typeof getMyBranchId === "function" ? (getMyBranchId() || "") : "";
+        if (targetBranch !== myBranch) return showToast(t("noPermission"), "error");
+      }
+      setBranchFilter(targetBranch);
       state.activeTab = "staff";
       closeModal({ forceAll: true });
       renderApp();
     };
 
     window.renameBranch = async function(branchId, encodedOldName = "") {
-      if (!can("canManageSettings")) return showToast(t("noPermission"), "error");
+      if (!canManageBranches() || !can("canManageSettings")) return showToast(t("noPermission"), "error");
       const oldName = decodeURIComponent(encodedOldName || "");
       const newName = (prompt(ui("أدخل الاسم الجديد للفرع:", "Enter new branch name:"), oldName) || "").trim();
       if (!newName || newName === oldName) return;
@@ -123,7 +132,7 @@ export function createBranchesModule(ctx) {
     };
 
     window.deleteBranch = async function(branchId, encodedBranchName = "") {
-      if (!can("canManageSettings")) return showToast(t("noPermission"), "error");
+      if (!canManageBranches() || !can("canManageSettings")) return showToast(t("noPermission"), "error");
       const branchName = decodeURIComponent(encodedBranchName || branchId);
       if (!confirm(ui(`هل تريد حذف "${branchName}"؟ سيتم نقل موظفي هذا الفرع إلى (${getMainBranchName()}).`, `Delete "${branchName}"? Staff will move to main branch.`))) return;
       setLoading(true);
@@ -147,7 +156,7 @@ export function createBranchesModule(ctx) {
     };
 
     window.openStoreOffDaysModal = function() {
-      if (!can("canManageSettings")) return showToast(t("noPermission"), "error");
+      if (!canManageBranches() || !can("canManageSettings")) return showToast(t("noPermission"), "error");
       const isAr = isArLang();
       const names = isAr ? OFF_DAY_NAMES_AR : OFF_DAY_NAMES_EN;
       const current = new Set(normalizeOffDaysList(state.meta?.weeklyOffDays ?? [5]));
@@ -169,7 +178,7 @@ export function createBranchesModule(ctx) {
 
     window.saveStoreOffDays = async function(e) {
       e.preventDefault();
-      if (!can("canManageSettings")) return;
+      if (!canManageBranches() || !can("canManageSettings")) return showToast(t("noPermission"), "error");
       const weeklyOffDays = normalizeOffDaysList(Array.from(document.querySelectorAll(".store-off-day-cb:checked")).map(cb => cb.value));
       setLoading(true);
       try {
