@@ -355,6 +355,14 @@ export function createStaffAdminModule(ctx) {
           <label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "البريد الإلكتروني" : "Email address"}</label>
           <input type="email" id="edit-staff-email" value="${escapeSupportHtml(m.email || "")}" dir="ltr" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-mono text-xs" />
         </div>
+        <div class="p-2.5 rounded-xl bg-white border border-slate-200/80 space-y-2">
+          <label class="block text-[10px] font-bold text-slate-600">${isAr ? "كلمة السر" : "Password"}</label>
+          <input type="password" id="edit-staff-password" minlength="6" autocomplete="new-password" placeholder="${isAr ? "لا يمكن عرض كلمة السر الحالية" : "Current password is hidden"}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs" />
+          <button type="button" onclick="sendStaffPasswordReset('${uid}')" class="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs">
+            ${isAr ? "تغيير كلمة السر (إرسال رابط)" : "Change Password (Send Link)"}
+          </button>
+          <p class="text-[10px] text-slate-500">${isAr ? "حفظ النافذة يحدّث البريد في سجل المتجر؛ تغيير كلمة السر الفعلية يتم عبر الرابط المرسل إلى البريد." : "Saving updates the store email; password changes are completed via the reset link."}</p>
+        </div>
         <div class="grid grid-cols-2 gap-2.5">${branchSelectHtml}${roleSelectHtml}</div>
         <div class="grid grid-cols-2 gap-2.5">
           <select id="edit-staff-pay-type" class="px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold">
@@ -362,14 +370,6 @@ export function createStaffAdminModule(ctx) {
             <option value="hourly" ${m.payType === "hourly" ? "selected" : ""}>${t("payHourly")}</option>
           </select>
           <input type="number" step="0.01" id="edit-staff-pay-rate" value="${Number(m.payRate || 0)}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white" />
-        </div>
-        <div class="pt-2 border-t border-slate-200/80 space-y-2">
-          <label class="block text-[10px] font-bold text-slate-600">${isAr ? "كلمة السر" : "Password"}</label>
-          <input type="password" id="edit-staff-password" minlength="6" autocomplete="new-password" placeholder="${isAr ? "لا يمكن عرض كلمة السر الحالية" : "Current password is hidden"}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs" />
-          <button type="button" onclick="sendStaffPasswordReset('${uid}')" class="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs">
-            ${isAr ? "تغيير كلمة السر (إرسال رابط)" : "Change Password (Send Link)"}
-          </button>
-          <p class="text-[10px] text-slate-500">${isAr ? "حفظ النافذة يحدّث البريد في سجل المتجر؛ تغيير كلمة السر الفعلية يتم عبر الرابط المرسل إلى البريد." : "Saving updates the store email; password changes are completed via the reset link."}</p>
         </div>
       `;
 
