@@ -45,6 +45,15 @@ export function createStaffAdminModule(ctx) {
     withTimeout, formatErr, setLoading, showToast, writeAuditLog, openModal, closeModal
   } = ctx;
 
+  function getCurrentUid() {
+    return state.authUser?.uid || state.currentUser?.uid || ctx.auth?.currentUser?.uid || "";
+  }
+
+  function isSelfAccount(uid) {
+    const cur = getCurrentUid();
+    return Boolean(cur && uid && String(cur) === String(uid));
+  }
+
   function renderStaffShiftInputs(prefix = "staff", offPrefix = "staff", member = null, isAr = true) {
     const startId = `${prefix}-shift-start`;
     const endId = `${prefix}-shift-end`;
@@ -313,6 +322,9 @@ export function createStaffAdminModule(ctx) {
 
     window.sendStaffPasswordReset = async uid => {
       if (!can("canManageStaff")) return showToast(t("noPermission"), "error");
+      if (isSelfAccount(uid) && !isStoreOwner()) {
+        return showToast(ui("لا يمكنك تعديل كلمة سر حسابك بنفسك", "You cannot change your own password"), "error");
+      }
       const m = state.members?.[uid]; if (!m) return;
       const email = (document.getElementById("edit-staff-email")?.value || m.email || "").trim();
       if (!email) return showToast(ui("اكتب البريد الإلكتروني للموظف أولاً", "Enter the employee email first"), "error");
@@ -332,6 +344,9 @@ export function createStaffAdminModule(ctx) {
 
     window.openEditStaffModal = uid => {
       if (!can("canManageStaff")) return showToast(t("noPermission"), "error");
+      if (isSelfAccount(uid) && !isStoreOwner()) {
+        return showToast(ui("لا يمكنك تعديل حسابك أو صلاحياتك بنفسك", "You cannot edit your own account or permissions"), "error");
+      }
       const m = state.members?.[uid]; if (!m || m.role === "owner") return;
       if (isBranchManager() && (m.branchId || "") !== getMyBranchId()) return showToast(t("noPermission"), "error");
       const perms = normalizeMemberPermissions(m), isAr = isArLang();
@@ -385,6 +400,9 @@ export function createStaffAdminModule(ctx) {
 
     window.saveStaffEdit = async (e, uid) => {
       e.preventDefault(); if (!can("canManageStaff")) return;
+      if (isSelfAccount(uid) && !isStoreOwner()) {
+        return showToast(ui("لا يمكنك تعديل حسابك أو صلاحياتك بنفسك", "You cannot edit your own account or permissions"), "error");
+      }
       const m = state.members?.[uid]; if (!m || m.role === "owner") return;
       if (isBranchManager() && (m.branchId || "") !== getMyBranchId()) return showToast(t("noPermission"), "error");
       const name = document.getElementById("edit-staff-name").value.trim(), jobTitle = document.getElementById("edit-staff-job-title").value.trim(), email = (document.getElementById("edit-staff-email")?.value ?? m.email ?? "").trim(), permissions = readPermissionsFromEditor("edit-staff");
