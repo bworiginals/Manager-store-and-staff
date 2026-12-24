@@ -215,7 +215,7 @@ export function computeTimesheetSummary(att = {}) {
   let grossWorkedSec = 0, breakSec = 0, workStart = null, breakStart = null, status = "off";
   for (const e of entries) {
     if (e.type === "in") { if (breakStart !== null) { breakSec += Math.max(0, Math.floor((e.ts - breakStart) / 1000)); breakStart = null; } workStart = e.ts; status = "working"; }
-    else if (e.type === "break") { if (workStart !== null) { grossWorkedSec += Math.max(0, Math.floor((e.ts - workStart) / 1000)); workStart = null; } breakStart = ts; status = "break"; }
+    else if (e.type === "break") { if (workStart !== null) { grossWorkedSec += Math.max(0, Math.floor((e.ts - workStart) / 1000)); workStart = null; } breakStart = e.ts; status = "break"; }
     else if (e.type === "out") { if (workStart !== null) { grossWorkedSec += Math.max(0, Math.floor((e.ts - workStart) / 1000)); workStart = null; } if (breakStart !== null) { breakSec += Math.max(0, Math.floor((e.ts - breakStart) / 1000)); breakStart = null; } status = "off"; }
   }
   const now = Date.now();
