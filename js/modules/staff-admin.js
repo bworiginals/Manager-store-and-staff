@@ -119,16 +119,55 @@ export function createStaffAdminModule(ctx) {
         </div>
 
         <div class="grid grid-cols-2 gap-2">
-          <div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "مرجع الاحتساب السنوي" : "Annual reference"}</label><select id="${prefix}-renewal-anchor" onchange="${syncCall}" class="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white font-bold text-[11px]"><option value="calendar_year" ${cfg.renewalAnchor === "calendar_year" ? "selected" : ""}>${isAr ? "بداية السنة" : "Calendar year"}</option><option value="hire_date" ${cfg.renewalAnchor === "hire_date" ? "selected" : ""}>${isAr ? "من تاريخ التعيين" : "From hire date"}</option></select></div>
-          <div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "مرجع الاحتساب الشهري" : "Monthly reference"}</label><select id="${prefix}-monthly-anchor" onchange="${syncCall}" class="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white font-bold text-[11px]"><option value="calendar_month" ${cfg.monthlyAnchorMode === "calendar_month" ? "selected" : ""}>${isAr ? "بداية كل شهر" : "Monthly"}</option><option value="hire_day" ${cfg.monthlyAnchorMode === "hire_day" ? "selected" : ""}>${isAr ? "حسب يوم التعيين" : "Hire day"}</option></select></div>
+          <div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "مرجع التجديد السنوي" : "Annual renewal"}</label><select id="${prefix}-renewal-anchor" onchange="${syncCall}" class="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white font-bold text-[11px]"><option value="calendar_year" ${cfg.renewalAnchor === "calendar_year" ? "selected" : ""}>${isAr ? "بداية السنة" : "Calendar year"}</option><option value="hire_date" ${cfg.renewalAnchor === "hire_date" ? "selected" : ""}>${isAr ? "من تاريخ التعيين" : "From hire date"}</option></select></div>
+          <div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "مرجع التجديد الشهري" : "Monthly renewal"}</label><select id="${prefix}-monthly-anchor" onchange="${syncCall}" class="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white font-bold text-[11px]"><option value="calendar_month" ${cfg.monthlyAnchorMode === "calendar_month" ? "selected" : ""}>${isAr ? "بداية كل شهر" : "Monthly"}</option><option value="hire_day" ${cfg.monthlyAnchorMode === "hire_day" ? "selected" : ""}>${isAr ? "حسب يوم التعيين" : "Hire day"}</option></select></div>
         </div>
 
         <div id="${prefix}-hire-date-box" class="${showHireDate ? "" : "hidden"}">
           <label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "تاريخ التعيين" : "Hire date"}</label>
           <input type="date" id="${prefix}-hire-date" value="${escapeSupportHtml(cfg.hireDate)}" class="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white font-mono text-[11px]" dir="ltr" />
         </div>
+
+        <div class="p-2.5 rounded-xl bg-white border border-slate-200 space-y-2">
+          <p class="text-[10px] font-extrabold text-slate-800">${isAr ? "الترحيل التلقائي للرصيد المتبقي" : "Automatic Carryover / Rollover"}</p>
+          <div class="grid grid-cols-2 gap-2">
+            <label class="flex items-center justify-between gap-1.5 p-1.5 rounded-lg bg-slate-50 border border-slate-200 font-bold cursor-pointer">
+              <span class="text-[10px]">${isAr ? "ترحيل السنوي" : "Rollover yearly"}</span>
+              <input type="checkbox" id="${prefix}-rollover-yearly" ${cfg.rolloverYearly !== false ? "checked" : ""} class="w-3.5 h-3.5 accent-indigo-600" />
+            </label>
+            <label class="flex items-center justify-between gap-1.5 p-1.5 rounded-lg bg-slate-50 border border-slate-200 font-bold cursor-pointer">
+              <span class="text-[10px]">${isAr ? "ترحيل الشهري" : "Rollover monthly"}</span>
+              <input type="checkbox" id="${prefix}-rollover-monthly" ${cfg.rolloverMonthly !== false ? "checked" : ""} class="w-3.5 h-3.5 accent-indigo-600" />
+            </label>
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "سقف ترحيل سنوي (اختياري)" : "Yearly cap (optional)"}</label>
+              <input type="number" step="0.5" min="0" id="${prefix}-yearly-cap" value="${cfg.yearlyRolloverCap ?? ""}" placeholder="∞" class="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white font-mono text-[11px]" dir="ltr" />
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "سقف ترحيل شهري (اختياري)" : "Monthly cap (optional)"}</label>
+              <input type="number" step="0.5" min="0" id="${prefix}-monthly-cap" value="${cfg.monthlyRolloverCap ?? ""}" placeholder="∞" class="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white font-mono text-[11px]" dir="ltr" />
+            </div>
+          </div>
+          ${member ? `
+            <div class="flex items-center justify-between gap-2 pt-1 text-[10px] text-slate-500 font-mono">
+              <span>${isAr ? `مرحّل سنوي: ${Number(cfg.yearlyCarriedOver || 0).toFixed(2)} • شهري: ${Number(cfg.monthlyCarriedOver || 0).toFixed(2)}` : `Carried Y: ${Number(cfg.yearlyCarriedOver || 0).toFixed(2)} • M: ${Number(cfg.monthlyCarriedOver || 0).toFixed(2)}`}</span>
+              <label class="flex items-center gap-1.5 text-indigo-700 font-sans font-bold cursor-pointer">
+                <input type="checkbox" id="${prefix}-apply-rollover-now" class="w-3.5 h-3.5 accent-indigo-600" />
+                <span>${isAr ? "ترحيل الآن" : "Rollover now"}</span>
+              </label>
+            </div>
+          ` : ""}
+        </div>
       </div>
     `;
+  }
+
+  function parseOptionalCap(val) {
+    if (val === "" || val === null || val === undefined) return null;
+    const n = Number(val);
+    return Number.isFinite(n) && n >= 0 ? n : null;
   }
 
   function readStaffOffDaysFromForm(prefix = "staff", prevMember = null) {
@@ -146,6 +185,11 @@ export function createStaffAdminModule(ctx) {
     const hireDate = document.getElementById(`${prefix}-hire-date`)?.value || prevCfg.hireDate;
     const renewalAnchor = document.getElementById(`${prefix}-renewal-anchor`)?.value === "hire_date" ? "hire_date" : "calendar_year";
     const monthlyAnchorMode = document.getElementById(`${prefix}-monthly-anchor`)?.value === "hire_day" ? "hire_day" : "calendar_month";
+    const rolloverYearly = document.getElementById(`${prefix}-rollover-yearly`)?.checked ?? true;
+    const rolloverMonthly = document.getElementById(`${prefix}-rollover-monthly`)?.checked ?? true;
+    const yearlyRolloverCap = parseOptionalCap(document.getElementById(`${prefix}-yearly-cap`)?.value);
+    const monthlyRolloverCap = parseOptionalCap(document.getElementById(`${prefix}-monthly-cap`)?.value);
+    const applyRolloverNow = Boolean(document.getElementById(`${prefix}-apply-rollover-now`)?.checked);
     const mode = annualAllowance > 0 && monthlyAllowance === 0 ? "annual" : "monthly";
 
     const leaveConfig = {
@@ -156,13 +200,13 @@ export function createStaffAdminModule(ctx) {
       monthlyAnchorMode,
       monthlyAllowance,
       annualAllowance,
-      yearlyCarriedOver: 0,
-      monthlyCarriedOver: 0,
-      yearlyRolloverCap: null,
-      monthlyRolloverCap: null
+      rolloverYearly,
+      rolloverMonthly,
+      yearlyRolloverCap,
+      monthlyRolloverCap,
     };
 
-    return { offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, hireDate, leaveConfig, applyRolloverNow: false };
+    return { offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, hireDate, leaveConfig, applyRolloverNow };
   }
 
   function renderPermissionsEditorHtml(prefix = "staff", currentPerms = {}) {
@@ -286,7 +330,7 @@ export function createStaffAdminModule(ctx) {
         ${wrapAccordionSection("acc-basic", isAr ? "البيانات والراتب" : "Profile & Salary", `${getBranchName(m.branchId)} • ${Number(m.payRate || 0)}`, basicBody, true)}
         ${wrapAccordionSection("acc-shift", isAr ? "الدوام والسماح" : "Shift & Grace", `${m.shiftStart || "09:00"} - ${m.shiftEnd || "17:00"}`, renderStaffShiftInputs("edit-staff", "edit-staff", m, isAr), false)}
         ${wrapAccordionSection("acc-off-days", isAr ? "العطل الأسبوعية والخصومات" : "Off Days & Deductions", `${isAr ? "الإدارة" : "Admin"}: ${storeOffLabel}`, renderOffDaysOnlyHtml("edit-staff", m, isAr), false)}
-        ${wrapAccordionSection("acc-leaves", isAr ? "الإجازات والرصيد" : "Leave Balance", `${isAr ? `شهري ${cfg.monthlyAllowance} • سنوي ${cfg.annualAllowance}` : `M ${cfg.monthlyAllowance} • Y ${cfg.annualAllowance}`}`, renderLeavesBalanceHtml("edit-staff", m, isAr), false)}
+        ${wrapAccordionSection("acc-leaves", isAr ? "الإجازات والترحيل" : "Leave & Rollover", `${isAr ? `شهري ${cfg.monthlyAllowance} • سنوي ${cfg.annualAllowance}` : `M ${cfg.monthlyAllowance} • Y ${cfg.annualAllowance}`}`, renderLeavesBalanceHtml("edit-staff", m, isAr), false)}
         ${wrapAccordionSection("acc-perms", isAr ? "الصلاحيات" : "Permissions", isAr ? "اضغط لعرض أو تعديل الصلاحيات" : "Tap to view or edit permissions", renderPermissionsEditorHtml("edit-staff", perms), false)}
         <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">${t("saveBtn")}</button>
       </form>`);
@@ -301,11 +345,31 @@ export function createStaffAdminModule(ctx) {
       const role = isStoreOwner() && document.getElementById("edit-staff-role")?.value === "branch_manager" ? "branch_manager" : "staff";
       const shiftStart = document.getElementById("edit-staff-shift-start")?.value || "09:00";
       const shiftEnd = document.getElementById("edit-staff-shift-end")?.value || "17:00";
-      const { offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, hireDate, leaveConfig } = readStaffOffDaysFromForm("edit-staff", m);
+      const { offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, hireDate, leaveConfig, applyRolloverNow } = readStaffOffDaysFromForm("edit-staff", m);
+
+      const finalLeaveConfig = { ...leaveConfig };
+      if (applyRolloverNow) {
+        const info = getLeaveInfo({ ...m, leaveConfig }, state.meta || {});
+        if (leaveConfig.rolloverYearly !== false) {
+          const remY = Math.max(0, Number(info.yearlyRemaining || 0));
+          const capY = leaveConfig.yearlyRolloverCap;
+          finalLeaveConfig.yearlyCarriedOver = capY != null ? Math.min(remY, capY) : remY;
+          finalLeaveConfig.yearlyUsed = 0;
+          finalLeaveConfig.lastYearlyPeriodKey = info.yearlyPeriodKey || finalLeaveConfig.lastYearlyPeriodKey;
+        }
+        if (leaveConfig.rolloverMonthly !== false) {
+          const remM = Math.max(0, Number(info.monthlyRemaining || 0));
+          const capM = leaveConfig.monthlyRolloverCap;
+          finalLeaveConfig.monthlyCarriedOver = capM != null ? Math.min(remM, capM) : remM;
+          finalLeaveConfig.monthlyUsed = 0;
+          finalLeaveConfig.lastMonthlyPeriodKey = info.monthlyPeriodKey || finalLeaveConfig.lastMonthlyPeriodKey;
+        }
+      }
+
       setLoading(true);
       try {
-        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), { name, jobTitle, role, branchId, hireDate, payType: document.getElementById("edit-staff-pay-type").value === "hourly" ? "hourly" : "fixed", payRate: Number(document.getElementById("edit-staff-pay-rate").value || 0), canAccessInventory: Boolean(permissions.canManageInventory), permissions, shiftStart, shiftEnd, graceMinutes: Math.max(0, Number(document.getElementById("edit-staff-grace-min")?.value ?? 10)), offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, leaveConfig }), 25000);
-        await writeAuditLog("staff_edit", name, `${role} • ${getBranchName(branchId)}`); closeModal({ forceAll: true }); showToast(t("savedToast"), "success");
+        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), { name, jobTitle, role, branchId, hireDate, payType: document.getElementById("edit-staff-pay-type").value === "hourly" ? "hourly" : "fixed", payRate: Number(document.getElementById("edit-staff-pay-rate").value || 0), canAccessInventory: Boolean(permissions.canManageInventory), permissions, shiftStart, shiftEnd, graceMinutes: Math.max(0, Number(document.getElementById("edit-staff-grace-min")?.value ?? 10)), offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, leaveConfig: finalLeaveConfig }), 25000);
+        await writeAuditLog("staff_edit", name, `${role} • ${getBranchName(branchId)}${applyRolloverNow ? " • rollover" : ""}`); closeModal({ forceAll: true }); showToast(t("savedToast"), "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
   }
