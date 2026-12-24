@@ -51,7 +51,16 @@ export function createPermissionHelpers(getState) {
     const p = getState().profile;
     if (!p) return false;
     if (isStoreOwner()) return true;
-    return Boolean(normalizeMemberPermissions(p).fullManagerView);
+    const perms = normalizeMemberPermissions(p);
+    return Boolean(
+      perms.fullManagerView ||
+      perms.canViewTimesheets ||
+      perms.canEditAttendance ||
+      perms.canManageStaff ||
+      perms.canViewPayroll ||
+      perms.canManageSettings ||
+      perms.canViewLogs
+    );
   };
   const can = (permKey) => {
     const p = getState().profile;
