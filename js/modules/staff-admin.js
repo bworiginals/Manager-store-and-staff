@@ -54,6 +54,10 @@ export function createStaffAdminModule(ctx) {
     return Boolean(cur && uid && String(cur) === String(uid));
   }
 
+  function canAssignFullManager() {
+    return Boolean(isStoreOwner());
+  }
+
   function renderStaffShiftInputs(prefix = "staff", offPrefix = "staff", member = null, isAr = true) {
     const startId = `${prefix}-shift-start`;
     const endId = `${prefix}-shift-end`;
@@ -96,7 +100,7 @@ export function createStaffAdminModule(ctx) {
         </div>
         <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-indigo-50/70 border border-indigo-100 text-[11px]">
           <span class="text-slate-700">${isAr ? "عطلة الإدارة الحالية:" : "Current admin off days:"} <b class="text-indigo-900">${escapeSupportHtml(storeOffLabel)}</b></span>
-          ${can("canManageSettings") ? `<button type="button" onclick="openStoreOffDaysModal('${prefix}')" class="px-2.5 py-1 rounded-lg bg-white border border-indigo-200 text-indigo-700 font-bold shrink-0">${isAr ? "تعديل" : "Edit"}</button>` : ""}
+          ${isStoreOwner() && can("canManageSettings") ? `<button type="button" onclick="openStoreOffDaysModal('${prefix}')" class="px-2.5 py-1 rounded-lg bg-white border border-indigo-200 text-indigo-700 font-bold shrink-0">${isAr ? "تعديل" : "Edit"}</button>` : ""}
         </div>
         <div class="space-y-1">
           <label class="block text-[10px] font-bold text-slate-600">${isAr ? "خصم المغادرة المبكرة (بعد نفاد الرصيد)" : "Early leave deduction (after balance)"}</label>
@@ -219,10 +223,12 @@ export function createStaffAdminModule(ctx) {
   }
 
   function renderPermissionsEditorHtml(prefix = "staff", currentPerms = {}) {
+    const allowFullManager = canAssignFullManager();
     const p = { ...buildPermissionsPreset("basic", false), ...(currentPerms || {}) };
+    if (!allowFullManager) p.fullManagerView = false;
     const isAr = isArLang();
     const labels = [
-      { key: "fullManagerView", title: isAr ? "وصول كامل مثل المدير" : "Full Manager Access", desc: isAr ? "يرى كل شيء يراه المدير" : "Same visibility as owner" },
+      ...(allowFullManager ? [{ key: "fullManagerView", title: isAr ? "وصول كامل مثل المدير" : "Full Manager Access", desc: isAr ? "يرى كل شيء يراه المدير" : "Same visibility as owner" }] : []),
       { key: "canViewTimesheets", title: isAr ? "عرض التايم شيت وطلبات العطل" : "View Timesheets & Leave", desc: isAr ? "مراجعة دوام الموظفين والرزنامة الشهرية" : "Review shifts and calendars" },
       { key: "canEditAttendance", title: isAr ? "تعديل وإضافة حركات الدوام" : "Edit Attendance", desc: isAr ? "إضافة/تعديل/حذف أوقات الدخول والبريك والخروج" : "Add, edit, or delete punches" },
       { key: "canManageStaff", title: isAr ? "إدارة الموظفين وصلاحياتهم" : "Manage Staff", desc: isAr ? "إضافة موظف وتعديل بياناته" : "Add and edit staff accounts" },
@@ -231,13 +237,18 @@ export function createStaffAdminModule(ctx) {
       { key: "canManageSettings", title: isAr ? "إدارة إعدادات المتجر وGPS" : "Manage Settings & GPS", desc: isAr ? "تعديل اسم المتجر والعملة والنسخ الاحتياطي" : "Edit store info, GPS, and backups" },
       { key: "canManageInventory", title: isAr ? "إدارة وتعديل المخزون" : "Manage Inventory", desc: isAr ? "إضافة/تعديل/حذف الأصناف والجرد" : "Add, edit, and delete products" }
     ];
-    return `<div class="space-y-2.5 text-xs"><div class="flex items-center justify-between gap-2 flex-wrap"><p class="font-extrabold text-slate-800">${isAr ? "مستوى الصلاحيات" : "Permissions"}</p><div class="flex items-center gap-1"><button type="button" onclick="applyPermPreset('${prefix}', 'basic')" class="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[10px] font-bold">${isAr ? "صلاحيات أقل" : "Basic"}</button><button type="button" onclick="applyPermPreset('${prefix}', 'supervisor')" class="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 text-[10px] font-bold">${isAr ? "مشرف" : "Supervisor"}</button><button type="button" onclick="applyPermPreset('${prefix}', 'full_manager')" class="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[10px] font-bold">${isAr ? "كامل مثل المدير" : "Full"}</button></div></div><div class="space-y-1.5">${labels.map(item => `<label class="flex items-start justify-between gap-2.5 p-2 rounded-xl bg-white border border-slate-200/80 cursor-pointer"><div class="min-w-0"><p class="font-bold text-slate-900">${item.title}</p><p class="text-[10px] text-slate-500">${item.desc}</p></div><input type="checkbox" id="${prefix}-perm-${item.key}" ${p[item.key] ? "checked" : ""} onchange="onPermCheckboxChange('${prefix}', '${item.key}')" class="w-4 h-4 accent-indigo-600 mt-0.5 shrink-0" /></label>`).join("")}</div></div>`;
+    return `<div class="space-y-2.5 text-xs"><div class="flex items-center justify-between gap-2 flex-wrap"><p class="font-extrabold text-slate-800">${isAr ? "مستوى الصلاحيات" : "Permissions"}</p><div class="flex items-center gap-1"><button type="button" onclick="applyPermPreset('${prefix}', 'basic')" class="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[10px] font-bold">${isAr ? "صلاحيات أقل" : "Basic"}</button><button type="button" onclick="applyPermPreset('${prefix}', 'supervisor')" class="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 text-[10px] font-bold">${isAr ? "مشرف" : "Supervisor"}</button>${allowFullManager ? `<button type="button" onclick="applyPermPreset('${prefix}', 'full_manager')" class="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[10px] font-bold">${isAr ? "كامل مثل المدير" : "Full"}</button>` : ""}</div></div><div class="space-y-1.5">${labels.map(item => `<label class="flex items-start justify-between gap-2.5 p-2 rounded-xl bg-white border border-slate-200/80 cursor-pointer"><div class="min-w-0"><p class="font-bold text-slate-900">${item.title}</p><p class="text-[10px] text-slate-500">${item.desc}</p></div><input type="checkbox" id="${prefix}-perm-${item.key}" ${p[item.key] ? "checked" : ""} onchange="onPermCheckboxChange('${prefix}', '${item.key}')" class="w-4 h-4 accent-indigo-600 mt-0.5 shrink-0" /></label>`).join("")}</div></div>`;
   }
 
-  function readPermissionsFromEditor(prefix = "staff") {
+  function readPermissionsFromEditor(prefix = "staff", prevPerms = null) {
+    const allowFullManager = canAssignFullManager();
     const perms = {};
     permissionKeys.forEach(k => { perms[k] = Boolean(document.getElementById(`${prefix}-perm-${k}`)?.checked); });
-    if (perms.fullManagerView) permissionKeys.forEach(k => { perms[k] = true; });
+    if (!allowFullManager) {
+      perms.fullManagerView = Boolean(prevPerms?.fullManagerView);
+    } else if (perms.fullManagerView) {
+      permissionKeys.forEach(k => { perms[k] = true; });
+    }
     return perms;
   }
 
@@ -280,11 +291,15 @@ export function createStaffAdminModule(ctx) {
     };
 
     window.applyPermPreset = (prefix, preset) => {
-      const p = buildPermissionsPreset(preset, preset !== "basic");
+      const effectivePreset = (preset === "full_manager" && !canAssignFullManager()) ? "supervisor" : preset;
+      const p = buildPermissionsPreset(effectivePreset, effectivePreset !== "basic");
+      if (!canAssignFullManager()) p.fullManagerView = false;
       permissionKeys.forEach(k => { const el = document.getElementById(`${prefix}-perm-${k}`); if (el) el.checked = Boolean(p[k]); });
     };
     window.onPermCheckboxChange = (prefix, key) => {
-      if (key === "fullManagerView" && document.getElementById(`${prefix}-perm-fullManagerView`)?.checked) window.applyPermPreset(prefix, "full_manager");
+      if (key === "fullManagerView" && canAssignFullManager() && document.getElementById(`${prefix}-perm-fullManagerView`)?.checked) {
+        window.applyPermPreset(prefix, "full_manager");
+      }
     };
 
     window.openAddStaffModal = () => {
@@ -304,10 +319,11 @@ export function createStaffAdminModule(ctx) {
 
     window.createStaffAccount = async e => {
       e.preventDefault(); if (!can("canManageStaff")) return;
-      const name = document.getElementById("staff-name").value.trim(), jobTitle = document.getElementById("staff-job-title").value.trim() || t("staffRole"), email = document.getElementById("staff-email").value.trim(), permissions = readPermissionsFromEditor("staff");
+      const name = document.getElementById("staff-name").value.trim(), jobTitle = document.getElementById("staff-job-title").value.trim() || t("staffRole"), email = document.getElementById("staff-email").value.trim(), permissions = readPermissionsFromEditor("staff", null);
       const branchId = isStoreOwner() ? (document.getElementById("staff-branch-id")?.value || "") : getMyBranchId();
       const role = isStoreOwner() && document.getElementById("staff-role")?.value === "branch_manager" ? "branch_manager" : "staff";
       const finalPerms = role === "branch_manager" ? buildPermissionsPreset("supervisor", false) : permissions;
+      if (!canAssignFullManager()) finalPerms.fullManagerView = false;
       const shiftStart = document.getElementById("staff-shift-start")?.value || "09:00";
       const shiftEnd = document.getElementById("staff-shift-end")?.value || "17:00";
       const { offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, hireDate, leaveConfig } = readStaffOffDaysFromForm("add-staff", null);
@@ -405,7 +421,7 @@ export function createStaffAdminModule(ctx) {
       }
       const m = state.members?.[uid]; if (!m || m.role === "owner") return;
       if (isBranchManager() && (m.branchId || "") !== getMyBranchId()) return showToast(t("noPermission"), "error");
-      const name = document.getElementById("edit-staff-name").value.trim(), jobTitle = document.getElementById("edit-staff-job-title").value.trim(), email = (document.getElementById("edit-staff-email")?.value ?? m.email ?? "").trim(), permissions = readPermissionsFromEditor("edit-staff");
+      const name = document.getElementById("edit-staff-name").value.trim(), jobTitle = document.getElementById("edit-staff-job-title").value.trim(), email = (document.getElementById("edit-staff-email")?.value ?? m.email ?? "").trim(), permissions = readPermissionsFromEditor("edit-staff", m.permissions || null);
       const branchId = isStoreOwner() ? (document.getElementById("edit-staff-branch-id")?.value || "") : (m.branchId || getMyBranchId());
       const role = isStoreOwner() && document.getElementById("edit-staff-role")?.value === "branch_manager" ? "branch_manager" : "staff";
       const shiftStart = document.getElementById("edit-staff-shift-start")?.value || "09:00";
