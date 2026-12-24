@@ -1,21 +1,186 @@
 import { ref, push, update } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { db } from "./firebase.js";
 
-export function getLeaveInfo(member = {}) {
+function parseYMD(str) {
+  if (!str || typeof str !== "string") return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(str.trim());
+  if (!m) return null;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0, 0);
+  return isNaN(d.getTime()) ? null : d;
+}
+
+function toYMD(dateObj) {
+  const d = dateObj instanceof Date ? dateObj : new Date(Number(dateObj || Date.now()));
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function normalizeCap(v) {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? Number(n.toFixed(2)) : null;
+}
+
+export function normalizeLeaveConfig(member = {}, storeMeta = {}) {
   const lc = member.leaveConfig || {};
-  const mode = lc.mode || "monthly";
-  const monthlyAllowance = Number(lc.monthlyAllowance ?? 0);
-  const monthlyUsed = Number(lc.monthlyUsed ?? 0);
-  const annualAllowance = Number(lc.annualAllowance ?? 0);
-  const annualUsed = Number(lc.annualUsed ?? 0);
-  const allowance = mode === "annual" ? annualAllowance : monthlyAllowance;
-  const used = mode === "annual" ? annualUsed : monthlyUsed;
+  const fallbackHire =
+    lc.hireDate ||
+    member.hireDate ||
+    (member.createdAt ? toYMD(new Date(Number(member.createdAt))) : "") ||
+    toYMD(new Date());
+
+  const mode = lc.mode === "monthly" ? "monthly" : "annual";
+  const monthlyAllowance = Math.max(0, Number(lc.monthlyAllowance ?? 0));
+  const monthlyUsed = Math.max(0, Number(lc.monthlyUsed ?? 0));
+  const annualAllowance = Math.max(0, Number(lc.annualAllowance ?? lc.yearlyAllowance ?? 0));
+  const annualUsed = Math.max(0, Number(lc.annualUsed ?? lc.yearlyUsed ?? 0));
+
+  const yearlyCarriedOver = Math.max(0, Number(lc.yearlyCarriedOver ?? 0));
+  const monthlyCarriedOver = Math.max(0, Number(lc.monthlyCarriedOver ?? 0));
+
   return {
     mode,
+    hireDate: parseYMD(fallbackHire) ? fallbackHire : toYMD(new Date()),
+    renewalAnchor: lc.renewalAnchor === "calendar_year" ? "calendar_year" : "hire_date",
+    monthlyAnchorMode: lc.monthlyAnchorMode === "hire_day" ? "hire_day" : "calendar_month",
+    fiscalYearStart: lc.fiscalYearStart || storeMeta?.fiscalYearStart || "01-01",
+
     monthlyAllowance,
     monthlyUsed,
+    monthlyCarriedOver,
+    monthlyRolloverCap: normalizeCap(lc.monthlyRolloverCap),
+    lastMonthlyPeriodKey: lc.lastMonthlyPeriodKey || "",
+
     annualAllowance,
     annualUsed,
+    yearlyCarriedOver,
+    yearlyRolloverCap: normalizeCap(lc.yearlyRolloverCap),
+    lastYearlyPeriodKey: lc.lastYearlyPeriodKey || "",
+  };
+}
+
+export function getCurrentYearlyPeriodKey(cfgOrMember, storeMeta = {}, refDate = new Date()) {
+  const cfg = cfgOrMember?.leaveConfig || cfgOrMember?.hireDate !== undefined
+    ? normalizeLeaveConfig(cfgOrMember?.hireDate !== undefined ? { leaveConfig: cfgOrMember } : cfgOrMember, storeMeta)
+    : normalizeLeaveConfig({}, storeMeta);
+
+  const today = new Date(refDate.getFullYear(), refDate.getMonth(), refDate.getDate(), 12, 0, 0, 0);
+
+  if (cfg.renewalAnchor === "calendar_year") {
+    const parts = String(cfg.fiscalYearStart || "01-01").split("-").map(Number);
+    const mm = Math.min(12, Math.max(1, parts[0] || 1));
+    const dd = Math.min(28, Math.max(1, parts[1] || 1));
+    let year = today.getFullYear();
+    const candidate = new Date(year, mm - 1, dd, 12, 0, 0, 0);
+    if (today < candidate) year -= 1;
+    return `${year}-${String(mm).padStart(2, "0")}-${String(dd).padStart(2, "0")}`;
+  }
+
+  const hire = parseYMD(cfg.hireDate) || today;
+  let annYear = today.getFullYear();
+  let start = new Date(annYear, hire.getMonth(), hire.getDate(), 12, 0, 0, 0);
+  if (today < start) {
+    annYear -= 1;
+    start = new Date(annYear, hire.getMonth(), hire.getDate(), 12, 0, 0, 0);
+  }
+  return toYMD(start);
+}
+
+export function getCurrentMonthlyPeriodKey(cfgOrMember, storeMeta = {}, refDate = new Date()) {
+  const cfg = cfgOrMember?.leaveConfig || cfgOrMember?.hireDate !== undefined
+    ? normalizeLeaveConfig(cfgOrMember?.hireDate !== undefined ? { leaveConfig: cfgOrMember } : cfgOrMember, storeMeta)
+    : normalizeLeaveConfig({}, storeMeta);
+
+  const today = new Date(refDate.getFullYear(), refDate.getMonth(), refDate.getDate(), 12, 0, 0, 0);
+
+  if (cfg.monthlyAnchorMode === "hire_day") {
+    const hire = parseYMD(cfg.hireDate) || today;
+    const day = Math.min(28, Math.max(1, hire.getDate()));
+    let y = today.getFullYear();
+    let m = today.getMonth();
+    const candidate = new Date(y, m, day, 12, 0, 0, 0);
+    if (today < candidate) {
+      m -= 1;
+      if (m < 0) { m = 11; y -= 1; }
+    }
+    return `${y}-${String(m + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  }
+
+  return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}`;
+}
+
+export function computeLeaveRollover(member = {}, storeMeta = {}, refDate = new Date()) {
+  const cfg = normalizeLeaveConfig(member, storeMeta);
+  const currentYearKey = getCurrentYearlyPeriodKey(cfg, storeMeta, refDate);
+  const currentMonthKey = getCurrentMonthlyPeriodKey(cfg, storeMeta, refDate);
+
+  const nextCfg = { ...cfg };
+  const events = [];
+  let changed = false;
+
+  if (cfg.lastYearlyPeriodKey && cfg.lastYearlyPeriodKey !== currentYearKey) {
+    const prevRem = Math.max(0, cfg.yearlyCarriedOver + cfg.annualAllowance - cfg.annualUsed);
+    const carried = cfg.yearlyRolloverCap === null ? prevRem : Math.min(prevRem, cfg.yearlyRolloverCap);
+    nextCfg.yearlyCarriedOver = Number(carried.toFixed(2));
+    nextCfg.annualUsed = 0;
+    nextCfg.lastYearlyPeriodKey = currentYearKey;
+    changed = true;
+    events.push({ type: "yearly_rollover", from: cfg.lastYearlyPeriodKey, to: currentYearKey, carried: nextCfg.yearlyCarriedOver });
+  } else if (!cfg.lastYearlyPeriodKey) {
+    nextCfg.lastYearlyPeriodKey = currentYearKey;
+    changed = true;
+  }
+
+  const hasMonthlyActivity = cfg.monthlyAllowance > 0 || cfg.monthlyCarriedOver > 0 || cfg.monthlyUsed > 0;
+  if (hasMonthlyActivity) {
+    if (cfg.lastMonthlyPeriodKey && cfg.lastMonthlyPeriodKey !== currentMonthKey) {
+      const prevRem = Math.max(0, cfg.monthlyCarriedOver + cfg.monthlyAllowance - cfg.monthlyUsed);
+      const carried = cfg.monthlyRolloverCap === null ? prevRem : Math.min(prevRem, cfg.monthlyRolloverCap);
+      nextCfg.monthlyCarriedOver = Number(carried.toFixed(2));
+      nextCfg.monthlyUsed = 0;
+      nextCfg.lastMonthlyPeriodKey = currentMonthKey;
+      changed = true;
+      events.push({ type: "monthly_rollover", from: cfg.lastMonthlyPeriodKey, to: currentMonthKey, carried: nextCfg.monthlyCarriedOver });
+    } else if (!cfg.lastMonthlyPeriodKey) {
+      nextCfg.lastMonthlyPeriodKey = currentMonthKey;
+      changed = true;
+    }
+  }
+
+  return { changed, events, leaveConfig: nextCfg };
+}
+
+export function getLeaveInfo(member = {}, storeMeta = {}) {
+  const lc = normalizeLeaveConfig(member, storeMeta);
+  const mode = lc.mode;
+
+  const monthlyTotal = Number((lc.monthlyAllowance + lc.monthlyCarriedOver).toFixed(2));
+  const annualTotal = Number((lc.annualAllowance + lc.annualCarriedOver).toFixed(2));
+
+  const allowance = mode === "annual" ? annualTotal : monthlyTotal;
+  const used = mode === "annual" ? lc.annualUsed : lc.monthlyUsed;
+
+  return {
+    mode,
+    hireDate: lc.hireDate,
+    renewalAnchor: lc.renewalAnchor,
+    monthlyAnchorMode: lc.monthlyAnchorMode,
+    monthlyAllowance: lc.monthlyAllowance,
+    monthlyCarriedOver: lc.monthlyCarriedOver,
+    monthlyRolloverCap: lc.monthlyRolloverCap,
+    monthlyTotal,
+    monthlyUsed: lc.monthlyUsed,
+    monthlyRemaining: Math.max(0, Number((monthlyTotal - lc.monthlyUsed).toFixed(2))),
+
+    annualAllowance: lc.annualAllowance,
+    yearlyCarriedOver: lc.yearlyCarriedOver,
+    yearlyRolloverCap: lc.yearlyRolloverCap,
+    annualTotal,
+    annualUsed: lc.annualUsed,
+    annualRemaining: Math.max(0, Number((annualTotal - lc.annualUsed).toFixed(2))),
+
     allowance,
     used,
     remaining: Math.max(0, Number((allowance - used).toFixed(2)))
@@ -42,11 +207,7 @@ function getShiftDurationHours(shiftStart = "09:00", shiftEnd = "17:00") {
 }
 
 function getLocalDateKey(ts = Date.now()) {
-  const d = new Date(ts);
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
+  return toYMD(new Date(ts));
 }
 
 function getLocalTimeHHMM(ts = Date.now()) {
@@ -65,6 +226,7 @@ const FALLBACK = {
   leaveBalance: { ar: "رصيد العطل", en: "Leave Balance" },
   remaining: { ar: "المتبقي", en: "Remaining" },
   used: { ar: "مستخدم", en: "Used" },
+  carriedShort: { ar: "مرحّل", en: "Carried" },
   requestLeave: { ar: "طلب عطلة", en: "Request Leave" },
   requestEarlyLeave: { ar: "طلب مغادرة مبكرة", en: "Early Leave Request" },
   earlyLeaveBadge: { ar: "مغادرة مبكرة", en: "Early Leave" },
@@ -102,10 +264,23 @@ const FALLBACK = {
   invalidExitDate: { ar: "لا يمكن اختيار يوم مغادرة في الماضي", en: "Exit date cannot be in the past" },
   exitAfterShiftEnd: { ar: "وقت الخروج يجب أن يكون قبل نهاية الدوام المحددة", en: "Exit time must be before shift end" },
   exitAlreadyPassed: { ar: "وقت الخروج المختار قد فات بالفعل", en: "Exit time has already passed" },
+  rolloverSettingsTitle: { ar: "تجديد وترحيل الإجازات", en: "Leave Renewal & Rollover" },
+  hireDateLabel: { ar: "تاريخ التعيين (قابل للتعديل)", en: "Hire Date (Editable)" },
+  renewalAnchorLabel: { ar: "مرجع التجديد السنوي", en: "Annual Renewal Anchor" },
+  anchorHireDate: { ar: "من تاريخ تعيين الموظف", en: "From Hire Date" },
+  anchorCalendarYear: { ar: "بداية السنة (1 يناير)", en: "Calendar Year (Jan 1)" },
+  monthlyAnchorLabel: { ar: "مرجع التجديد الشهري", en: "Monthly Renewal Anchor" },
+  monthlyCalendar: { ar: "بداية الشهر الميلادي", en: "Calendar Month" },
+  monthlyHireDay: { ar: "حسب يوم التعيين", en: "Hire Day of Month" },
+  yearlyCapLabel: { ar: "حد ترحيل السنوي (فارغ = الكل)", en: "Yearly Rollover Cap (blank = all)" },
+  monthlyCapLabel: { ar: "حد ترحيل الشهري (فارغ = الكل)", en: "Monthly Rollover Cap (blank = all)" },
+  applyRolloverNow: { ar: "تطبيق الترحيل الآن", en: "Apply Rollover Now" },
+  rolloverAppliedToast: { ar: "تم تطبيق التجديد والترحيل", en: "Rollover applied" },
 };
 
 export function createTasksLeaveModule(ctx) {
   const { state, t, formatTimeAMPM, formatErr, withTimeout, setLoading, showToast, writeAuditLog, openModal, closeModal, hasManagerAccess, can } = ctx;
+  const checkedMembersInSession = new Set();
 
   const tr = (key) => {
     const val = t(key);
@@ -120,6 +295,42 @@ export function createTasksLeaveModule(ctx) {
     .replaceAll("'", "&#39;")
     .replaceAll("<", "&lt;");
 
+  async function runLeaveRolloverForStore(forceAll = false) {
+    if (!state.storeId || !state.members) return;
+    const storeMeta = state.meta || {};
+    const entries = Object.values(state.members);
+
+    for (const m of entries) {
+      if (!m?.uid || m.role === "owner") continue;
+      const sessionKey = `${state.storeId}:${m.uid}`;
+      if (!forceAll && checkedMembersInSession.has(sessionKey)) continue;
+      checkedMembersInSession.add(sessionKey);
+
+      const res = computeLeaveRollover(m, storeMeta, new Date());
+      if (!res.changed) continue;
+
+      const nextConfig = res.leaveConfig;
+      state.members[m.uid] = { ...m, leaveConfig: nextConfig };
+
+      if (can("canManageSettings") || can("canViewTimesheets")) {
+        try {
+          await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${m.uid}`), { leaveConfig: nextConfig }));
+          for (const ev of res.events) {
+            const note = `${ev.from} → ${ev.to} • ${tr("carriedShort")}: ${ev.carried}`;
+            await push(ref(db, `commercial_stores/${state.storeId}/logs`), {
+              type: ev.type,
+              itemName: m.name || m.uid,
+              user: state.profile?.name || "system",
+              note,
+              ts: Date.now()
+            });
+            try { await writeAuditLog(ev.type, m.name || m.uid, note); } catch (_) {}
+          }
+        } catch (_) {}
+      }
+    }
+  }
+
   function renderStatusBadge(status) {
     if (status === "approved") {
       return `<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[10px] font-bold">${escapeAttr(tr("leaveApproved"))}</span>`;
@@ -131,8 +342,9 @@ export function createTasksLeaveModule(ctx) {
   }
 
   function renderEmployeeLeaveCard(member = {}) {
-    const info = getLeaveInfo(member);
+    const info = getLeaveInfo(member, state.meta || {});
     const modeLabel = info.mode === "annual" ? tr("annualShort") : tr("monthlyShort");
+    const carried = info.mode === "annual" ? info.yearlyCarriedOver : info.monthlyCarriedOver;
     const myReqs = Object.entries(state.leaveRequests || {})
       .map(([id, v]) => ({ id, ...v }))
       .filter(r => r.uid === member.uid)
@@ -143,7 +355,7 @@ export function createTasksLeaveModule(ctx) {
         <div class="flex items-center justify-between gap-2 flex-wrap">
           <div>
             <h3 class="text-xs font-extrabold text-slate-900">${escapeAttr(tr("leaveBalance"))} (${escapeAttr(modeLabel)})</h3>
-            <p class="text-[11px] text-slate-500 mt-0.5">${escapeAttr(tr("remaining"))}: <b class="text-indigo-700">${info.remaining}</b> / <b>${info.allowance}</b> (${escapeAttr(tr("used"))}: ${info.used})</p>
+            <p class="text-[11px] text-slate-500 mt-0.5">${escapeAttr(tr("remaining"))}: <b class="text-indigo-700">${info.remaining}</b> / <b>${info.allowance}</b> (${escapeAttr(tr("used"))}: ${info.used}${carried > 0 ? ` • ${escapeAttr(tr("carriedShort"))}: ${carried}` : ""})</p>
           </div>
           <div class="flex items-center gap-1.5">
             <button type="button" onclick="openEarlyLeaveRequestModal()" class="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold shrink-0">${escapeAttr(tr("requestEarlyLeave"))}</button>
@@ -288,6 +500,116 @@ export function createTasksLeaveModule(ctx) {
   }
 
   function registerWindowHandlers() {
+    window.openLeaveRolloverModal = function(uid) {
+      if (!can("canManageSettings") && !can("canViewTimesheets")) return;
+      const member = state.members?.[uid];
+      if (!member) return;
+      const cfg = normalizeLeaveConfig(member, state.meta || {});
+      const info = getLeaveInfo(member, state.meta || {});
+
+      openModal(`${escapeAttr(tr("rolloverSettingsTitle"))} — ${escapeAttr(member.name || uid)}`, `
+        <form onsubmit="saveLeaveRolloverConfig(event, '${escapeAttr(uid)}')" class="space-y-3 text-xs">
+          <div class="grid grid-cols-2 gap-2.5">
+            <div>
+              <label class="block font-bold mb-1">${escapeAttr(tr("hireDateLabel"))}</label>
+              <input type="date" id="lr-hire-date" value="${escapeAttr(cfg.hireDate)}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" />
+            </div>
+            <div>
+              <label class="block font-bold mb-1">${escapeAttr(tr("renewalAnchorLabel"))}</label>
+              <select id="lr-year-anchor" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold">
+                <option value="hire_date" ${cfg.renewalAnchor === "hire_date" ? "selected" : ""}>${escapeAttr(tr("anchorHireDate"))}</option>
+                <option value="calendar_year" ${cfg.renewalAnchor === "calendar_year" ? "selected" : ""}>${escapeAttr(tr("anchorCalendarYear"))}</option>
+              </select>
+            </div>
+          </div>
+          <div class="grid grid-cols-2 gap-2.5">
+            <div>
+              <label class="block font-bold mb-1">${escapeAttr(tr("monthlyAnchorLabel"))}</label>
+              <select id="lr-month-anchor" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold">
+                <option value="calendar_month" ${cfg.monthlyAnchorMode === "calendar_month" ? "selected" : ""}>${escapeAttr(tr("monthlyCalendar"))}</option>
+                <option value="hire_day" ${cfg.monthlyAnchorMode === "hire_day" ? "selected" : ""}>${escapeAttr(tr("monthlyHireDay"))}</option>
+              </select>
+            </div>
+            <div>
+              <label class="block font-bold mb-1">${escapeAttr(tr("carriedShort"))} (سنوي / شهري)</label>
+              <div class="px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 font-mono font-bold">${info.yearlyCarriedOver} / ${info.monthlyCarriedOver}</div>
+            </div>
+          </div>
+          <div class="grid grid-cols-2 gap-2.5">
+            <div>
+              <label class="block font-bold mb-1">${escapeAttr(tr("yearlyCapLabel"))}</label>
+              <input type="number" step="0.5" min="0" id="lr-year-cap" value="${cfg.yearlyRolloverCap ?? ""}" placeholder="∞" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" />
+            </div>
+            <div>
+              <label class="block font-bold mb-1">${escapeAttr(tr("monthlyCapLabel"))}</label>
+              <input type="number" step="0.5" min="0" id="lr-month-cap" value="${cfg.monthlyRolloverCap ?? ""}" placeholder="∞" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" />
+            </div>
+          </div>
+          <label class="flex items-center gap-2 p-2.5 rounded-xl bg-indigo-50/70 border border-indigo-100 font-bold text-indigo-900 cursor-pointer">
+            <input type="checkbox" id="lr-apply-now" class="w-4 h-4 accent-indigo-600 rounded" />
+            <span>${escapeAttr(tr("applyRolloverNow"))}</span>
+          </label>
+          <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm">${escapeAttr(t("saveBtn"))}</button>
+        </form>
+      `);
+    };
+
+    window.saveLeaveRolloverConfig = async function(e, uid) {
+      e.preventDefault();
+      if (!can("canManageSettings") && !can("canViewTimesheets")) return;
+      const member = state.members?.[uid];
+      if (!member) return;
+
+      const base = normalizeLeaveConfig(member, state.meta || {});
+      const hireDate = document.getElementById("lr-hire-date")?.value || base.hireDate;
+      const renewalAnchor = document.getElementById("lr-year-anchor")?.value === "calendar_year" ? "calendar_year" : "hire_date";
+      const monthlyAnchorMode = document.getElementById("lr-month-anchor")?.value === "hire_day" ? "hire_day" : "calendar_month";
+      const yearlyRolloverCap = normalizeCap(document.getElementById("lr-year-cap")?.value);
+      const monthlyRolloverCap = normalizeCap(document.getElementById("lr-month-cap")?.value);
+      const applyNow = Boolean(document.getElementById("lr-apply-now")?.checked);
+
+      let nextConfig = {
+        ...base,
+        hireDate,
+        renewalAnchor,
+        monthlyAnchorMode,
+        yearlyRolloverCap,
+        monthlyRolloverCap,
+      };
+
+      if (applyNow) {
+        const currentYearKey = getCurrentYearlyPeriodKey(nextConfig, state.meta || {}, new Date());
+        const currentMonthKey = getCurrentMonthlyPeriodKey(nextConfig, state.meta || {}, new Date());
+
+        const prevYearRem = Math.max(0, nextConfig.yearlyCarriedOver + nextConfig.annualAllowance - nextConfig.annualUsed);
+        nextConfig.yearlyCarriedOver = Number((yearlyRolloverCap === null ? prevYearRem : Math.min(prevYearRem, yearlyRolloverCap)).toFixed(2));
+        nextConfig.annualUsed = 0;
+        nextConfig.lastYearlyPeriodKey = currentYearKey;
+
+        if (nextConfig.monthlyAllowance > 0 || nextConfig.monthlyCarriedOver > 0 || nextConfig.monthlyUsed > 0) {
+          const prevMonthRem = Math.max(0, nextConfig.monthlyCarriedOver + nextConfig.monthlyAllowance - nextConfig.monthlyUsed);
+          nextConfig.monthlyCarriedOver = Number((monthlyRolloverCap === null ? prevMonthRem : Math.min(prevMonthRem, monthlyRolloverCap)).toFixed(2));
+          nextConfig.monthlyUsed = 0;
+          nextConfig.lastMonthlyPeriodKey = currentMonthKey;
+        }
+      }
+
+      setLoading(true);
+      try {
+        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), { leaveConfig: nextConfig }));
+        state.members[uid] = { ...member, leaveConfig: nextConfig };
+        checkedMembersInSession.add(`${state.storeId}:${uid}`);
+        try { await writeAuditLog("leave_rollover_config", member.name || uid, `${renewalAnchor} • ${hireDate}`); } catch (_) {}
+        closeModal();
+        showToast(applyNow ? tr("rolloverAppliedToast") : t("savedToast"), "success");
+        ctx.renderApp?.();
+      } catch (err) {
+        showToast(formatErr(err), "error");
+      } finally {
+        setLoading(false);
+      }
+    };
+
     window.openEarlyLeaveRequestModal = function() {
       const member = state.profile || {};
       const today = getLocalDateKey();
@@ -402,7 +724,7 @@ export function createTasksLeaveModule(ctx) {
       if (!Number.isFinite(days) || days <= 0) {
         return showToast(tr("invalidDaysCount"), "error");
       }
-      const info = getLeaveInfo(state.profile);
+      const info = getLeaveInfo(state.profile, state.meta || {});
       setLoading(true);
       try {
         await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/leaveRequests`), {
@@ -429,7 +751,7 @@ export function createTasksLeaveModule(ctx) {
       const reqObj = state.leaveRequests?.[reqId];
       if (!reqObj || reqObj.status !== "pending") return;
       const member = state.members?.[reqObj.uid] || {};
-      const info = getLeaveInfo(member);
+      const cfg = normalizeLeaveConfig(member, state.meta || {});
       let days = Math.max(0, Number(reqObj.days || 0));
       const isEarly = reqObj.type === "early_leave";
 
@@ -448,9 +770,8 @@ export function createTasksLeaveModule(ctx) {
           let missingMinutes = 0;
           if (exitMin !== null && startMin !== null && endMin !== null) {
             if (endMin > startMin) {
-              missingMinutes = Math.max(0, Math.min(endMin, endMin) - Math.max(startMin, exitMin));
+              missingMinutes = Math.max(0, endMin - Math.max(startMin, exitMin));
             } else {
-              // شفت يعبر منتصف الليل
               const adjustedEnd = endMin + 24 * 60;
               const adjustedExit = exitMin < startMin ? exitMin + 24 * 60 : exitMin;
               missingMinutes = Math.max(0, adjustedEnd - adjustedExit);
@@ -472,11 +793,9 @@ export function createTasksLeaveModule(ctx) {
         if (approve && days > 0) {
           const deductFromAnnual = isEarly || reqObj.mode === "annual";
           const nextConfig = {
-            mode: info.mode,
-            monthlyAllowance: info.monthlyAllowance,
-            annualAllowance: info.annualAllowance,
-            monthlyUsed: !deductFromAnnual ? Number((info.monthlyUsed + days).toFixed(2)) : info.monthlyUsed,
-            annualUsed: deductFromAnnual ? Number((info.annualUsed + days).toFixed(2)) : info.annualUsed
+            ...cfg,
+            monthlyUsed: !deductFromAnnual ? Number((cfg.monthlyUsed + days).toFixed(2)) : cfg.monthlyUsed,
+            annualUsed: deductFromAnnual ? Number((cfg.annualUsed + days).toFixed(2)) : cfg.annualUsed
           };
           await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${reqObj.uid}`), { leaveConfig: nextConfig }));
           if (state.members?.[reqObj.uid]) state.members[reqObj.uid].leaveConfig = nextConfig;
@@ -621,5 +940,15 @@ export function createTasksLeaveModule(ctx) {
     };
   }
 
-  return { renderEmployeeLeaveCard, renderOwnerLeaveRequestsSection, renderTasksSection, registerWindowHandlers };
+  return {
+    normalizeLeaveConfig,
+    getCurrentYearlyPeriodKey,
+    getCurrentMonthlyPeriodKey,
+    computeLeaveRollover,
+    runLeaveRolloverForStore,
+    renderEmployeeLeaveCard,
+    renderOwnerLeaveRequestsSection,
+    renderTasksSection,
+    registerWindowHandlers
+  };
 }
