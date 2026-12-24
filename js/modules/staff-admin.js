@@ -335,7 +335,7 @@ export function createStaffAdminModule(ctx) {
       const m = state.members?.[uid]; if (!m || m.role === "owner") return;
       if (isBranchManager() && (m.branchId || "") !== getMyBranchId()) return showToast(t("noPermission"), "error");
       const perms = normalizeMemberPermissions(m), isAr = isArLang();
-      const jobTitlePh = t("jobTitlePlaceholder") !== "jobTitlePlaceholder" ? t("jobTitlePlaceholder") : ui("المسمى الوظيفي (مثال: كاشير، منسق)", "Job title (e.g. Cashier, Merchandiser)");
+      const jobTitlePh = t("jobTitlePlaceholder") !== "jobTitlePlaceholder" ? t("jobTitlePlaceholder") : ui("مثال: مدير، مسؤول، كاشير...", "e.g. Manager, Lead, Cashier...");
       const cfg = normalizeLeaveConfig(m, state.meta || {});
       const storeOffLabel = formatStoreOffDaysLabel(state.meta?.weeklyOffDays ?? [5], isAr);
       const branchSelectHtml = isStoreOwner()
@@ -363,14 +363,9 @@ export function createStaffAdminModule(ctx) {
           </select>
           <input type="number" step="0.01" id="edit-staff-pay-rate" value="${Number(m.payRate || 0)}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white" />
         </div>
-      `;
-
-      const authBody = `
-        <div class="space-y-2.5">
-          <div>
-            <label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "كلمة السر" : "Password"}</label>
-            <input type="password" id="edit-staff-password" minlength="6" autocomplete="new-password" placeholder="${isAr ? "لا يمكن عرض كلمة السر الحالية" : "Current password is hidden"}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs" />
-          </div>
+        <div class="pt-2 border-t border-slate-200/80 space-y-2">
+          <label class="block text-[10px] font-bold text-slate-600">${isAr ? "كلمة السر" : "Password"}</label>
+          <input type="password" id="edit-staff-password" minlength="6" autocomplete="new-password" placeholder="${isAr ? "لا يمكن عرض كلمة السر الحالية" : "Current password is hidden"}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs" />
           <button type="button" onclick="sendStaffPasswordReset('${uid}')" class="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs">
             ${isAr ? "تغيير كلمة السر (إرسال رابط)" : "Change Password (Send Link)"}
           </button>
@@ -379,8 +374,7 @@ export function createStaffAdminModule(ctx) {
       `;
 
       openModal(`${t("editTask")} — ${m.name}`, `<form onsubmit="saveStaffEdit(event, '${uid}')" class="space-y-2.5 text-xs">
-        ${wrapAccordionSection("acc-basic", isAr ? "البيانات والراتب" : "Profile & Salary", `${getBranchName(m.branchId)} • ${Number(m.payRate || 0)}`, basicBody, true)}
-        ${wrapAccordionSection("acc-auth", isAr ? "كلمة السر وتغيير كلمة السر" : "Password & Reset", m.email || (isAr ? "غير مسجل" : "No email"), authBody, false)}
+        ${wrapAccordionSection("acc-basic", isAr ? "البيانات والراتب" : "Profile & Salary", `${getBranchName(m.branchId)} • ${Number(m.payRate || 0)}`, basicBody, false)}
         ${wrapAccordionSection("acc-shift", isAr ? "الدوام والسماح" : "Shift & Grace", `${m.shiftStart || "09:00"} - ${m.shiftEnd || "17:00"}`, renderStaffShiftInputs("edit-staff", "edit-staff", m, isAr), false)}
         ${wrapAccordionSection("acc-off-days", isAr ? "العطل الأسبوعية والخصومات" : "Off Days & Deductions", `${isAr ? "الإدارة" : "Admin"}: ${storeOffLabel}`, renderOffDaysOnlyHtml("edit-staff", m, isAr), false)}
         ${wrapAccordionSection("acc-leaves", isAr ? "الإجازات والترحيل" : "Leave & Rollover", `${isAr ? `شهري ${cfg.monthlyAllowance} • سنوي ${cfg.annualAllowance}` : `M ${cfg.monthlyAllowance} • Y ${cfg.annualAllowance}`}`, renderLeavesBalanceHtml("edit-staff", m, isAr), false)}
