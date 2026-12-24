@@ -5,7 +5,7 @@ import { createT, createFormatMoney } from "./i18n.js";
 import { PERMISSION_KEYS, buildPermissionsPreset, normalizeMemberPermissions, createPermissionHelpers } from "./permissions.js";
 import { createTasksLeaveModule, getLeaveInfo, normalizeLeaveConfig, getCurrentYearlyPeriodKey, getCurrentMonthlyPeriodKey } from "./tasks-leave.js";
 import { createInventoryModule } from "./inventory.js";
-import { createAttendanceModule, formatTimeAMPM, formatHM, getDateKeyFromTs, groupEntriesByDate, computeDaySummary, computeTimesheetSummary, evaluatePunctuality } from "./attendance.js";
+import { createAttendanceModule, formatTimeAMPM, formatHM, getDateKeyFromTs, groupEntriesByDate, computeDaySummary, computeTimesheetSummary, evaluatePunctuality, DEFAULT_STORE_TIMEZONE, getStoreTimeZone, setStoreTimeZone } from "./attendance.js";
 import { createUiShellModule } from "./modules/ui-shell.js";
 import { createBranchesModule } from "./modules/branches.js";
 import { createBillingUiModule } from "./modules/billing-ui.js";
@@ -14,13 +14,25 @@ import { createStaffAdminModule } from "./modules/staff-admin.js";
 
 const BRANCH_FILTER_STORAGE_KEY = "almudeer_branch_filter";
 
+const STORE_TIMEZONES = [
+  { id: "Asia/Amman", labelAr: "عمان / الأردن (UTC+3)", labelEn: "Amman / Jordan (Asia/Amman)" },
+  { id: "Asia/Riyadh", labelAr: "الرياض / السعودية (UTC+3)", labelEn: "Riyadh / Saudi Arabia (Asia/Riyadh)" },
+  { id: "Asia/Dubai", labelAr: "دبي / الإمارات (UTC+4)", labelEn: "Dubai / UAE (Asia/Dubai)" },
+  { id: "Asia/Jerusalem", labelAr: "القدس (Asia/Jerusalem)", labelEn: "Jerusalem (Asia/Jerusalem)" },
+  { id: "Africa/Cairo", labelAr: "القاهرة / مصر (Africa/Cairo)", labelEn: "Cairo / Egypt (Africa/Cairo)" },
+  { id: "Europe/Istanbul", labelAr: "إسطنبول / تركيا (Europe/Istanbul)", labelEn: "Istanbul / Turkey (Europe/Istanbul)" },
+  { id: "Europe/London", labelAr: "لندن (Europe/London)", labelEn: "London (Europe/London)" },
+  { id: "America/New_York", labelAr: "نيويورك (America/New_York)", labelEn: "New York (America/New_York)" },
+  { id: "UTC", labelAr: "التوقيت العالمي (UTC)", labelEn: "UTC" },
+];
+
 const state = {
   lang: localStorage.getItem("almudeer_lang") || "ar", user: null, storeId: localStorage.getItem("almudeer_store_id") || "",
   profile: null, meta: null, branches: {}, inventory: {}, logs: {}, auditLogs: {}, members: {}, attendance: {}, tasks: {}, leaveRequests: {},
   activeTab: "overview", selectedBranchFilter: localStorage.getItem(BRANCH_FILTER_STORAGE_KEY) || "all",
   billingCycle: "monthly",
-  selectedShiftDate: new Date().toISOString().slice(0, 10), timesheetViewMode: "daily",
-  timesheetSearch: "", timesheetMonth: new Date().toISOString().slice(0, 7), searchQuery: "", expandedInventoryId: null, listeners: [], unsubscribers: []
+  selectedShiftDate: getDateKeyFromTs(Date.now(), DEFAULT_STORE_TIMEZONE), timesheetViewMode: "daily",
+  timesheetSearch: "", timesheetMonth: getDateKeyFromTs(Date.now(), DEFAULT_STORE_TIMEZONE).slice(0, 7), searchQuery: "", expandedInventoryId: null, listeners: [], unsubscribers: []
 };
 window.state = state;
 window.auth = auth;
@@ -103,9 +115,16 @@ function syncLeaveSectionUI() {
   const empHost = document.getElementById("employee-leave-host"); if (empHost && !hasManagerAccess()) { empHost.innerHTML = tasksLeaveMod.renderEmployeeLeaveCard(state.profile); lucide.createIcons(); }
 }
 
+function getTimezoneOptionsHtml(selectedTz = DEFAULT_STORE_TIMEZONE) {
+  const active = getStoreTimeZone({ timezone: selectedTz });
+  const hasCustom = !STORE_TIMEZONES.some(item => item.id === active);
+  const customOpt = hasCustom ? `<option value="${escapeSupportHtml(active)}" selected>${escapeSupportHtml(active)}</option>` : "";
+  return customOpt + STORE_TIMEZONES.map(tzItem => `<option value="${tzItem.id}" ${active === tzItem.id ? "selected" : ""}>${escapeSupportHtml(ui(tzItem.labelAr, tzItem.labelEn))}</option>`).join("");
+}
+
 window.openMyInfoModal = function() {
-  const canEditStore = can("canManageSettings"), curr = state.meta?.currency || "JOD", displayEmail = auth.currentUser?.email || state.profile?.email || "";
-  openModal(t("myInfo"), `<form onsubmit="saveMyInfo(event)" class="space-y-3 text-xs">${canEditStore ? `<div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5"><p class="font-extrabold text-slate-800">${ui("بيانات الشركة / المتجر", "Store Details")}</p><input type="text" id="my-store-name" value="${escapeSupportHtml(state.meta?.storeName || "")}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" /><select id="my-store-currency" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold">${CURRENCIES.map(c => `<option value="${c.code}" ${curr === c.code ? "selected" : ""}>${c.name}</option>`).join("")}</select></div>` : `<div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2 text-[11px]"><div class="flex justify-between"><span class="text-slate-500">${t("storeNameLabel")}:</span><b class="text-slate-900">${state.meta?.storeName || state.storeId}</b></div><div class="flex justify-between"><span class="text-slate-500">${t("ownerNameLabel")}:</span><b class="text-slate-900">${state.profile?.name || ""}</b></div></div>`}<div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">${canEditStore ? `<div class="grid grid-cols-2 gap-2"><input type="text" id="my-name" value="${escapeSupportHtml(state.profile?.name || "")}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" /><input type="text" id="my-job-title" value="${escapeSupportHtml(state.profile?.jobTitle || "")}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" /></div>` : ""}<input type="email" id="my-email" value="${escapeSupportHtml(displayEmail)}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" dir="ltr" /></div><div class="p-3 rounded-2xl bg-amber-50/60 border border-amber-200 space-y-2.5"><input type="password" id="my-current-pass" placeholder="${ui("كلمة السر الحالية", "Current password")}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" /><input type="password" id="my-new-pass" minlength="6" placeholder="${ui("كلمة السر الجديدة (6 أحرف+)", "New password (6+ chars)")}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" /></div><button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm">${t("saveBtn")}</button></form>`);
+  const canEditStore = can("canManageSettings"), curr = state.meta?.currency || "JOD", storeTz = getStoreTimeZone(state.meta), displayEmail = auth.currentUser?.email || state.profile?.email || "";
+  openModal(t("myInfo"), `<form onsubmit="saveMyInfo(event)" class="space-y-3 text-xs">${canEditStore ? `<div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5"><p class="font-extrabold text-slate-800">${ui("بيانات الشركة / المتجر", "Store Details")}</p><input type="text" id="my-store-name" value="${escapeSupportHtml(state.meta?.storeName || "")}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" /><select id="my-store-currency" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold">${CURRENCIES.map(c => `<option value="${c.code}" ${curr === c.code ? "selected" : ""}>${c.name}</option>`).join("")}</select><div><label class="block font-bold text-slate-600 mb-1">${ui("المنطقة الزمنية للمتجر (موحّدة لكل الأجهزة)", "Store Timezone (Synced for all devices)")}</label><select id="my-store-timezone" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold font-mono" dir="ltr">${getTimezoneOptionsHtml(storeTz)}</select></div></div>` : `<div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2 text-[11px]"><div class="flex justify-between"><span class="text-slate-500">${t("storeNameLabel")}:</span><b class="text-slate-900">${state.meta?.storeName || state.storeId}</b></div><div class="flex justify-between"><span class="text-slate-500">${t("ownerNameLabel")}:</span><b class="text-slate-900">${state.profile?.name || ""}</b></div><div class="flex justify-between"><span class="text-slate-500">${ui("المنطقة الزمنية", "Timezone")}:</span><b class="text-slate-900 font-mono" dir="ltr">${escapeSupportHtml(storeTz)}</b></div></div>`}<div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">${canEditStore ? `<div class="grid grid-cols-2 gap-2"><input type="text" id="my-name" value="${escapeSupportHtml(state.profile?.name || "")}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" /><input type="text" id="my-job-title" value="${escapeSupportHtml(state.profile?.jobTitle || "")}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" /></div>` : ""}<input type="email" id="my-email" value="${escapeSupportHtml(displayEmail)}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" dir="ltr" /></div><div class="p-3 rounded-2xl bg-amber-50/60 border border-amber-200 space-y-2.5"><input type="password" id="my-current-pass" placeholder="${ui("كلمة السر الحالية", "Current password")}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" /><input type="password" id="my-new-pass" minlength="6" placeholder="${ui("كلمة السر الجديدة (6 أحرف+)", "New password (6+ chars)")}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" /></div><button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm">${t("saveBtn")}</button></form>`);
 };
 window.saveMyInfo = async function(e) {
   e.preventDefault(); const user = auth.currentUser, uid = state.profile?.uid; if (!user || !uid) return;
@@ -115,10 +134,19 @@ window.saveMyInfo = async function(e) {
   try {
     if (newEmail !== (user.email || "") || Boolean(newPass)) { await withTimeout(reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, currentPass))); if (newEmail !== (user.email || "")) await withTimeout(updateEmail(user, newEmail)); if (newPass) await withTimeout(updatePassword(user, newPass)); }
     const memberUpdates = { email: newEmail };
-    if (canEditStore) { await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { storeName: document.getElementById("my-store-name").value.trim(), currency: document.getElementById("my-store-currency").value, updatedAt: Date.now() })); memberUpdates.name = document.getElementById("my-name").value.trim(); memberUpdates.jobTitle = document.getElementById("my-job-title").value.trim(); }
+    if (canEditStore) {
+      const nextTz = setStoreTimeZone(document.getElementById("my-store-timezone")?.value || DEFAULT_STORE_TIMEZONE);
+      await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { storeName: document.getElementById("my-store-name").value.trim(), currency: document.getElementById("my-store-currency").value, timezone: nextTz, updatedAt: Date.now() }));
+      state.meta = { ...(state.meta || {}), timezone: nextTz };
+      const todayKey = getDateKeyFromTs(Date.now(), nextTz);
+      state.selectedShiftDate = todayKey;
+      state.timesheetMonth = todayKey.slice(0, 7);
+      memberUpdates.name = document.getElementById("my-name").value.trim();
+      memberUpdates.jobTitle = document.getElementById("my-job-title").value.trim();
+    }
     await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), memberUpdates));
     await writeAuditLog("profile_update", state.profile?.name || uid, "profile");
-    closeModal({ forceAll: true }); showToast(t("savedToast"), "success");
+    closeModal({ forceAll: true }); showToast(t("savedToast"), "success"); window.renderApp();
   } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
 };
 
@@ -146,7 +174,7 @@ window.handleCreateStore = async function(e) {
     const cred = await withTimeout(createUserWithEmailAndPassword(auth, document.getElementById("reg-email").value.trim(), document.getElementById("reg-password").value), 25000);
     const uid = cred.user.uid, storeId = generateStoreId(), now = Date.now(), storeName = document.getElementById("reg-store-name").value.trim(), ownerName = document.getElementById("reg-owner-name").value.trim(), currency = document.getElementById("reg-currency").value;
     await withTimeout(set(ref(db, `commercial_stores/${storeId}/members/${uid}`), { uid, name: ownerName, jobTitle: t("ownerRole"), email: cred.user.email, role: "owner", branchId: "", status: "active", canAccessInventory: true, permissions: buildPermissionsPreset("full_manager", true), shiftStart: "09:00", shiftEnd: "17:00", graceMinutes: 10, createdAt: now }), 25000);
-    await withTimeout(set(ref(db, `commercial_stores/${storeId}/meta`), { storeId, storeName, currency, ownerUid: uid, plan: "trial", staffLimit: 5, branchLimit: 1, billingStatus: "trialing", trialEndsAt: now + 14 * 86400000, weeklyOffDays: [5], createdAt: now }), 25000);
+    await withTimeout(set(ref(db, `commercial_stores/${storeId}/meta`), { storeId, storeName, currency, timezone: DEFAULT_STORE_TIMEZONE, ownerUid: uid, plan: "trial", staffLimit: 5, branchLimit: 1, billingStatus: "trialing", trialEndsAt: now + 14 * 86400000, weeklyOffDays: [5], createdAt: now }), 25000);
     localStorage.setItem("almudeer_store_id", storeId); state.storeId = storeId; state.user = cred.user; await bootWorkspace(uid, storeId);
   } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
 };
@@ -168,7 +196,11 @@ async function bootWorkspace(uid, storeId) {
   const memberSnap = await withTimeout(get(ref(db, `commercial_stores/${storeId}/members/${uid}`)), 25000);
   if (!memberSnap.exists()) { await signOut(auth); throw new Error(ui("هذا الحساب غير مسجل في هذا المتجر", "Account not registered in this store")); }
   const metaSnap = await withTimeout(get(ref(db, `commercial_stores/${storeId}/meta`)), 25000);
-  state.profile = memberSnap.val(); state.meta = metaSnap.val() || { storeName: storeId, currency: "USD", plan: "trial", staffLimit: 5 };
+  state.profile = memberSnap.val(); state.meta = metaSnap.val() || { storeName: storeId, currency: "USD", timezone: DEFAULT_STORE_TIMEZONE, plan: "trial", staffLimit: 5 };
+  const storeTz = setStoreTimeZone(state.meta.timezone || DEFAULT_STORE_TIMEZONE);
+  const todayKey = getDateKeyFromTs(Date.now(), storeTz);
+  state.selectedShiftDate = todayKey;
+  state.timesheetMonth = todayKey.slice(0, 7);
   const savedBranch = localStorage.getItem(BRANCH_FILTER_STORAGE_KEY);
   state.selectedBranchFilter = isStoreOwner() ? (savedBranch || "all") : (state.profile?.branchId || "");
   state.activeTab = hasManagerAccess() ? "overview" : "shift";
@@ -189,7 +221,19 @@ async function bootWorkspace(uid, storeId) {
   state.listeners.push(leaveRef);
 
   const metaRef = ref(db, `commercial_stores/${storeId}/meta`);
-  onValue(metaRef, snap => { if (snap.exists()) { state.meta = { ...(state.meta || {}), ...snap.val() }; window.renderApp(); } });
+  onValue(metaRef, snap => {
+    if (snap.exists()) {
+      const prevTz = getStoreTimeZone(state.meta);
+      state.meta = { ...(state.meta || {}), ...snap.val() };
+      const nextTz = setStoreTimeZone(state.meta.timezone || DEFAULT_STORE_TIMEZONE);
+      if (prevTz !== nextTz) {
+        const nextToday = getDateKeyFromTs(Date.now(), nextTz);
+        state.selectedShiftDate = nextToday;
+        state.timesheetMonth = nextToday.slice(0, 7);
+      }
+      window.renderApp();
+    }
+  });
   state.listeners.push(metaRef);
 
   const selfRef = ref(db, `commercial_stores/${storeId}/members/${uid}`);
@@ -234,9 +278,10 @@ window.switchTab = function(tab) {
 };
 
 function renderOwnerOverview() {
+  const storeTz = setStoreTimeZone(state.meta?.timezone || DEFAULT_STORE_TIMEZONE);
   const items = Object.values(state.inventory), totalValue = items.reduce((s, i) => s + (Number(i.qty || 0) * Number(i.cost || 0)), 0), lowStockItems = items.filter(i => Number(i.qty || 0) <= Number(i.minStock || 5));
-  const membersList = getScopedMembers(), activeStaffCount = membersList.filter(m => state.attendance?.[m.uid]?.status === "working").length, pendingTasksCount = Object.values(state.tasks).filter(tk => !tk.done).length, todayKey = getDateKeyFromTs(Date.now());
-  const punctAlerts = membersList.map(m => { const p = evaluatePunctuality(m, computeDaySummary(groupEntriesByDate(state.attendance[m.uid] || {})[todayKey] || []).firstIn, todayKey, t); return (p.status === "late" || p.status === "early") ? { name: m.name, ...p } : null; }).filter(Boolean);
+  const membersList = getScopedMembers(), activeStaffCount = membersList.filter(m => state.attendance?.[m.uid]?.status === "working").length, pendingTasksCount = Object.values(state.tasks).filter(tk => !tk.done).length, todayKey = getDateKeyFromTs(Date.now(), storeTz);
+  const punctAlerts = membersList.map(m => { const p = evaluatePunctuality(m, computeDaySummary(groupEntriesByDate(state.attendance[m.uid] || {}, storeTz)[todayKey] || [], todayKey, storeTz).firstIn, todayKey, t, storeTz); return (p.status === "late" || p.status === "early") ? { name: m.name, ...p } : null; }).filter(Boolean);
   const branchFilterHtml = isStoreOwner() ? `<div class="flex items-center justify-between gap-2 bg-white px-3.5 py-2.5 rounded-2xl border border-slate-100 shadow-sm"><span class="text-xs font-extrabold text-slate-700">${ui("فلتر الفرع", "Branch Filter")}</span><select onchange="window.setBranchFilter(this.value)" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-bold">${getBranchOptionsHtml(state.selectedBranchFilter, true, isArLang())}</select></div>` : (isBranchManager() ? `<div class="px-3.5 py-2 rounded-2xl bg-indigo-50 border border-indigo-100 text-indigo-800 text-xs font-extrabold">${ui("مدير فرع", "Branch Manager")}: ${escapeSupportHtml(getBranchName(getMyBranchId()))}</div>` : "");
   return `<div class="bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white rounded-3xl p-5 shadow-xl"><div class="flex items-start justify-between gap-3"><div><span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/10 text-amber-300 text-[11px] font-bold"><i data-lucide="crown" class="w-3.5 h-3.5"></i>${t("trialActive")}</span><h2 class="text-lg font-extrabold mt-2">${state.meta.storeName}</h2><p class="text-xs text-slate-300 mt-0.5">${state.profile.name}${isBranchManager() ? " • " + getBranchName(getMyBranchId()) : ""}${state.profile.jobTitle ? " • " + state.profile.jobTitle : ""} • ${state.meta.currency}</p></div><button type="button" onclick="copyStoreId()" class="bg-white/10 hover:bg-white/20 px-3 py-2 rounded-2xl text-right transition"><span class="block text-[10px] text-slate-300">${t("storeIdLabel")}</span><span class="font-mono font-extrabold text-sm tracking-wider text-amber-300">${state.storeId}</span></button></div></div>${branchFilterHtml}<div class="grid grid-cols-2 gap-3"><button type="button" onclick="switchTab('inventory')" class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm text-start"><div class="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center mb-2"><i data-lucide="boxes" class="w-5 h-5"></i></div><p class="text-xs text-slate-500">${t("totalSkus")}</p><p class="text-xl font-extrabold text-slate-900 mt-0.5">${items.length}</p></button><button type="button" onclick="openStockValueModal()" class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm text-start"><div class="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center mb-2"><i data-lucide="wallet" class="w-5 h-5"></i></div><p class="text-xs text-slate-500">${t("stockValue")}</p><p class="text-lg font-extrabold text-slate-900 mt-0.5 truncate">${formatMoney(totalValue)}</p></button><button type="button" onclick="openActiveStaffModal()" class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm text-start"><div class="w-9 h-9 rounded-xl bg-sky-50 text-sky-600 flex items-center justify-center mb-2"><i data-lucide="user-check" class="w-5 h-5"></i></div><p class="text-xs text-slate-500">${t("activeStaff")}</p><p class="text-xl font-extrabold text-slate-900 mt-0.5" dir="ltr">${activeStaffCount} / ${membersList.length}</p></button><button type="button" onclick="openPendingTasksModal()" class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm text-start"><div class="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center mb-2"><i data-lucide="list-todo" class="w-5 h-5"></i></div><p class="text-xs text-slate-500">${t("pendingTasks")}</p><p class="text-xl font-extrabold text-slate-900 mt-0.5">${pendingTasksCount}</p></button></div>${punctAlerts.length > 0 ? `<div class="bg-white border border-slate-200 rounded-2xl p-3.5 space-y-1.5"><p class="text-xs font-extrabold text-slate-800">${t("attendanceAlerts", { count: punctAlerts.length })}</p><div class="flex flex-wrap gap-1.5">${punctAlerts.map(a => `<span class="px-2.5 py-1 rounded-full text-[11px] font-bold ${a.status === "late" ? "bg-rose-50 text-rose-700" : "bg-sky-50 text-sky-700"}">${a.name}: ${a.label}</span>`).join("")}</div></div>` : ""}${lowStockItems.length > 0 ? `<div class="bg-amber-50 border border-amber-200 rounded-2xl p-4 space-y-2"><div class="flex items-center justify-between"><span class="text-amber-800 font-bold text-xs">${t("lowStock")} (${lowStockItems.length})</span><button type="button" onclick="openRestockListModal()" class="text-[11px] font-extrabold text-amber-900 underline">${ui("قائمة التوريد", "Restock")}</button></div>${lowStockItems.slice(0, 4).map(item => `<div class="flex items-center justify-between bg-white/80 px-3 py-2 rounded-xl text-xs"><span class="font-bold text-slate-800">${item.name}</span><span class="font-mono font-bold text-rose-600">${item.qty} pcs</span></div>`).join("")}</div>` : ""}<div class="grid grid-cols-2 gap-3">${can("canManageInventory") ? `<button type="button" onclick="openProductModal()" class="p-3.5 rounded-2xl bg-indigo-600 text-white font-bold text-xs">+ ${t("addItem")}</button>` : ""}${can("canManageStaff") ? `<button type="button" onclick="openAddStaffModal()" class="${can("canManageInventory") ? "" : "col-span-2"} p-3.5 rounded-2xl bg-slate-900 text-white font-bold text-xs">+ ${t("addStaff")}</button>` : ""}</div>`;
 }
@@ -246,8 +291,9 @@ window.openPendingTasksModal = () => { const tasks = Object.entries(state.tasks 
 
 function renderLogsSection() {
   if (!can("canViewLogs")) return `<div class="bg-white rounded-3xl p-8 text-center text-xs text-rose-600 font-bold">${t("noPermission")}</div>`;
+  const storeTz = setStoreTimeZone(state.meta?.timezone || DEFAULT_STORE_TIMEZONE);
   const list = Object.values(state.logs).sort((a, b) => (b.ts || 0) - (a.ts || 0)), audits = Object.values(state.auditLogs || {}).sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, 15);
-  return `<div class="space-y-2">${list.map(l => `<div class="bg-white rounded-2xl p-3.5 border border-slate-100 flex justify-between text-xs"><span><b>${l.itemName || ""}</b> • ${l.note || ""}</span><span class="text-slate-400 font-mono">${formatTimeAMPM(l.ts)}</span></div>`).join("")}</div>${audits.length ? `<div class="bg-white rounded-3xl p-4 border border-slate-100 space-y-2"><h3 class="text-xs font-extrabold">${ui("سجل التدقيق", "Audit Log")}</h3>${audits.map(a => `<div class="p-2.5 rounded-xl bg-slate-50 flex justify-between text-[11px]"><span><b>${a.byName || ""}</b> • ${a.action}</span><span class="text-slate-400 font-mono">${formatTimeAMPM(a.ts)}</span></div>`).join("")}</div>` : ""}`;
+  return `<div class="space-y-2">${list.map(l => `<div class="bg-white rounded-2xl p-3.5 border border-slate-100 flex justify-between text-xs"><span><b>${l.itemName || ""}</b> • ${l.note || ""}</span><span class="text-slate-400 font-mono">${formatTimeAMPM(l.ts, storeTz)}</span></div>`).join("")}</div>${audits.length ? `<div class="bg-white rounded-3xl p-4 border border-slate-100 space-y-2"><h3 class="text-xs font-extrabold">${ui("سجل التدقيق", "Audit Log")}</h3>${audits.map(a => `<div class="p-2.5 rounded-xl bg-slate-50 flex justify-between text-[11px]"><span><b>${a.byName || ""}</b> • ${a.action}</span><span class="text-slate-400 font-mono">${formatTimeAMPM(a.ts, storeTz)}</span></div>`).join("")}</div>` : ""}`;
 }
 
 function renderStaffAndTasksOwner() {
@@ -262,7 +308,8 @@ function renderStaffAndTasksOwner() {
 
 function renderSettingsSection(canManageCfg) {
   const ownerStore = isStoreOwner();
-  return `<div class="bg-white rounded-3xl p-4 border border-slate-100 space-y-2.5 text-xs"><h3 class="font-extrabold text-sm">${t("navSettings")}</h3><p><b>${t("ownerNameLabel")}:</b> ${state.profile?.name}</p><p><b>${t("storeIdLabel")}:</b> <span class="font-mono">${state.storeId}</span></p>${canManageCfg ? `<div class="grid grid-cols-2 gap-2"><button type="button" onclick="openBranchesModal()" class="py-2.5 rounded-2xl bg-amber-500 text-white font-bold">${ui("الفروع", "Branches")}</button><button type="button" onclick="openGeoFenceModal()" class="py-2.5 rounded-2xl bg-slate-900 text-white font-bold">GPS</button><button type="button" onclick="enableBrowserNotifications()" class="py-2.5 rounded-2xl bg-indigo-600 text-white font-bold">${ui("الإشعارات", "Notifications")}</button><button type="button" onclick="exportStoreBackupJson()" class="py-2.5 rounded-2xl bg-emerald-50 text-emerald-700 font-bold">${ui("نسخة JSON", "Export JSON")}</button><label class="col-span-2 py-2.5 rounded-2xl bg-amber-50 text-amber-800 font-bold text-center cursor-pointer">${ui("استعادة JSON", "Import JSON")}<input type="file" accept=".json,application/json" onchange="importStoreBackupJson(this.files[0]); this.value='';" class="hidden" /></label></div>` : ""}<button type="button" onclick="openMyInfoModal()" class="w-full py-3 rounded-2xl bg-indigo-50 text-indigo-700 font-bold">${t("myInfo")}</button><button type="button" onclick="handleLogout()" class="w-full py-3 rounded-2xl bg-slate-100 text-slate-700 font-bold">${t("logoutBtn")}</button>${ownerStore ? `<button type="button" onclick="confirmDeleteAccount()" class="w-full py-3 rounded-2xl bg-rose-50 text-rose-600 font-bold">${t("deleteAccount")}</button>` : ""}</div>`;
+  const storeTz = getStoreTimeZone(state.meta);
+  return `<div class="bg-white rounded-3xl p-4 border border-slate-100 space-y-2.5 text-xs"><h3 class="font-extrabold text-sm">${t("navSettings")}</h3><p><b>${t("ownerNameLabel")}:</b> ${state.profile?.name}</p><p><b>${t("storeIdLabel")}:</b> <span class="font-mono">${state.storeId}</span></p><p><b>${ui("المنطقة الزمنية", "Timezone")}:</b> <span class="font-mono" dir="ltr">${escapeSupportHtml(storeTz)}</span></p>${canManageCfg ? `<div class="grid grid-cols-2 gap-2"><button type="button" onclick="openBranchesModal()" class="py-2.5 rounded-2xl bg-amber-500 text-white font-bold">${ui("الفروع", "Branches")}</button><button type="button" onclick="openGeoFenceModal()" class="py-2.5 rounded-2xl bg-slate-900 text-white font-bold">GPS</button><button type="button" onclick="enableBrowserNotifications()" class="py-2.5 rounded-2xl bg-indigo-600 text-white font-bold">${ui("الإشعارات", "Notifications")}</button><button type="button" onclick="exportStoreBackupJson()" class="py-2.5 rounded-2xl bg-emerald-50 text-emerald-700 font-bold">${ui("نسخة JSON", "Export JSON")}</button><label class="col-span-2 py-2.5 rounded-2xl bg-amber-50 text-amber-800 font-bold text-center cursor-pointer">${ui("استعادة JSON", "Import JSON")}<input type="file" accept=".json,application/json" onchange="importStoreBackupJson(this.files[0]); this.value='';" class="hidden" /></label></div>` : ""}<button type="button" onclick="openMyInfoModal()" class="w-full py-3 rounded-2xl bg-indigo-50 text-indigo-700 font-bold">${t("myInfo")}</button><button type="button" onclick="handleLogout()" class="w-full py-3 rounded-2xl bg-slate-100 text-slate-700 font-bold">${t("logoutBtn")}</button>${ownerStore ? `<button type="button" onclick="confirmDeleteAccount()" class="w-full py-3 rounded-2xl bg-rose-50 text-rose-600 font-bold">${t("deleteAccount")}</button>` : ""}</div>`;
 }
 
 window.enableBrowserNotifications = async () => { if (!("Notification" in window)) return showToast(ui("المتصفح لا يدعم الإشعارات", "Notifications not supported"), "error"); if ((await Notification.requestPermission()) !== "granted") return showToast(t("noPermission"), "error"); await update(ref(db, `commercial_stores/${state.storeId}/meta`), { notificationsEnabled: true }); showToast(t("savedToast"), "success"); window.renderApp(); };
@@ -270,6 +317,7 @@ window.confirmDeleteAccount = () => { if (!isStoreOwner()) return; openModal(t("
 window.executeDeleteAccount = async () => { if (!isStoreOwner()) return; const user = auth.currentUser; if (!user) return; setLoading(true); try { detachListeners(); await withTimeout(remove(ref(db, `commercial_stores/${state.storeId}`)), 25000); await withTimeout(deleteUser(user), 25000); localStorage.removeItem("almudeer_store_id"); closeModal({ forceAll: true }); document.getElementById("app-shell").classList.add("hidden"); document.getElementById("auth-screen").classList.remove("hidden"); showToast(t("deletedToast"), "info"); } catch (err) { showToast(formatErr(err, ui("أعد تسجيل الدخول ثم حاول", "Please re-authenticate and retry")), "error"); } finally { setLoading(false); } };
 
 function renderApp() {
+  setStoreTimeZone(state.meta?.timezone || DEFAULT_STORE_TIMEZONE);
   const ownerStore = isStoreOwner(), mgrMode = hasManagerAccess(), canManageInv = can("canManageInventory"), canViewInv = hasInventoryAccess(), canViewTimesheets = can("canViewTimesheets"), canManageStaff = can("canManageStaff"), canViewPayroll = can("canViewPayroll"), canViewLogs = can("canViewLogs"), canManageCfg = can("canManageSettings");
   document.getElementById("header-store-name").textContent = state.meta?.storeName || state.storeId;
   document.getElementById("header-store-id").textContent = state.storeId;
