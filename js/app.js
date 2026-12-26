@@ -13,6 +13,7 @@ import { createSupportLegalModule } from "./modules/support-legal.js";
 import { createStaffAdminModule } from "./modules/staff-admin.js";
 
 const BRANCH_FILTER_STORAGE_KEY = "almudeer_branch_filter";
+const RTDB_REST_BASE = "https://manager-store-and-staf-default-rtdb.europe-west1.firebasedatabase.app";
 
 const STORE_TIMEZONES = [
   { id: "Asia/Amman", labelAr: "عمان / الأردن (UTC+3)", labelEn: "Amman / Jordan (Asia/Amman)" },
@@ -197,16 +198,34 @@ function detachListeners() {
   if (Array.isArray(state.unsubscribers)) { state.unsubscribers.forEach(fn => { try { fn(); } catch (_) {} }); state.unsubscribers = []; }
 }
 
+async function fetchRtdbRestJson(path, idToken, timeoutMs = 10000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${RTDB_REST_BASE}/${path}.json?auth=${encodeURIComponent(idToken)}`, { signal: ctrl.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fetchStoreBootstrapSnaps(uid, storeId) {
   const memberRef = ref(db, `commercial_stores/${storeId}/members/${uid}`);
   const metaRef = ref(db, `commercial_stores/${storeId}/meta`);
   try {
-    return await withTimeout(Promise.all([get(memberRef), get(metaRef)]), 35000);
+    return await withTimeout(Promise.all([get(memberRef), get(metaRef)]), 12000);
   } catch (err) {
-    if (err?.message === t("timeoutError")) {
-      return await withTimeout(Promise.all([get(memberRef), get(metaRef)]), 35000);
-    }
-    throw err;
+    const token = await auth.currentUser?.getIdToken?.().catch(() => "");
+    if (!token) throw err;
+    const [memberVal, metaVal] = await Promise.all([
+      fetchRtdbRestJson(`commercial_stores/${storeId}/members/${uid}`, token, 12000),
+      fetchRtdbRestJson(`commercial_stores/${storeId}/meta`, token, 12000)
+    ]);
+    return [
+      { exists: () => memberVal !== null && memberVal !== undefined, val: () => memberVal },
+      { exists: () => metaVal !== null && metaVal !== undefined, val: () => metaVal }
+    ];
   }
 }
 
