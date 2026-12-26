@@ -16,7 +16,7 @@ export function onValue(r, cb) {
   const key = r.toString(); pending.add(key);
   banner(ar() ? "جاري تحميل البيانات..." : "Loading data...");
   clearTimeout(timer);
-  timer = setTimeout(() => pending.size && banner(ar() ? "الاتصال بطيء، بعض البيانات لم تصل بعد" : "Slow connection, some data hasn't arrived", true), 12000);
+  timer = setTimeout(() => pending.size && banner((ar() ? "لم يصل بعد: " : "Still waiting: ") + [...pending].map(k => k.split("/").pop()).join(", "), true), 12000);
   return fbOnValue(r, snap => { if (pending.delete(key) && !pending.size) { clearTimeout(timer); banner(); } cb(snap); },
     err => { console.error(key, err); pending.delete(key); banner((ar() ? "تعذر تحميل بعض البيانات: " : "Some data failed to load: ") + (err.code || err.message), true); });
 }
