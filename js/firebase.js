@@ -1,6 +1,6 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { initializeAuth, indexedDBLocalPersistence, browserLocalPersistence, getAuth } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { getDatabase, goOffline, goOnline } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { getDatabase, goOffline, goOnline, forceLongPolling } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
 export const firebaseConfig = {
   apiKey: "AIzaSyBdgAFyg62l6fvpKYmn4UV6LI59NIg1hrs",
@@ -76,6 +76,7 @@ export const auth = (() => {
     return getAuth(app);
   }
 })();
+forceLongPolling();
 export const db = getDatabase(app);
 window.db = db;
 
