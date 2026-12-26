@@ -177,17 +177,17 @@ function generateStoreId() { const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; l
 window.handleCreateStore = async function(e) {
   e.preventDefault(); setLoading(true, ui("جاري إنشاء المتجر...", "Creating store..."));
   try {
-    const cred = await withTimeout(createUserWithEmailAndPassword(auth, document.getElementById("reg-email").value.trim(), document.getElementById("reg-password").value), 25000);
+    const cred = await withTimeout(createUserWithEmailAndPassword(auth, document.getElementById("reg-email").value.trim(), document.getElementById("reg-password").value), 35000);
     const uid = cred.user.uid, storeId = generateStoreId(), now = Date.now(), storeName = document.getElementById("reg-store-name").value.trim(), ownerName = document.getElementById("reg-owner-name").value.trim(), currency = document.getElementById("reg-currency").value;
-    await withTimeout(set(ref(db, `commercial_stores/${storeId}/members/${uid}`), { uid, name: ownerName, jobTitle: t("ownerRole"), email: cred.user.email, role: "owner", branchId: "", status: "active", canAccessInventory: true, permissions: buildPermissionsPreset("full_manager", true), shiftStart: "09:00", shiftEnd: "17:00", graceMinutes: 10, createdAt: now }), 25000);
-    await withTimeout(set(ref(db, `commercial_stores/${storeId}/meta`), { storeId, storeName, currency, timezone: DEFAULT_STORE_TIMEZONE, ownerUid: uid, plan: "trial", staffLimit: 5, branchLimit: 1, billingStatus: "trialing", trialEndsAt: now + 14 * 86400000, weeklyOffDays: [5], createdAt: now }), 25000);
+    await withTimeout(set(ref(db, `commercial_stores/${storeId}/members/${uid}`), { uid, name: ownerName, jobTitle: t("ownerRole"), email: cred.user.email, role: "owner", branchId: "", status: "active", canAccessInventory: true, permissions: buildPermissionsPreset("full_manager", true), shiftStart: "09:00", shiftEnd: "17:00", graceMinutes: 10, createdAt: now }), 35000);
+    await withTimeout(set(ref(db, `commercial_stores/${storeId}/meta`), { storeId, storeName, currency, timezone: DEFAULT_STORE_TIMEZONE, ownerUid: uid, plan: "trial", staffLimit: 5, branchLimit: 1, billingStatus: "trialing", trialEndsAt: now + 14 * 86400000, weeklyOffDays: [5], createdAt: now }), 35000);
     localStorage.setItem("almudeer_store_id", storeId); state.storeId = storeId; state.user = cred.user; await bootWorkspace(uid, storeId);
   } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
 };
 window.handleLogin = async function(e) {
   e.preventDefault(); const storeId = document.getElementById("login-store-id").value.trim().toUpperCase(); setLoading(true, ui("جاري التحقق من الحساب...", "Signing in..."));
   try {
-    const cred = await withTimeout(signInWithEmailAndPassword(auth, document.getElementById("login-email").value.trim(), document.getElementById("login-password").value.trim()), 25000);
+    const cred = await withTimeout(signInWithEmailAndPassword(auth, document.getElementById("login-email").value.trim(), document.getElementById("login-password").value.trim()), 35000);
     localStorage.setItem("almudeer_store_id", storeId); state.storeId = storeId; state.user = cred.user; setLoading(true, ui("جاري تحميل بيانات المتجر...", "Loading workspace...")); await bootWorkspace(cred.user.uid, storeId);
   } catch (err) { showToast(formatErr(err, ui("فشل الدخول", "Login failed")), "error"); } finally { setLoading(false); }
 };
@@ -197,11 +197,23 @@ function detachListeners() {
   if (Array.isArray(state.unsubscribers)) { state.unsubscribers.forEach(fn => { try { fn(); } catch (_) {} }); state.unsubscribers = []; }
 }
 
+async function fetchStoreBootstrapSnaps(uid, storeId) {
+  const memberRef = ref(db, `commercial_stores/${storeId}/members/${uid}`);
+  const metaRef = ref(db, `commercial_stores/${storeId}/meta`);
+  try {
+    return await withTimeout(Promise.all([get(memberRef), get(metaRef)]), 35000);
+  } catch (err) {
+    if (err?.message === t("timeoutError")) {
+      return await withTimeout(Promise.all([get(memberRef), get(metaRef)]), 35000);
+    }
+    throw err;
+  }
+}
+
 async function bootWorkspace(uid, storeId) {
   detachListeners();
-  const memberSnap = await withTimeout(get(ref(db, `commercial_stores/${storeId}/members/${uid}`)), 25000);
+  const [memberSnap, metaSnap] = await fetchStoreBootstrapSnaps(uid, storeId);
   if (!memberSnap.exists()) { await signOut(auth); throw new Error(ui("هذا الحساب غير مسجل في هذا المتجر", "Account not registered in this store")); }
-  const metaSnap = await withTimeout(get(ref(db, `commercial_stores/${storeId}/meta`)), 25000);
   state.profile = memberSnap.val(); state.meta = metaSnap.val() || { storeName: storeId, currency: "USD", timezone: DEFAULT_STORE_TIMEZONE, plan: "trial", staffLimit: 5 };
   const storeTz = setStoreTimeZone(state.meta.timezone || DEFAULT_STORE_TIMEZONE);
   const todayKey = getDateKeyFromTs(Date.now(), storeTz);
@@ -324,7 +336,7 @@ function renderSettingsSection(canManageCfg) {
 
 window.enableBrowserNotifications = async () => { if (!isStoreOwner() || !("Notification" in window)) return showToast(ui("المتصفح لا يدعم الإشعارات", "Notifications not supported"), "error"); if ((await Notification.requestPermission()) !== "granted") return showToast(t("noPermission"), "error"); await update(ref(db, `commercial_stores/${state.storeId}/meta`), { notificationsEnabled: true }); showToast(t("savedToast"), "success"); window.renderApp(); };
 window.confirmDeleteAccount = () => { if (!isStoreOwner()) return; openModal(t("deleteAccount"), `<div class="space-y-4"><p class="text-xs text-rose-700 font-bold">${ui("سيتم حذف الحساب والبيانات نهائياً.", "Account and store data will be permanently deleted.")}</p><button type="button" onclick="executeDeleteAccount()" class="w-full py-3 rounded-2xl bg-rose-600 text-white font-bold text-sm">${t("deleteAccount")}</button></div>`); };
-window.executeDeleteAccount = async () => { if (!isStoreOwner()) return; const user = auth.currentUser; if (!user) return; setLoading(true); try { detachListeners(); await withTimeout(remove(ref(db, `commercial_stores/${state.storeId}`)), 25000); await withTimeout(deleteUser(user), 25000); localStorage.removeItem("almudeer_store_id"); closeModal({ forceAll: true }); document.getElementById("app-shell").classList.add("hidden"); document.getElementById("auth-screen").classList.remove("hidden"); showToast(t("deletedToast"), "info"); } catch (err) { showToast(formatErr(err, ui("أعد تسجيل الدخول ثم حاول", "Please re-authenticate and retry")), "error"); } finally { setLoading(false); } };
+window.executeDeleteAccount = async () => { if (!isStoreOwner()) return; const user = auth.currentUser; if (!user) return; setLoading(true); try { detachListeners(); await withTimeout(remove(ref(db, `commercial_stores/${state.storeId}`)), 35000); await withTimeout(deleteUser(user), 35000); localStorage.removeItem("almudeer_store_id"); closeModal({ forceAll: true }); document.getElementById("app-shell").classList.add("hidden"); document.getElementById("auth-screen").classList.remove("hidden"); showToast(t("deletedToast"), "info"); } catch (err) { showToast(formatErr(err, ui("أعد تسجيل الدخول ثم حاول", "Please re-authenticate and retry")), "error"); } finally { setLoading(false); } };
 
 function renderApp() {
   setStoreTimeZone(state.meta?.timezone || DEFAULT_STORE_TIMEZONE);
