@@ -980,13 +980,14 @@ export function createAttendanceModule(ctx) {
       const cycleResetAt = (action === "end_work" || action === "start_work") ? now : (current.cycleResetAt || null);
       const breakCycleResetAt = action === "start_break" ? now : null;
       const todayKey = getDateKeyFromTs(now, storeTz); state.selectedShiftDate = todayKey;
-      setLoading(true);
+      setLoading(false);
       try {
-        await recomputeAndSaveAttendance(uid, entries, { history, cycleResetAt, breakCycleResetAt });
+        const saving = recomputeAndSaveAttendance(uid, entries, { history, cycleResetAt, breakCycleResetAt });
+        saving.catch(err => showToast(formatErr(err), "error"));
         renderApp();
         if (action === "start_work" && evaluatePunctuality(state.profile, now, todayKey, t, storeTz).status === "late") maybeNotify(t("lateAlertTitle"), `${state.profile.name}: ${evaluatePunctuality(state.profile, now, todayKey, t, storeTz).label}`);
         showToast(action === "start_break" ? t("breakStartedToast") : action === "end_work" ? t("shiftEndedToast") : t("shiftStartedToast"), action === "start_break" ? "info" : "success");
-      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
+      } catch (err) { showToast(formatErr(err), "error"); }
     };
     window.selectShiftDate = function(dateKey, targetUid = null) {
       const strip = document.getElementById("last-7-days-strip"); if (strip) setShiftStripScrollLeft(strip.scrollLeft);
