@@ -311,7 +311,7 @@ async function bootWorkspace(uid, storeId) {
 window.handleLogout = async function() {
   stopBarcodeScanner();
   detachListeners();
-  try { sessionStorage.removeItem(SESSION_CACHE_KEY); } catch (_) {}
+  try { localStorage.removeItem(SESSION_CACHE_KEY); } catch (_) {}
   await signOut(auth);
   state.user = null;
   state.profile = null;
@@ -370,7 +370,7 @@ function renderSettingsSection(canManageCfg) {
 
 window.enableBrowserNotifications = async () => { if (!isStoreOwner() || !("Notification" in window)) return showToast(ui("المتصفح لا يدعم الإشعارات", "Notifications not supported"), "error"); if ((await Notification.requestPermission()) !== "granted") return showToast(t("noPermission"), "error"); await update(ref(db, `commercial_stores/${state.storeId}/meta`), { notificationsEnabled: true }); showToast(t("savedToast"), "success"); window.renderApp(); };
 window.confirmDeleteAccount = () => { if (!isStoreOwner()) return; openModal(t("deleteAccount"), `<div class="space-y-4"><p class="text-xs text-rose-700 font-bold">${ui("سيتم حذف الحساب والبيانات نهائياً.", "Account and store data will be permanently deleted.")}</p><button type="button" onclick="executeDeleteAccount()" class="w-full py-3 rounded-2xl bg-rose-600 text-white font-bold text-sm">${t("deleteAccount")}</button></div>`); };
-window.executeDeleteAccount = async () => { if (!isStoreOwner()) return; const user = auth.currentUser; if (!user) return; setLoading(true); try { detachListeners(); try { sessionStorage.removeItem(SESSION_CACHE_KEY); } catch (_) {} await withTimeout(remove(ref(db, `commercial_stores/${state.storeId}`)), 35000); await withTimeout(deleteUser(user), 35000); localStorage.removeItem("almudeer_store_id"); closeModal({ forceAll: true }); document.getElementById("app-shell").classList.add("hidden"); document.getElementById("auth-screen").classList.remove("hidden"); showToast(t("deletedToast"), "info"); } catch (err) { showToast(formatErr(err, ui("أعد تسجيل الدخول ثم حاول", "Please re-authenticate and retry")), "error"); } finally { setLoading(false); } };
+window.executeDeleteAccount = async () => { if (!isStoreOwner()) return; const user = auth.currentUser; if (!user) return; setLoading(true); try { detachListeners(); try { localStorage.removeItem(SESSION_CACHE_KEY); } catch (_) {} await withTimeout(remove(ref(db, `commercial_stores/${state.storeId}`)), 35000); await withTimeout(deleteUser(user), 35000); localStorage.removeItem("almudeer_store_id"); closeModal({ forceAll: true }); document.getElementById("app-shell").classList.add("hidden"); document.getElementById("auth-screen").classList.remove("hidden"); showToast(t("deletedToast"), "info"); } catch (err) { showToast(formatErr(err, ui("أعد تسجيل الدخول ثم حاول", "Please re-authenticate and retry")), "error"); } finally { setLoading(false); } };
 
 function renderApp() {
   setStoreTimeZone(state.meta?.timezone || DEFAULT_STORE_TIMEZONE);
@@ -412,26 +412,27 @@ window.renderApp = renderApp;
 
 setInterval(() => { if (!state.profile || isStoreOwner()) return; if (state.activeTab === "shift" && Date.now() > shiftUserInteractingUntil) attendanceMod.syncShiftTimerOnly(); }, 1000);
 populateCurrencies(); setLanguage(state.lang);
+
+try {
+  const cached = JSON.parse(localStorage.getItem(SESSION_CACHE_KEY) || "null");
+  if (cached && cached.storeId && cached.storeId === state.storeId && cached.profile) {
+    state.profile = cached.profile;
+    state.meta = cached.meta || state.meta;
+    state.activeTab = hasManagerAccess() ? "overview" : "shift";
+    document.getElementById("auth-screen")?.classList.add("hidden");
+    document.getElementById("app-shell")?.classList.remove("hidden");
+    window.renderApp();
+  }
+} catch (_) {}
+
 onAuthStateChanged(auth, async user => {
   state.user = user || null;
   if (user && state.storeId) {
     document.getElementById("auth-screen")?.classList.add("hidden");
     try {
-      const cached = JSON.parse(sessionStorage.getItem(SESSION_CACHE_KEY) || "null");
-      if (cached && cached.uid === user.uid && cached.storeId === state.storeId && cached.profile) {
-        state.profile = cached.profile;
-        state.meta = cached.meta || state.meta;
-        state.activeTab = hasManagerAccess() ? "overview" : "shift";
-        document.getElementById("app-shell")?.classList.remove("hidden");
-        window.renderApp();
-      }
-    } catch (_) {}
-
-    setLoading(true, ui("جاري استعادة الجلسة...", "Restoring session..."));
-    try {
       await bootWorkspace(user.uid, state.storeId);
       try {
-        sessionStorage.setItem(SESSION_CACHE_KEY, JSON.stringify({
+        localStorage.setItem(SESSION_CACHE_KEY, JSON.stringify({
           uid: user.uid,
           storeId: state.storeId,
           profile: state.profile,
@@ -439,14 +440,10 @@ onAuthStateChanged(auth, async user => {
         }));
       } catch (_) {}
     } catch (err) {
-      document.getElementById("app-shell")?.classList.add("hidden");
-      document.getElementById("auth-screen")?.classList.remove("hidden");
       showToast(formatErr(err), "error");
-    } finally {
-      setLoading(false);
     }
   } else {
-    try { sessionStorage.removeItem(SESSION_CACHE_KEY); } catch (_) {}
+    try { localStorage.removeItem(SESSION_CACHE_KEY); } catch (_) {}
     document.getElementById("app-shell")?.classList.add("hidden");
     document.getElementById("auth-screen")?.classList.remove("hidden");
   }
