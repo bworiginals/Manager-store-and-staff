@@ -13,7 +13,7 @@ import { createSupportLegalModule } from "./modules/support-legal.js";
 import { createStaffAdminModule } from "./modules/staff-admin.js";
 
 const BRANCH_FILTER_STORAGE_KEY = "almudeer_branch_filter";
-const RTDB_REST_BASE = "https://manager-store-and-staf-default-rtdb.europe-west1.firebasedatabase.app";
+const WORKER_BOOTSTRAP_URL = "https://almudeer.ayhamqawasmi14.workers.dev/bootstrap";
 
 const STORE_TIMEZONES = [
   { id: "Asia/Amman", labelAr: "عمان / الأردن (UTC+3)", labelEn: "Amman / Jordan (Asia/Amman)" },
@@ -198,34 +198,33 @@ function detachListeners() {
   if (Array.isArray(state.unsubscribers)) { state.unsubscribers.forEach(fn => { try { fn(); } catch (_) {} }); state.unsubscribers = []; }
 }
 
-async function fetchRtdbRestJson(path, idToken, timeoutMs = 10000) {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    const res = await fetch(`${RTDB_REST_BASE}/${path}.json?auth=${encodeURIComponent(idToken)}`, { signal: ctrl.signal });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return await res.json();
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 async function fetchStoreBootstrapSnaps(uid, storeId) {
   const memberRef = ref(db, `commercial_stores/${storeId}/members/${uid}`);
   const metaRef = ref(db, `commercial_stores/${storeId}/meta`);
   try {
-    return await withTimeout(Promise.all([get(memberRef), get(metaRef)]), 12000);
+    return await withTimeout(Promise.all([get(memberRef), get(metaRef)]), 6000);
   } catch (err) {
     const token = await auth.currentUser?.getIdToken?.().catch(() => "");
     if (!token) throw err;
-    const [memberVal, metaVal] = await Promise.all([
-      fetchRtdbRestJson(`commercial_stores/${storeId}/members/${uid}`, token, 12000),
-      fetchRtdbRestJson(`commercial_stores/${storeId}/meta`, token, 12000)
-    ]);
-    return [
-      { exists: () => memberVal !== null && memberVal !== undefined, val: () => memberVal },
-      { exists: () => metaVal !== null && metaVal !== undefined, val: () => metaVal }
-    ];
+
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 15000);
+    try {
+      const url = `${WORKER_BOOTSTRAP_URL}?storeId=${encodeURIComponent(storeId)}&uid=${encodeURIComponent(uid)}`;
+      const res = await fetch(url, {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: ctrl.signal,
+        cache: "no-store",
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      return [
+        { exists: () => data.member !== null && data.member !== undefined, val: () => data.member },
+        { exists: () => data.meta !== null && data.meta !== undefined, val: () => data.meta },
+      ];
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }
 
