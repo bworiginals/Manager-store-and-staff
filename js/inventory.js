@@ -52,6 +52,7 @@ export function createInventoryModule(ctx) {
         return;
       }
 
+      if (!window.ZXing) await new Promise(done => { const s = document.createElement("script"); s.src = "https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"; s.crossOrigin = "anonymous"; s.onload = s.onerror = done; document.head.appendChild(s); });
       if (window.ZXing?.BrowserMultiFormatReader) {
         const reader = new window.ZXing.BrowserMultiFormatReader();
         setBarcodeScannerRefs({ reader });
