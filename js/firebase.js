@@ -1,6 +1,6 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { getDatabase } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { getDatabase, goOffline, goOnline } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
 export const firebaseConfig = {
   apiKey: "AIzaSyBdgAFyg62l6fvpKYmn4UV6LI59NIg1hrs",
@@ -70,6 +70,14 @@ export const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 export const db = getDatabase(app);
 window.db = db;
+
+export async function reconnectRealtimeDb() {
+  try {
+    goOffline(db);
+    await new Promise(resolve => setTimeout(resolve, 250));
+    goOnline(db);
+  } catch (_) {}
+}
 
 export const secondaryApp = initializeApp(firebaseConfig, "StaffProvisionerApp");
 export const secondaryAuth = getAuth(secondaryApp);
