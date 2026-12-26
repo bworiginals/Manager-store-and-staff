@@ -1,5 +1,6 @@
 import { createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged, deleteUser, updateEmail, updatePassword, EmailAuthProvider, reauthenticateWithCredential } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { ref, set, get, push, update, remove, onValue, off } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { ref, set, get, push, update, remove, off } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { onValue, resetNet } from "./net.js";
 import { auth, db, secondaryAuth, BILLING_CONFIG, CURRENCIES } from "./firebase.js";
 import { createT, createFormatMoney } from "./i18n.js";
 import { PERMISSION_KEYS, buildPermissionsPreset, normalizeMemberPermissions, createPermissionHelpers } from "./permissions.js";
@@ -232,6 +233,7 @@ window.handleLogin = async function(e) {
 };
 
 function detachListeners() {
+  resetNet();
   state.listeners.forEach(r => off(r)); state.listeners = [];
   if (Array.isArray(state.unsubscribers)) { state.unsubscribers.forEach(fn => { try { fn(); } catch (_) {} }); state.unsubscribers = []; }
 }
