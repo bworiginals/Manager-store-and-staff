@@ -14,6 +14,7 @@ import { createStaffAdminModule } from "./modules/staff-admin.js";
 
 const BRANCH_FILTER_STORAGE_KEY = "almudeer_branch_filter";
 const WORKER_BOOTSTRAP_URL = "https://almudeer.ayhamqawasmi14.workers.dev/bootstrap";
+const SESSION_CACHE_KEY = "almudeer_session_cache_v1";
 
 const STORE_TIMEZONES = [
   { id: "Asia/Amman", labelAr: "عمان / الأردن (UTC+3)", labelEn: "Amman / Jordan (Asia/Amman)" },
@@ -201,14 +202,14 @@ function detachListeners() {
 async function fetchStoreBootstrapSnaps(uid, storeId) {
   const memberRef = ref(db, `commercial_stores/${storeId}/members/${uid}`);
   const metaRef = ref(db, `commercial_stores/${storeId}/meta`);
-  try {
-    return await withTimeout(Promise.all([get(memberRef), get(metaRef)]), 6000);
-  } catch (err) {
-    const token = await auth.currentUser?.getIdToken?.().catch(() => "");
-    if (!token) throw err;
 
+  const sdkPromise = withTimeout(Promise.all([get(memberRef), get(metaRef)]), 12000);
+
+  const workerPromise = (async () => {
+    const token = await auth.currentUser?.getIdToken?.().catch(() => "");
+    if (!token) throw new Error("NO_TOKEN");
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 15000);
+    const timer = setTimeout(() => ctrl.abort(), 20000);
     try {
       const url = `${WORKER_BOOTSTRAP_URL}?storeId=${encodeURIComponent(storeId)}&uid=${encodeURIComponent(uid)}`;
       const res = await fetch(url, {
@@ -225,6 +226,12 @@ async function fetchStoreBootstrapSnaps(uid, storeId) {
     } finally {
       clearTimeout(timer);
     }
+  })();
+
+  try {
+    return await Promise.any([workerPromise, sdkPromise]);
+  } catch (_) {
+    return await sdkPromise;
   }
 }
 
@@ -301,7 +308,16 @@ async function bootWorkspace(uid, storeId) {
   document.getElementById("auth-screen").classList.add("hidden"); document.getElementById("app-shell").classList.remove("hidden"); window.renderApp();
 }
 
-window.handleLogout = async function() { stopBarcodeScanner(); detachListeners(); await signOut(auth); state.user = null; state.profile = null; document.getElementById("app-shell").classList.add("hidden"); document.getElementById("auth-screen").classList.remove("hidden"); };
+window.handleLogout = async function() {
+  stopBarcodeScanner();
+  detachListeners();
+  try { sessionStorage.removeItem(SESSION_CACHE_KEY); } catch (_) {}
+  await signOut(auth);
+  state.user = null;
+  state.profile = null;
+  document.getElementById("app-shell").classList.add("hidden");
+  document.getElementById("auth-screen").classList.remove("hidden");
+};
 window.copyStoreId = function() { navigator.clipboard?.writeText(state.storeId); showToast(`${state.storeId} — ${t("copiedStoreId")}`, "success"); };
 window.switchTab = function(tab) {
   if ((tab === "shift" || tab === "leaves") && isStoreOwner()) { state.activeTab = "overview"; return window.renderApp(); }
@@ -354,7 +370,7 @@ function renderSettingsSection(canManageCfg) {
 
 window.enableBrowserNotifications = async () => { if (!isStoreOwner() || !("Notification" in window)) return showToast(ui("المتصفح لا يدعم الإشعارات", "Notifications not supported"), "error"); if ((await Notification.requestPermission()) !== "granted") return showToast(t("noPermission"), "error"); await update(ref(db, `commercial_stores/${state.storeId}/meta`), { notificationsEnabled: true }); showToast(t("savedToast"), "success"); window.renderApp(); };
 window.confirmDeleteAccount = () => { if (!isStoreOwner()) return; openModal(t("deleteAccount"), `<div class="space-y-4"><p class="text-xs text-rose-700 font-bold">${ui("سيتم حذف الحساب والبيانات نهائياً.", "Account and store data will be permanently deleted.")}</p><button type="button" onclick="executeDeleteAccount()" class="w-full py-3 rounded-2xl bg-rose-600 text-white font-bold text-sm">${t("deleteAccount")}</button></div>`); };
-window.executeDeleteAccount = async () => { if (!isStoreOwner()) return; const user = auth.currentUser; if (!user) return; setLoading(true); try { detachListeners(); await withTimeout(remove(ref(db, `commercial_stores/${state.storeId}`)), 35000); await withTimeout(deleteUser(user), 35000); localStorage.removeItem("almudeer_store_id"); closeModal({ forceAll: true }); document.getElementById("app-shell").classList.add("hidden"); document.getElementById("auth-screen").classList.remove("hidden"); showToast(t("deletedToast"), "info"); } catch (err) { showToast(formatErr(err, ui("أعد تسجيل الدخول ثم حاول", "Please re-authenticate and retry")), "error"); } finally { setLoading(false); } };
+window.executeDeleteAccount = async () => { if (!isStoreOwner()) return; const user = auth.currentUser; if (!user) return; setLoading(true); try { detachListeners(); try { sessionStorage.removeItem(SESSION_CACHE_KEY); } catch (_) {} await withTimeout(remove(ref(db, `commercial_stores/${state.storeId}`)), 35000); await withTimeout(deleteUser(user), 35000); localStorage.removeItem("almudeer_store_id"); closeModal({ forceAll: true }); document.getElementById("app-shell").classList.add("hidden"); document.getElementById("auth-screen").classList.remove("hidden"); showToast(t("deletedToast"), "info"); } catch (err) { showToast(formatErr(err, ui("أعد تسجيل الدخول ثم حاول", "Please re-authenticate and retry")), "error"); } finally { setLoading(false); } };
 
 function renderApp() {
   setStoreTimeZone(state.meta?.timezone || DEFAULT_STORE_TIMEZONE);
@@ -399,7 +415,39 @@ populateCurrencies(); setLanguage(state.lang);
 onAuthStateChanged(auth, async user => {
   state.user = user || null;
   if (user && state.storeId) {
-    try { await bootWorkspace(user.uid, state.storeId); }
-    catch (err) { document.getElementById("auth-screen")?.classList.remove("hidden"); showToast(formatErr(err), "error"); }
+    document.getElementById("auth-screen")?.classList.add("hidden");
+    try {
+      const cached = JSON.parse(sessionStorage.getItem(SESSION_CACHE_KEY) || "null");
+      if (cached && cached.uid === user.uid && cached.storeId === state.storeId && cached.profile) {
+        state.profile = cached.profile;
+        state.meta = cached.meta || state.meta;
+        state.activeTab = hasManagerAccess() ? "overview" : "shift";
+        document.getElementById("app-shell")?.classList.remove("hidden");
+        window.renderApp();
+      }
+    } catch (_) {}
+
+    setLoading(true, ui("جاري استعادة الجلسة...", "Restoring session..."));
+    try {
+      await bootWorkspace(user.uid, state.storeId);
+      try {
+        sessionStorage.setItem(SESSION_CACHE_KEY, JSON.stringify({
+          uid: user.uid,
+          storeId: state.storeId,
+          profile: state.profile,
+          meta: state.meta,
+        }));
+      } catch (_) {}
+    } catch (err) {
+      document.getElementById("app-shell")?.classList.add("hidden");
+      document.getElementById("auth-screen")?.classList.remove("hidden");
+      showToast(formatErr(err), "error");
+    } finally {
+      setLoading(false);
+    }
+  } else {
+    try { sessionStorage.removeItem(SESSION_CACHE_KEY); } catch (_) {}
+    document.getElementById("app-shell")?.classList.add("hidden");
+    document.getElementById("auth-screen")?.classList.remove("hidden");
   }
 });
