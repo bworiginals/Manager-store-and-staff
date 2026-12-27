@@ -325,7 +325,7 @@ export function createTasksLeaveModule(ctx) {
       const nextConfig = res.leaveConfig;
       state.members[m.uid] = { ...m, leaveConfig: nextConfig };
 
-      if (can("canManageSettings") || can("canViewTimesheets")) {
+      if (can("canViewPayroll")) {
         try {
           await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${m.uid}`), { leaveConfig: nextConfig }));
           for (const ev of res.events) {
@@ -515,7 +515,7 @@ export function createTasksLeaveModule(ctx) {
 
   function registerWindowHandlers() {
     window.openLeaveRolloverModal = function(uid) {
-      if (!can("canManageSettings") && !can("canViewTimesheets")) return;
+      if (!can("canViewPayroll")) return;
       const member = state.members?.[uid];
       if (!member) return;
       const cfg = normalizeLeaveConfig(member, state.meta || {});
@@ -570,7 +570,7 @@ export function createTasksLeaveModule(ctx) {
 
     window.saveLeaveRolloverConfig = async function(e, uid) {
       e.preventDefault();
-      if (!can("canManageSettings") && !can("canViewTimesheets")) return;
+      if (!can("canViewPayroll")) return;
       const member = state.members?.[uid];
       if (!member) return;
 
