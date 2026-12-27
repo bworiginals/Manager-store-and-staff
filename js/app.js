@@ -325,12 +325,12 @@ async function bootWorkspace(uid, storeId) {
   state.listeners.push(metaRef);
 
   const selfRef = ref(db, `commercial_stores/${storeId}/members/${uid}`);
-  onValue(selfRef, snap => { if (snap.exists()) { state.profile = snap.val(); saveFullCache(); renderFromData(); syncLeaveSectionUI(); } });
+  onValue(selfRef, snap => { if (snap.exists()) { state.profile = snap.val(); if (state.members?.[uid]) state.members[uid] = state.profile; saveFullCache(); renderFromData(); syncLeaveSectionUI(); } });
   state.listeners.push(selfRef);
 
   if (!(can("canManageStaff") || can("canViewTimesheets") || can("canViewPayroll"))) {
     // الموظف العادي: ما نحتفظ بنسخ قديمة من بيانات الموظفين (من حساب أو صلاحيات سابقة)
-    state.members = {};
+    state.members = { [uid]: state.profile }; // بس بياناته هو، النسخة الجديدة من السيرفر
     state.attendance = state.attendance?.[uid] ? { [uid]: state.attendance[uid] } : {};
     saveFullCache();
   }
