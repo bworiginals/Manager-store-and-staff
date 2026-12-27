@@ -758,7 +758,7 @@ export function createAttendanceModule(ctx) {
 
   const hasFullBranchScope = () => {
     if (isStoreOwner()) return true;
-    return Boolean(state.profile?.permissions?.fullManagerView);
+    return Boolean(state.profile?.permissions?.fullManagerView) || (can("canViewPayroll") && !can("canManageStaff"));
   };
 
   const isMemberInMyBranch = (member) => {
