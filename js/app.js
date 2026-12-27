@@ -98,6 +98,10 @@ const getScopedMembers = () => {
   const all = Object.values(state.members || {}).filter(m => m.role !== "owner");
   if (isStoreOwner()) return (state.selectedBranchFilter && state.selectedBranchFilter !== "all") ? all.filter(m => (m.branchId || "") === state.selectedBranchFilter) : all;
   if (isBranchManager()) return all.filter(m => (m.branchId || "") === getMyBranchId());
+  if (can("canManageStaff") || can("canViewTimesheets") || can("canViewPayroll") || can("canEditAttendance")) {
+    const myBranch = getMyBranchId();
+    return all.filter(m => can("fullManagerView") || !myBranch || (m.branchId || "") === myBranch);
+  }
   return all.filter(m => m.uid === state.profile?.uid);
 };
 window.setBranchFilter = val => {
