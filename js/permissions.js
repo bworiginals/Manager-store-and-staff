@@ -39,6 +39,7 @@ export function normalizeMemberPermissions(member = {}) {
   PERMISSION_KEYS.forEach(k => {
     if (typeof raw[k] === "boolean") perms[k] = raw[k];
   });
+  if (perms.canEditAttendance) perms.canViewTimesheets = true;
   if (perms.fullManagerView) {
     PERMISSION_KEYS.forEach(k => { perms[k] = true; });
   }
