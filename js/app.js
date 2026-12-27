@@ -100,7 +100,7 @@ const getScopedMembers = () => {
   if (isBranchManager()) return all.filter(m => (m.branchId || "") === getMyBranchId());
   if (can("canManageStaff") || can("canViewTimesheets") || can("canViewPayroll") || can("canEditAttendance")) {
     const myBranch = getMyBranchId();
-    return all.filter(m => can("fullManagerView") || !myBranch || (m.branchId || "") === myBranch);
+    return all.filter(m => can("fullManagerView") || (can("canViewPayroll") && !can("canManageStaff")) || !myBranch || (m.branchId || "") === myBranch);
   }
   return all.filter(m => m.uid === state.profile?.uid);
 };
