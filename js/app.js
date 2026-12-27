@@ -357,6 +357,7 @@ async function bootWorkspace(uid, storeId) {
 
 window.handleLogout = async function() {
   state.tabChosen = false;
+  try { sessionStorage.removeItem("almudeer-tab"); } catch (_) {}
   stopBarcodeScanner();
   detachListeners();
   try { localStorage.removeItem(SESSION_CACHE_KEY); } catch (_) {}
@@ -374,7 +375,7 @@ window.switchTab = function(tab) {
   if (tab === "timesheets" && !can("canViewTimesheets")) return showToast(t("noPermission"), "error");
   if (tab === "staff" && !can("canManageStaff") && !can("canViewPayroll")) return showToast(t("noPermission"), "error");
   if (tab === "inventory" && !hasInventoryAccess()) return showToast(t("noPermission"), "error");
-  state.activeTab = tab; state.tabChosen = true; window.renderApp();
+  state.activeTab = tab; state.tabChosen = true; try { sessionStorage.setItem("almudeer-tab", tab); } catch (_) {} window.renderApp();
 };
 
 function renderOwnerOverview() {
@@ -461,8 +462,11 @@ window.renderApp = renderApp;
 setInterval(() => { if (!state.profile || isStoreOwner()) return; if (state.activeTab === "shift" && Date.now() > shiftUserInteractingUntil) attendanceMod.syncShiftTimerOnly(); }, 1000);
 populateCurrencies(); setLanguage(state.lang);
 
+// بعد السحب للتحديث نرجع لنفس الصفحة
+try { const savedTab = sessionStorage.getItem("almudeer-tab"); if (savedTab) { state.activeTab = savedTab; state.tabChosen = true; } } catch (_) {}
+
 if (loadFullCache()) {
-  state.activeTab = hasManagerAccess() ? "overview" : "shift";
+  if (!state.tabChosen) state.activeTab = hasManagerAccess() ? "overview" : "shift";
   document.getElementById("auth-screen")?.classList.add("hidden");
   document.getElementById("app-shell")?.classList.remove("hidden");
   window.renderApp();
