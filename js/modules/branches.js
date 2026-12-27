@@ -182,8 +182,10 @@ export function createBranchesModule(ctx) {
       const weeklyOffDays = normalizeOffDaysList(Array.from(document.querySelectorAll(".store-off-day-cb:checked")).map(cb => cb.value));
       setLoading(true);
       try {
-        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { weeklyOffDays, updatedAt: Date.now() }));
-        state.meta = { ...(state.meta || {}), weeklyOffDays };
+        // Firebase يحذف القائمة الفارغة، فنحفظ -1 بمعنى "لا يوجد عطلة"
+        const storedDays = weeklyOffDays.length ? weeklyOffDays : [-1];
+        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { weeklyOffDays: storedDays, updatedAt: Date.now() }));
+        state.meta = { ...(state.meta || {}), weeklyOffDays: storedDays };
         await writeAuditLog("store_off_days", state.storeId, weeklyOffDays.join(","));
         closeModal({ forceAll: true });
         showToast(t("savedToast"), "success");
