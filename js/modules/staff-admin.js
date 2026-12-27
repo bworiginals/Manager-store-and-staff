@@ -223,6 +223,7 @@ export function createStaffAdminModule(ctx) {
   }
 
   function renderPermissionsEditorHtml(prefix = "staff", currentPerms = {}) {
+    if (!isStoreOwner()) return "";
     const allowFullManager = canAssignFullManager();
     const p = { ...buildPermissionsPreset("basic", false), ...(currentPerms || {}) };
     if (!allowFullManager) p.fullManagerView = false;
@@ -231,10 +232,9 @@ export function createStaffAdminModule(ctx) {
       ...(allowFullManager ? [{ key: "fullManagerView", title: isAr ? "وصول كامل مثل المدير" : "Full Manager Access", desc: isAr ? "يرى كل شيء يراه المدير" : "Same visibility as owner" }] : []),
       { key: "canViewTimesheets", title: isAr ? "عرض التايم شيت وطلبات العطل" : "View Timesheets & Leave", desc: isAr ? "مراجعة دوام الموظفين والرزنامة الشهرية" : "Review shifts and calendars" },
       { key: "canEditAttendance", title: isAr ? "تعديل وإضافة حركات الدوام" : "Edit Attendance", desc: isAr ? "إضافة/تعديل/حذف أوقات الدخول والبريك والخروج" : "Add, edit, or delete punches" },
-      { key: "canManageStaff", title: isAr ? "إدارة الموظفين وصلاحياتهم" : "Manage Staff", desc: isAr ? "إضافة موظف وتعديل بياناته" : "Add and edit staff accounts" },
+      { key: "canManageStaff", title: isAr ? "إدارة الموظفين" : "Manage Staff", desc: isAr ? "إضافة موظف وتعديل بياناته" : "Add and edit staff accounts" },
       { key: "canViewPayroll", title: isAr ? "حساب وتصدير الرواتب" : "Payroll & Export", desc: isAr ? "عرض الأجور وحساب الراتب وتصدير CSV" : "Calculate payroll and export CSV" },
       { key: "canViewLogs", title: isAr ? "عرض الحركات وسجل التدقيق" : "View Logs & Audit", desc: isAr ? "الاطلاع على سجل المخزون والعمليات" : "View inventory and audit logs" },
-      { key: "canManageSettings", title: isAr ? "إدارة إعدادات المتجر وGPS" : "Manage Settings & GPS", desc: isAr ? "تعديل اسم المتجر والعملة والنسخ الاحتياطي" : "Edit store info, GPS, and backups" },
       { key: "canManageInventory", title: isAr ? "إدارة وتعديل المخزون" : "Manage Inventory", desc: isAr ? "إضافة/تعديل/حذف الأصناف والجرد" : "Add, edit, and delete products" }
     ];
     return `<div class="space-y-2.5 text-xs"><div class="flex items-center justify-between gap-2 flex-wrap"><p class="font-extrabold text-slate-800">${isAr ? "مستوى الصلاحيات" : "Permissions"}</p><div class="flex items-center gap-1"><button type="button" onclick="applyPermPreset('${prefix}', 'basic')" class="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[10px] font-bold">${isAr ? "صلاحيات أقل" : "Basic"}</button><button type="button" onclick="applyPermPreset('${prefix}', 'supervisor')" class="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 text-[10px] font-bold">${isAr ? "مشرف" : "Supervisor"}</button>${allowFullManager ? `<button type="button" onclick="applyPermPreset('${prefix}', 'full_manager')" class="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[10px] font-bold">${isAr ? "كامل مثل المدير" : "Full"}</button>` : ""}</div></div><div class="space-y-1.5">${labels.map(item => `<label class="flex items-start justify-between gap-2.5 p-2 rounded-xl bg-white border border-slate-200/80 cursor-pointer"><div class="min-w-0"><p class="font-bold text-slate-900">${item.title}</p><p class="text-[10px] text-slate-500">${item.desc}</p></div><input type="checkbox" id="${prefix}-perm-${item.key}" ${p[item.key] ? "checked" : ""} onchange="onPermCheckboxChange('${prefix}', '${item.key}')" class="w-4 h-4 accent-indigo-600 mt-0.5 shrink-0" /></label>`).join("")}</div></div>`;
@@ -319,7 +319,7 @@ export function createStaffAdminModule(ctx) {
 
     window.createStaffAccount = async e => {
       e.preventDefault(); if (!can("canManageStaff")) return;
-      const name = document.getElementById("staff-name").value.trim(), jobTitle = document.getElementById("staff-job-title").value.trim() || t("staffRole"), email = document.getElementById("staff-email").value.trim(), permissions = readPermissionsFromEditor("staff", null);
+      const name = document.getElementById("staff-name").value.trim(), jobTitle = document.getElementById("staff-job-title").value.trim() || t("staffRole"), email = document.getElementById("staff-email").value.trim(), permissions = isStoreOwner() ? readPermissionsFromEditor("staff", null) : buildPermissionsPreset("basic", false);
       const branchId = isStoreOwner() ? (document.getElementById("staff-branch-id")?.value || "") : getMyBranchId();
       const role = isStoreOwner() && document.getElementById("staff-role")?.value === "branch_manager" ? "branch_manager" : "staff";
       const finalPerms = role === "branch_manager" ? buildPermissionsPreset("supervisor", false) : permissions;
@@ -364,6 +364,7 @@ export function createStaffAdminModule(ctx) {
         return showToast(ui("لا يمكنك تعديل حسابك أو صلاحياتك بنفسك", "You cannot edit your own account or permissions"), "error");
       }
       const m = state.members?.[uid]; if (!m || m.role === "owner") return;
+      if (!isStoreOwner() && m.role !== "staff") return showToast(t("noPermission"), "error");
       if (isBranchManager() && (m.branchId || "") !== getMyBranchId()) return showToast(t("noPermission"), "error");
       const perms = normalizeMemberPermissions(m), isAr = isArLang();
       const jobTitlePh = t("jobTitlePlaceholder") !== "jobTitlePlaceholder" ? t("jobTitlePlaceholder") : ui("مثال: مدير، مسؤول، كاشير...", "e.g. Manager, Lead, Cashier...");
@@ -420,8 +421,9 @@ export function createStaffAdminModule(ctx) {
         return showToast(ui("لا يمكنك تعديل حسابك أو صلاحياتك بنفسك", "You cannot edit your own account or permissions"), "error");
       }
       const m = state.members?.[uid]; if (!m || m.role === "owner") return;
+      if (!isStoreOwner() && m.role !== "staff") return showToast(t("noPermission"), "error");
       if (isBranchManager() && (m.branchId || "") !== getMyBranchId()) return showToast(t("noPermission"), "error");
-      const name = document.getElementById("edit-staff-name").value.trim(), jobTitle = document.getElementById("edit-staff-job-title").value.trim(), email = (document.getElementById("edit-staff-email")?.value ?? m.email ?? "").trim(), permissions = readPermissionsFromEditor("edit-staff", m.permissions || null);
+      const name = document.getElementById("edit-staff-name").value.trim(), jobTitle = document.getElementById("edit-staff-job-title").value.trim(), email = (document.getElementById("edit-staff-email")?.value ?? m.email ?? "").trim(), permissions = isStoreOwner() ? readPermissionsFromEditor("edit-staff", m.permissions || null) : normalizeMemberPermissions(m);
       const branchId = isStoreOwner() ? (document.getElementById("edit-staff-branch-id")?.value || "") : (m.branchId || getMyBranchId());
       const role = isStoreOwner() && document.getElementById("edit-staff-role")?.value === "branch_manager" ? "branch_manager" : "staff";
       const shiftStart = document.getElementById("edit-staff-shift-start")?.value || "09:00";
@@ -449,7 +451,10 @@ export function createStaffAdminModule(ctx) {
 
       setLoading(true);
       try {
-        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), { name, jobTitle, email, role, branchId, hireDate, payType: document.getElementById("edit-staff-pay-type").value === "hourly" ? "hourly" : "fixed", payRate: Number(document.getElementById("edit-staff-pay-rate").value || 0), canAccessInventory: Boolean(permissions.canManageInventory), permissions, shiftStart, shiftEnd, graceMinutes: Math.max(0, Number(document.getElementById("edit-staff-grace-min")?.value ?? 10)), offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, leaveConfig: finalLeaveConfig }), 25000);
+        const changes = { name, jobTitle, email, role, branchId, hireDate, payType: document.getElementById("edit-staff-pay-type").value === "hourly" ? "hourly" : "fixed", payRate: Number(document.getElementById("edit-staff-pay-rate").value || 0), canAccessInventory: Boolean(permissions.canManageInventory), permissions, shiftStart, shiftEnd, graceMinutes: Math.max(0, Number(document.getElementById("edit-staff-grace-min")?.value ?? 10)), offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, leaveConfig: finalLeaveConfig };
+        if (!isStoreOwner()) { delete changes.role; delete changes.branchId; delete changes.permissions; delete changes.canAccessInventory; }
+        if (!can("canViewPayroll")) delete changes.leaveConfig;
+        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), changes), 25000);
         await writeAuditLog("staff_edit", name, `${role} • ${getBranchName(branchId)}${applyRolloverNow ? " • rollover" : ""}`); closeModal({ forceAll: true }); showToast(t("savedToast"), "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
