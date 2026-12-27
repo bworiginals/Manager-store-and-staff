@@ -227,7 +227,35 @@ export function createStaffAdminModule(ctx) {
     const isAr = isArLang(), p = currentPerms || {};
     const access = p.fullManagerView ? "general" : p._role === "branch_manager" ? "branch" : p.canViewPayroll ? "accountant" : "staff";
     const options = [["staff", isAr ? "موظف" : "Staff"], ["branch", isAr ? "مدير فرع" : "Branch Manager"], ["accountant", isAr ? "محاسب" : "Accountant"], ["general", isAr ? "مدير عام" : "General Manager"]];
-    return `<div class="space-y-2.5 text-xs"><label class="block font-extrabold text-slate-800">${isAr ? "الدور" : "Role"}</label><select id="${prefix}-access" onchange="document.getElementById('${prefix}-inv-row').classList.toggle('hidden', this.value === 'general' || this.value === 'branch')" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold">${options.map(([v, label]) => `<option value="${v}" ${v === access ? "selected" : ""}>${label}</option>`).join("")}</select><label id="${prefix}-inv-row" class="${access === "general" || access === "branch" ? "hidden " : ""}flex items-center justify-between p-3 rounded-xl border border-slate-200 bg-white font-bold"><span>${isAr ? "يفتح المخزون" : "Inventory access"}</span><input type="checkbox" id="${prefix}-inv" class="w-5 h-5" ${p.canManageInventory ? "checked" : ""} /></label></div>`;
+    // شرح كل دور: true = بقدر، false = ما بقدر
+    const info = {
+      staff: [
+        [true, "يبدأ وينهي دوامه ويشوف رزنامته", "Clocks in/out and sees own calendar"],
+        [true, "يطلب إجازة ويشوف المهام", "Requests leave and sees tasks"],
+        [true, "المخزون حسب مفتاح «يفتح المخزون»", "Inventory depends on the switch"],
+        [false, "ما بشوف دوام أو رواتب غيره", "Cannot see others' time or pay"]
+      ],
+      branch: [
+        [true, "يشوف موظفين فرعه ودوامهم ويعدل الدوام", "Sees and edits own branch attendance"],
+        [true, "يضيف ويعدل موظفين فرعه، ومنها الراتب", "Adds and edits branch staff, including pay"],
+        [true, "يوافق على إجازات فرعه، والمهام، والمخزون", "Branch leave approval, tasks, inventory"],
+        [false, "ما بحسب الرواتب ولا بشوف سجل الحركات", "No payroll or activity logs"]
+      ],
+      accountant: [
+        [true, "يشوف الدوام والرواتب ويصدّر CSV", "Sees timesheets and payroll, exports CSV"],
+        [true, "يوافق على الإجازات ويدير المهام", "Approves leave and manages tasks"],
+        [true, "المخزون حسب مفتاح «يفتح المخزون»", "Inventory depends on the switch"],
+        [false, "ما بعدل أوقات الدوام ولا بيانات الموظفين", "Cannot edit attendance or staff"]
+      ],
+      general: [
+        [true, "يشوف كل الفروع: الدوام والرواتب وسجل الحركات", "All branches: time, pay, logs"],
+        [true, "يعدل الدوام ويضيف ويعدل الموظفين", "Edits attendance, adds and edits staff"],
+        [true, "المخزون والمهام والإجازات", "Inventory, tasks, leave"],
+        [false, "ما بغير الأدوار ولا الفروع ولا الاشتراك", "Cannot change roles, branches or subscription"]
+      ]
+    };
+    const infoHtml = `<div id="${prefix}-role-info" class="p-3 rounded-xl border border-indigo-100 bg-indigo-50 text-[11px] font-bold leading-relaxed">${Object.entries(info).map(([v, rows]) => `<div data-r="${v}" class="space-y-1 ${v === access ? "" : "hidden"}">${rows.map(([ok, ar, en]) => `<p class="${ok ? "text-slate-700" : "text-rose-600"}">${ok ? "✓" : "✕"} ${isAr ? ar : en}</p>`).join("")}</div>`).join("")}</div>`;
+    return `<div class="space-y-2.5 text-xs"><label class="block font-extrabold text-slate-800">${isAr ? "الدور" : "Role"}</label><select id="${prefix}-access" onchange="document.getElementById('${prefix}-inv-row').classList.toggle('hidden', this.value === 'general' || this.value === 'branch'); document.querySelectorAll('#${prefix}-role-info > div').forEach(d => d.classList.toggle('hidden', d.dataset.r !== this.value))" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold">${options.map(([v, label]) => `<option value="${v}" ${v === access ? "selected" : ""}>${label}</option>`).join("")}</select><label id="${prefix}-inv-row" class="${access === "general" || access === "branch" ? "hidden " : ""}flex items-center justify-between p-3 rounded-xl border border-slate-200 bg-white font-bold"><span>${isAr ? "يفتح المخزون" : "Inventory access"}</span><input type="checkbox" id="${prefix}-inv" class="w-5 h-5" ${p.canManageInventory ? "checked" : ""} /></label>${infoHtml}</div>`;
   }
 
   function readPermissionsFromEditor(prefix = "staff") {
