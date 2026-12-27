@@ -239,7 +239,7 @@
     // السحب للتحديث: الشريط العلوي ثابت والمحتوى ينزل من تحته
     (() => {
       const MAX = 90, TRIGGER = 60;
-      let startY = null, pull = 0, busy = false, main, header;
+      let startY = null, pull = 0, busy = false, main, header, target = null;
       document.documentElement.style.overscrollBehaviorY = "none";
       const tip = document.createElement("div");
       tip.style.cssText = "position:fixed;left:calc(50% - 20px);width:40px;height:40px;border-radius:50%;background:#4f46e5;display:flex;align-items:center;justify-content:center;box-shadow:0 4px 12px rgba(0,0,0,.2);z-index:20;pointer-events:none;visibility:hidden";
@@ -260,9 +260,23 @@
         }
         return false;
       };
-      const release = () => {
-        if (startY === null) return;
+      const unbind = () => {
+        target?.removeEventListener("touchmove", move);
+        target?.removeEventListener("touchend", release);
+        target?.removeEventListener("touchcancel", cancel);
+        target = null;
         startY = null;
+      };
+      // يرجع كل شي لمكانه بدون تحديث
+      const cancel = () => {
+        unbind();
+        if (!pull) return;
+        pull = 0;
+        draw(0, true);
+        tip.style.visibility = "hidden";
+      };
+      const release = () => {
+        unbind();
         if (pull >= TRIGGER) {
           busy = true;
           draw(TRIGGER, true);
@@ -276,13 +290,18 @@
         pull = 0;
       };
       addEventListener("touchstart", e => {
-        startY = null;
+        if (!busy) cancel(); // يلغي أي سحبة علقت
         main = document.getElementById("main-content");
         header = document.querySelector("#app-shell header");
         if (busy || !main?.offsetParent || e.touches.length !== 1 || scrollY > 0 || blocked(e.target)) return;
         startY = e.touches[0].clientY;
+        // نستمع على العنصر الملموس نفسه حتى لو انعاد رسم المحتوى أثناء السحب
+        target = e.target;
+        target.addEventListener("touchmove", move, { passive: false });
+        target.addEventListener("touchend", release);
+        target.addEventListener("touchcancel", cancel);
       }, { passive: true });
-      addEventListener("touchmove", e => {
+      function move(e) {
         if (startY === null) return;
         const d = e.touches[0].clientY - startY;
         if (d <= 0 || scrollY > 0) { if (pull) { pull = 0; draw(0); tip.style.visibility = "hidden"; } return; }
@@ -291,9 +310,7 @@
         tip.style.top = header.getBoundingClientRect().bottom + "px";
         tip.style.visibility = "visible";
         draw(pull);
-      }, { passive: false });
-      addEventListener("touchend", release);
-      addEventListener("touchcancel", release);
+      }
     })();
   </script>
 </body>
