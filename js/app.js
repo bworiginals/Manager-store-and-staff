@@ -290,7 +290,7 @@ async function bootWorkspace(uid, storeId) {
   state.timesheetMonth = todayKey.slice(0, 7);
   const savedBranch = localStorage.getItem(BRANCH_FILTER_STORAGE_KEY);
   state.selectedBranchFilter = isStoreOwner() ? (savedBranch || "all") : (state.profile?.branchId || "");
-  state.activeTab = hasManagerAccess() ? "overview" : "shift";
+  if (!state.tabChosen) state.activeTab = hasManagerAccess() ? "overview" : "shift";
 
   const branchesRef = ref(db, `commercial_stores/${storeId}/branches`);
   onValue(branchesRef, snap => { state.branches = snap.val() || {}; saveFullCache(); window.renderApp(); });
@@ -356,6 +356,7 @@ async function bootWorkspace(uid, storeId) {
 }
 
 window.handleLogout = async function() {
+  state.tabChosen = false;
   stopBarcodeScanner();
   detachListeners();
   try { localStorage.removeItem(SESSION_CACHE_KEY); } catch (_) {}
@@ -373,7 +374,7 @@ window.switchTab = function(tab) {
   if (tab === "timesheets" && !can("canViewTimesheets")) return showToast(t("noPermission"), "error");
   if (tab === "staff" && !can("canManageStaff") && !can("canViewPayroll")) return showToast(t("noPermission"), "error");
   if (tab === "inventory" && !hasInventoryAccess()) return showToast(t("noPermission"), "error");
-  state.activeTab = tab; window.renderApp();
+  state.activeTab = tab; state.tabChosen = true; window.renderApp();
 };
 
 function renderOwnerOverview() {
