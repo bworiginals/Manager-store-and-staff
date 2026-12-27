@@ -398,7 +398,7 @@ export function createStaffAdminModule(ctx) {
         ${wrapAccordionSection("acc-shift", isAr ? "الدوام والسماح" : "Shift & Grace", `${m.shiftStart || "09:00"} - ${m.shiftEnd || "17:00"}`, renderStaffShiftInputs("edit-staff", "edit-staff", m, isAr), false)}
         ${wrapAccordionSection("acc-off-days", isAr ? "العطل الأسبوعية والخصومات" : "Off Days & Deductions", `${isAr ? "الإدارة" : "Admin"}: ${storeOffLabel}`, renderOffDaysOnlyHtml("edit-staff", m, isAr), false)}
         ${wrapAccordionSection("acc-leaves", isAr ? "الإجازات والترحيل" : "Leave & Rollover", `${isAr ? `شهري ${cfg.monthlyAllowance} • سنوي ${cfg.annualAllowance}` : `M ${cfg.monthlyAllowance} • Y ${cfg.annualAllowance}`}`, renderLeavesBalanceHtml("edit-staff", m, isAr), false)}
-        ${wrapAccordionSection("acc-perms", isAr ? "الصلاحيات" : "Permissions", isAr ? "اضغط لعرض أو تعديل الصلاحيات" : "Tap to view or edit permissions", renderPermissionsEditorHtml("edit-staff", { ...perms, _role: m.role }), false)}
+        ${isStoreOwner() ? wrapAccordionSection("acc-perms", isAr ? "الصلاحيات" : "Permissions", isAr ? "اضغط لعرض أو تعديل الصلاحيات" : "Tap to view or edit permissions", renderPermissionsEditorHtml("edit-staff", { ...perms, _role: m.role }), false) : ""}
         <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">${t("saveBtn")}</button>
       </form>`);
     };
