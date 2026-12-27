@@ -14,9 +14,12 @@ function banner(msg, retry) {
 export function resetNet() { pending.clear(); clearTimeout(timer); banner(); }
 export function onValue(r, cb) {
   const key = r.toString(); pending.add(key);
-  banner(ar() ? "جاري تحميل البيانات..." : "Loading data...");
   clearTimeout(timer);
-  timer = setTimeout(() => pending.size && banner((ar() ? "لم يصل بعد: " : "Still waiting: ") + [...pending].map(k => k.split("/").pop()).join(", "), true), 12000);
+  timer = setTimeout(() => {
+    if (!pending.size) return;
+    banner(ar() ? "الاتصال ضعيف، قد تكون البيانات غير محدثة" : "Weak connection, data may be out of date", true);
+    setTimeout(() => pending.size && banner(), 6000);
+  }, 12000);
   return fbOnValue(r, snap => { if (pending.delete(key) && !pending.size) { clearTimeout(timer); banner(); } cb(snap); },
     err => { console.error(key, err); pending.delete(key); banner((ar() ? "تعذر تحميل بعض البيانات: " : "Some data failed to load: ") + (err.code || err.message), true); });
 }
