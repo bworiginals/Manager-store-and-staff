@@ -311,7 +311,7 @@ async function bootWorkspace(uid, storeId) {
   onValue(metaRef, snap => {
     if (snap.exists()) {
       const prevTz = getStoreTimeZone(state.meta);
-      state.meta = { ...(state.meta || {}), ...snap.val() };
+      state.meta = snap.val(); // نسخة السيرفر كاملة، بدون بقايا قديمة
       const nextTz = setStoreTimeZone(state.meta.timezone || DEFAULT_STORE_TIMEZONE);
       if (prevTz !== nextTz) {
         const nextToday = getDateKeyFromTs(Date.now(), nextTz);
@@ -327,6 +327,13 @@ async function bootWorkspace(uid, storeId) {
   const selfRef = ref(db, `commercial_stores/${storeId}/members/${uid}`);
   onValue(selfRef, snap => { if (snap.exists()) { state.profile = snap.val(); saveFullCache(); renderFromData(); syncLeaveSectionUI(); } });
   state.listeners.push(selfRef);
+
+  if (!(can("canManageStaff") || can("canViewTimesheets") || can("canViewPayroll"))) {
+    // الموظف العادي: ما نحتفظ بنسخ قديمة من بيانات الموظفين (من حساب أو صلاحيات سابقة)
+    state.members = {};
+    state.attendance = state.attendance?.[uid] ? { [uid]: state.attendance[uid] } : {};
+    saveFullCache();
+  }
 
   if (can("canManageStaff") || can("canViewTimesheets") || can("canViewPayroll")) {
     const membersRef = ref(db, `commercial_stores/${storeId}/members`);
@@ -364,6 +371,7 @@ window.handleLogout = async function() {
   await signOut(auth);
   state.user = null;
   state.profile = null;
+  state.meta = null; state.members = {}; state.attendance = {}; state.branches = {}; state.inventory = {}; state.tasks = {}; state.leaveRequests = {}; state.logs = {}; state.auditLogs = {};
   document.getElementById("app-shell").classList.add("hidden");
   document.getElementById("auth-screen").classList.remove("hidden");
 };
