@@ -240,7 +240,7 @@
     (() => {
       let startY = null, dist = 0;
       const tip = document.createElement("div");
-      tip.style.cssText = "position:fixed;top:calc(env(safe-area-inset-top,0px) + 8px);left:50%;transform:translateX(-50%);z-index:9999;width:40px;height:40px;border-radius:50%;background:#4f46e5;color:#fff;font-size:22px;display:none;align-items:center;justify-content:center;box-shadow:0 4px 12px rgba(0,0,0,.25)";
+      tip.style.cssText = "position:fixed;top:calc(env(safe-area-inset-top,0px) + 8px);left:calc(50% - 20px);z-index:9999;width:40px;height:40px;border-radius:50%;background:#4f46e5;color:#fff;font-size:22px;display:none;align-items:center;justify-content:center;box-shadow:0 4px 12px rgba(0,0,0,.25)";
       tip.textContent = "↻";
       document.body.appendChild(tip);
       const blocked = el => { // داخل نافذة منبثقة أو قائمة قابلة للتمرير
@@ -258,7 +258,7 @@
         if (dist <= 10 || scrollY > 0) { tip.style.display = "none"; return; }
         tip.style.display = "flex";
         tip.style.opacity = Math.min(dist / 110, 1);
-        tip.style.rotate = dist * 3 + "deg";
+        tip.style.rotate = Math.min(dist / 110, 1) * 180 + "deg";
       }, { passive: true });
       addEventListener("touchend", () => { if (dist > 110 && scrollY <= 0) { location.reload(); return; } reset(); });
       addEventListener("touchcancel", reset);
