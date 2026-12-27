@@ -778,8 +778,18 @@ export function createAttendanceModule(ctx) {
   async function recomputeAndSaveAttendance(uid, entriesObj, extraFields = {}) {
     const sum = computeTimesheetSummary({ entries: entriesObj || {} });
     const payload = { entries: entriesObj || {}, status: sum.status, totalSeconds: sum.netWorkedSec, totalMinutes: Math.floor(sum.netWorkedSec / 60), grossSeconds: sum.grossWorkedSec, breakSeconds: sum.breakSec, checkInTime: sum.firstIn || null, checkOutTime: sum.lastOut || null, lastCheckIn: sum.workStart || null, currentBreakStart: sum.breakStart || null, updatedAt: Date.now(), ...extraFields };
-    state.attendance = { ...(state.attendance || {}), [uid]: { ...(state.attendance?.[uid] || {}), ...payload } };
-    if (state.storeId) await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/attendance/${uid}`), payload));
+    const prev = state.attendance?.[uid] || {};
+    let changes = payload;
+    if (uid === state.profile?.uid && !isStoreOwner() && !can("canEditAttendance")) {
+      // الموظف يضيف حركات جديدة فقط، ولا يعيد كتابة سجله
+      changes = { ...payload };
+      delete changes.entries; delete changes.history;
+      for (const node of ["entries", "history"]) {
+        for (const [id, value] of Object.entries(payload[node] || {})) if (!prev[node]?.[id]) changes[`${node}/${id}`] = value;
+      }
+    }
+    state.attendance = { ...(state.attendance || {}), [uid]: { ...prev, ...payload } };
+    if (state.storeId) await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/attendance/${uid}`), changes));
   }
 
   function getShiftTimerSnapshot() {
