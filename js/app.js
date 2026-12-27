@@ -293,18 +293,18 @@ async function bootWorkspace(uid, storeId) {
   if (!state.tabChosen) state.activeTab = hasManagerAccess() ? "overview" : "shift";
 
   const branchesRef = ref(db, `commercial_stores/${storeId}/branches`);
-  onValue(branchesRef, snap => { state.branches = snap.val() || {}; saveFullCache(); window.renderApp(); });
+  onValue(branchesRef, snap => { state.branches = snap.val() || {}; saveFullCache(); renderFromData(); });
   state.listeners.push(branchesRef);
 
   const fullRenderPaths = ["inventory"]; if (can("canViewLogs")) fullRenderPaths.push("logs", "auditLogs");
-  fullRenderPaths.forEach(p => { const r = ref(db, `commercial_stores/${storeId}/${p}`); onValue(r, snap => { state[p] = snap.val() || {}; saveFullCache(); window.renderApp(); }); state.listeners.push(r); });
+  fullRenderPaths.forEach(p => { const r = ref(db, `commercial_stores/${storeId}/${p}`); onValue(r, snap => { state[p] = snap.val() || {}; saveFullCache(); renderFromData(); }); state.listeners.push(r); });
 
   const taskRef = ref(db, `commercial_stores/${storeId}/tasks`);
-  onValue(taskRef, snap => { state.tasks = snap.val() || {}; saveFullCache(); const host = document.getElementById("tasks-host"); if (!host) window.renderApp(); else { host.innerHTML = tasksLeaveMod.renderTasksSection(hasManagerAccess()); lucide.createIcons(); } });
+  onValue(taskRef, snap => { state.tasks = snap.val() || {}; saveFullCache(); const host = document.getElementById("tasks-host"); if (!host) renderFromData(); else { host.innerHTML = tasksLeaveMod.renderTasksSection(hasManagerAccess()); lucide.createIcons(); } });
   state.listeners.push(taskRef);
 
   const leaveRef = ref(db, `commercial_stores/${storeId}/leaveRequests`);
-  onValue(leaveRef, snap => { state.leaveRequests = snap.val() || {}; saveFullCache(); if (!(can("canViewTimesheets") ? document.getElementById("owner-leave-host") : document.getElementById("employee-leave-host"))) window.renderApp(); else syncLeaveSectionUI(); });
+  onValue(leaveRef, snap => { state.leaveRequests = snap.val() || {}; saveFullCache(); if (!(can("canViewTimesheets") ? document.getElementById("owner-leave-host") : document.getElementById("employee-leave-host"))) renderFromData(); else syncLeaveSectionUI(); });
   state.listeners.push(leaveRef);
 
   const metaRef = ref(db, `commercial_stores/${storeId}/meta`);
@@ -319,13 +319,13 @@ async function bootWorkspace(uid, storeId) {
         state.timesheetMonth = nextToday.slice(0, 7);
       }
       saveFullCache();
-      window.renderApp();
+      renderFromData();
     }
   });
   state.listeners.push(metaRef);
 
   const selfRef = ref(db, `commercial_stores/${storeId}/members/${uid}`);
-  onValue(selfRef, snap => { if (snap.exists()) { state.profile = snap.val(); saveFullCache(); window.renderApp(); syncLeaveSectionUI(); } });
+  onValue(selfRef, snap => { if (snap.exists()) { state.profile = snap.val(); saveFullCache(); renderFromData(); syncLeaveSectionUI(); } });
   state.listeners.push(selfRef);
 
   if (can("canManageStaff") || can("canViewTimesheets") || can("canViewPayroll")) {
@@ -334,11 +334,11 @@ async function bootWorkspace(uid, storeId) {
       state.members = snap.val() || {};
       tasksLeaveMod.runLeaveRolloverForStore(false).catch(() => {});
       saveFullCache();
-      window.renderApp();
+      renderFromData();
     });
     state.listeners.push(membersRef);
   }
-  if (can("canViewTimesheets") || can("canViewPayroll")) { const attRef = ref(db, `commercial_stores/${storeId}/attendance`); onValue(attRef, snap => { state.attendance = snap.val() || {}; saveFullCache(); window.renderApp(); }); state.listeners.push(attRef); }
+  if (can("canViewTimesheets") || can("canViewPayroll")) { const attRef = ref(db, `commercial_stores/${storeId}/attendance`); onValue(attRef, snap => { state.attendance = snap.val() || {}; saveFullCache(); renderFromData(); }); state.listeners.push(attRef); }
   else {
     const myAttRef = ref(db, `commercial_stores/${storeId}/attendance/${uid}`);
     onValue(myAttRef, snap => {
@@ -347,12 +347,12 @@ async function bootWorkspace(uid, storeId) {
       state.attendance = { ...state.attendance, [uid]: nextAtt };
       saveFullCache();
       if (state.activeTab === "shift" && document.getElementById("shift-live-timer") && !statusChanged && !countChanged) attendanceMod.syncShiftTimerOnly();
-      else window.renderApp();
+      else renderFromData();
     });
     state.listeners.push(myAttRef);
   }
 
-  document.getElementById("auth-screen").classList.add("hidden"); document.getElementById("app-shell").classList.remove("hidden"); window.renderApp();
+  document.getElementById("auth-screen").classList.add("hidden"); document.getElementById("app-shell").classList.remove("hidden"); renderApp(true);
 }
 
 window.handleLogout = async function() {
@@ -421,7 +421,21 @@ window.enableBrowserNotifications = async () => { if (!isStoreOwner() || !("Noti
 window.confirmDeleteAccount = () => { if (!isStoreOwner()) return; openModal(t("deleteAccount"), `<div class="space-y-4"><p class="text-xs text-rose-700 font-bold">${ui("سيتم حذف الحساب والبيانات نهائياً.", "Account and store data will be permanently deleted.")}</p><button type="button" onclick="executeDeleteAccount()" class="w-full py-3 rounded-2xl bg-rose-600 text-white font-bold text-sm">${t("deleteAccount")}</button></div>`); };
 window.executeDeleteAccount = async () => { if (!isStoreOwner()) return; const user = auth.currentUser; if (!user) return; setLoading(true); try { detachListeners(); try { localStorage.removeItem(SESSION_CACHE_KEY); } catch (_) {} await withTimeout(remove(ref(db, `commercial_stores/${state.storeId}`)), 35000); await withTimeout(deleteUser(user), 35000); localStorage.removeItem("almudeer_store_id"); closeModal({ forceAll: true }); document.getElementById("app-shell").classList.add("hidden"); document.getElementById("auth-screen").classList.remove("hidden"); showToast(t("deletedToast"), "info"); } catch (err) { showToast(formatErr(err, ui("أعد تسجيل الدخول ثم حاول", "Please re-authenticate and retry")), "error"); } finally { setLoading(false); } };
 
-function renderApp() {
+// ما بنعيد رسم جزء إلا إذا تغيّر فعلاً، حتى ما تنسكّر القوائم تحت إصبع المستخدم
+function paint(el, html, fromData) {
+  if (fromData && el._html === html) return;
+  const openMenu = el.querySelector('[id^="staff-menu-"]:not(.hidden)')?.id;
+  el._html = html; el.innerHTML = html;
+  if (openMenu) document.getElementById(openMenu)?.classList.remove("hidden");
+}
+// تحديثات البيانات القادمة من السيرفر تتجمع في رسمة وحدة
+let dataRenderTimer;
+function renderFromData() {
+  clearTimeout(dataRenderTimer);
+  dataRenderTimer = setTimeout(() => { if (state.profile) renderApp(true); }, 150);
+}
+
+function renderApp(fromData = false) {
   setStoreTimeZone(state.meta?.timezone || DEFAULT_STORE_TIMEZONE);
   const ownerStore = isStoreOwner(), mgrMode = hasManagerAccess(), canManageInv = can("canManageInventory"), canViewInv = hasInventoryAccess(), canViewTimesheets = can("canViewTimesheets"), canManageStaff = can("canManageStaff"), canViewPayroll = can("canViewPayroll"), canViewLogs = can("canViewLogs"), canManageCfg = can("canManageSettings");
   document.getElementById("header-store-name").textContent = state.meta?.storeName || state.storeId;
@@ -442,22 +456,24 @@ function renderApp() {
         { id: "leaves", label: ui("إجازاتي", "Leaves"), icon: "calendar-off" },
         { id: "tasks", label: t("navTasks"), icon: "check-square" }
       ];
-  document.getElementById("bottom-nav-items").innerHTML = navItems.map(n => `<button type="button" onclick="switchTab('${n.id}')" class="flex flex-col items-center gap-0.5 py-1.5 px-3 rounded-2xl text-[11px] font-bold transition ${state.activeTab === n.id ? "text-indigo-600 bg-indigo-50" : "text-slate-500"}"><i data-lucide="${n.icon}" class="w-4 h-4"></i><span>${n.label}</span></button>`).join("");
+  paint(document.getElementById("bottom-nav-items"), navItems.map(n => `<button type="button" onclick="switchTab('${n.id}')" class="flex flex-col items-center gap-0.5 py-1.5 px-3 rounded-2xl text-[11px] font-bold transition ${state.activeTab === n.id ? "text-indigo-600 bg-indigo-50" : "text-slate-500"}"><i data-lucide="${n.icon}" class="w-4 h-4"></i><span>${n.label}</span></button>`).join(""), fromData);
   const main = document.getElementById("main-content");
-  if (state.activeTab === "overview") main.innerHTML = mgrMode ? renderOwnerOverview() : attendanceMod.renderEmployeeShiftTab();
-  else if (state.activeTab === "inventory") main.innerHTML = canViewInv ? inventoryMod.renderInventorySection(canManageInv) : attendanceMod.renderEmployeeShiftTab();
-  else if (state.activeTab === "timesheets") main.innerHTML = canViewTimesheets ? attendanceMod.renderTimesheetsTabOwner() : attendanceMod.renderEmployeeShiftTab();
-  else if (state.activeTab === "staff") main.innerHTML = (canManageStaff || canViewPayroll) ? renderStaffAndTasksOwner() : attendanceMod.renderEmployeeShiftTab();
-  else if (state.activeTab === "logs") main.innerHTML = canViewLogs ? renderLogsSection() : attendanceMod.renderEmployeeShiftTab();
-  else if (state.activeTab === "subscriptions") main.innerHTML = ownerStore ? billingUiMod.renderSubscriptionsSection() : attendanceMod.renderEmployeeShiftTab();
-  else if (state.activeTab === "settings") main.innerHTML = renderSettingsSection(canManageCfg);
-  else if (state.activeTab === "shift") main.innerHTML = ownerStore ? renderOwnerOverview() : attendanceMod.renderEmployeeShiftTab();
-  else if (state.activeTab === "leaves") main.innerHTML = ownerStore ? renderOwnerOverview() : attendanceMod.renderEmployeeLeavesTab();
-  else if (state.activeTab === "tasks") main.innerHTML = `<div id="tasks-host">${tasksLeaveMod.renderTasksSection(mgrMode)}</div>`;
+  let html;
+  if (state.activeTab === "overview") html = mgrMode ? renderOwnerOverview() : attendanceMod.renderEmployeeShiftTab();
+  else if (state.activeTab === "inventory") html = canViewInv ? inventoryMod.renderInventorySection(canManageInv) : attendanceMod.renderEmployeeShiftTab();
+  else if (state.activeTab === "timesheets") html = canViewTimesheets ? attendanceMod.renderTimesheetsTabOwner() : attendanceMod.renderEmployeeShiftTab();
+  else if (state.activeTab === "staff") html = (canManageStaff || canViewPayroll) ? renderStaffAndTasksOwner() : attendanceMod.renderEmployeeShiftTab();
+  else if (state.activeTab === "logs") html = canViewLogs ? renderLogsSection() : attendanceMod.renderEmployeeShiftTab();
+  else if (state.activeTab === "subscriptions") html = ownerStore ? billingUiMod.renderSubscriptionsSection() : attendanceMod.renderEmployeeShiftTab();
+  else if (state.activeTab === "settings") html = renderSettingsSection(canManageCfg);
+  else if (state.activeTab === "shift") html = ownerStore ? renderOwnerOverview() : attendanceMod.renderEmployeeShiftTab();
+  else if (state.activeTab === "leaves") html = ownerStore ? renderOwnerOverview() : attendanceMod.renderEmployeeLeavesTab();
+  else if (state.activeTab === "tasks") html = `<div id="tasks-host">${tasksLeaveMod.renderTasksSection(mgrMode)}</div>`;
+  if (html !== undefined) paint(main, html, fromData);
   const strip = document.getElementById("last-7-days-strip"); if (strip && shiftStripScrollLeft > 0) strip.scrollLeft = shiftStripScrollLeft;
   lucide.createIcons();
 }
-window.renderApp = renderApp;
+window.renderApp = () => renderApp();
 
 setInterval(() => { if (!state.profile || isStoreOwner()) return; if (state.activeTab === "shift" && Date.now() > shiftUserInteractingUntil) attendanceMod.syncShiftTimerOnly(); }, 1000);
 populateCurrencies(); setLanguage(state.lang);
