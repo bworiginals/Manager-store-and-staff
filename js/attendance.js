@@ -204,6 +204,25 @@ export function getDayStartEndMs(dateKey, timeZone = ACTIVE_TIMEZONE) {
   const end = zonedWallTimeToMs(y || 1970, m || 1, d || 1, 23, 59, 59, 999, timeZone);
   return { start, end };
 }
+// أي وردية أطول من هيك ما بتنحسب إلا بعد موافقة المدير (غالباً نسي يطفي)
+export const MAX_SHIFT_HOURS = 16;
+export function findLongShifts(att = {}, now = Date.now()) {
+  const all = Object.entries(att.entries || {}).map(([id, v]) => ({ id, ...v, ts: Number(v.ts || 0) })).filter(e => e.ts > 0).sort((a, b) => a.ts - b.ts);
+  const found = [];
+  let shift = null;
+  const close = (outEntry) => {
+    const end = outEntry ? outEntry.ts : null;
+    if (((end ?? now) - shift.start) > MAX_SHIFT_HOURS * 3600000 && !outEntry?.longApproved) found.push({ start: shift.start, end, outId: outEntry?.id || null, ids: shift.ids });
+    shift = null;
+  };
+  for (const e of all) {
+    if (!shift) { if (e.type === "in") shift = { start: e.ts, ids: [e.id] }; continue; }
+    shift.ids.push(e.id);
+    if (e.type === "out") close(e);
+  }
+  if (shift) close(null);
+  return found;
+}
 export function getEffectiveEntriesForDate(att = {}, dateKey, timeZone = ACTIVE_TIMEZONE) {
   const { start, end } = getDayStartEndMs(dateKey, timeZone);
   const all = Object.entries(att.entries || {})
@@ -214,6 +233,8 @@ export function getEffectiveEntriesForDate(att = {}, dateKey, timeZone = ACTIVE_
   let carryStatus = "off";
   let carrySource = null;
   const dayEntries = [];
+  const heldIds = new Set(findLongShifts(att).flatMap(x => x.ids));
+  for (const e of all) if (heldIds.has(e.id)) e.held = true;
 
   for (const e of all) {
     if (e.ts < start) {
@@ -250,7 +271,8 @@ export function getEffectiveEntriesForDate(att = {}, dateKey, timeZone = ACTIVE_
           });
         }
       }
-    } else if (dateKey === getDateKeyFromTs(Date.now(), timeZone)) {
+    } else if (dateKey === getDateKeyFromTs(Date.now(), timeZone) || (start < Date.now() && all.some(e => e.ts > end))) {
+      // يوم كامل داخل وردية ممتدة: ما فيه ولا حركة بس الدوام شغال
       dayEntries.push({
         id: `midnight_in_${dateKey}`,
         type: "in",
@@ -259,6 +281,7 @@ export function getEffectiveEntriesForDate(att = {}, dateKey, timeZone = ACTIVE_
         note: "carry_from_prev_day",
         synthetic: true
       });
+      if (carryStatus === "break") dayEntries.push({ id: `midnight_break_${dateKey}`, type: "break", ts: start + 1, location: carrySource?.location || "", note: "carry_break_from_prev_day", synthetic: true });
     }
   }
 
@@ -278,54 +301,56 @@ export function getEffectiveEntriesForDate(att = {}, dateKey, timeZone = ACTIVE_
     }
   }
 
+  if (carrySource?.held) for (const e of dayEntries) if (e.synthetic) e.held = true;
   return dayEntries;
 }
 export function computeDaySummary(entries = [], refDateKey = null, timeZone = ACTIVE_TIMEZONE) {
   const sorted = [...entries].sort((a, b) => Number(a.ts) - Number(b.ts));
-  let grossWorkedSec = 0, breakSec = 0, workStart = null, breakStart = null, status = "off";
+  let grossWorkedSec = 0, breakSec = 0, workStart = null, breakStart = null, status = "off", workHeld = false, breakHeld = false;
   const breaksList = [];
   for (const e of sorted) {
     if (e.type === "in") {
-      if (breakStart !== null) { breakSec += Math.max(0, Math.floor((e.ts - breakStart) / 1000)); breaksList[breaksList.length - 1].end = e.ts; breakStart = null; }
-      workStart = e.ts; status = "working";
+      if (breakStart !== null) { breakSec += breakHeld ? 0 : Math.max(0, Math.floor((e.ts - breakStart) / 1000)); breaksList[breaksList.length - 1].end = e.ts; breakStart = null; }
+      workStart = e.ts; workHeld = e.held; status = "working";
     } else if (e.type === "break") {
-      if (workStart !== null) { grossWorkedSec += Math.max(0, Math.floor((e.ts - workStart) / 1000)); workStart = null; }
-      breakStart = e.ts; breaksList.push({ start: e.ts, end: null }); status = "break";
+      if (workStart !== null) { grossWorkedSec += workHeld ? 0 : Math.max(0, Math.floor((e.ts - workStart) / 1000)); workStart = null; }
+      breakStart = e.ts; breakHeld = e.held; breaksList.push({ start: e.ts, end: null }); status = "break";
     } else if (e.type === "out") {
-      if (workStart !== null) { grossWorkedSec += Math.max(0, Math.floor((e.ts - workStart) / 1000)); workStart = null; }
-      if (breakStart !== null) { breakSec += Math.max(0, Math.floor((e.ts - breakStart) / 1000)); breaksList[breaksList.length - 1].end = e.ts; breakStart = null; }
+      if (workStart !== null) { grossWorkedSec += workHeld ? 0 : Math.max(0, Math.floor((e.ts - workStart) / 1000)); workStart = null; }
+      if (breakStart !== null) { breakSec += breakHeld ? 0 : Math.max(0, Math.floor((e.ts - breakStart) / 1000)); breaksList[breaksList.length - 1].end = e.ts; breakStart = null; }
       status = "off";
     }
   }
   const now = Date.now();
   const targetKey = refDateKey || (sorted[0] ? getDateKeyFromTs(sorted[0].ts, timeZone) : getDateKeyFromTs(now, timeZone));
   if (targetKey === getDateKeyFromTs(now, timeZone)) {
-    if (workStart !== null && now > workStart) grossWorkedSec += Math.floor((now - workStart) / 1000);
-    if (breakStart !== null && now > breakStart) breakSec += Math.floor((now - breakStart) / 1000);
+    if (workStart !== null && now > workStart) grossWorkedSec += workHeld ? 0 : Math.floor((now - workStart) / 1000);
+    if (breakStart !== null && now > breakStart) breakSec += breakHeld ? 0 : Math.floor((now - breakStart) / 1000);
   }
   const realEntries = sorted.filter(e => !e.synthetic);
   const firstInEntry =
     realEntries.find(e => e.type === "in") ||
-    realEntries[0] ||
-    sorted.find(e => e.type === "in") ||
-    sorted[0] ||
+    // يوم مكمّل من امبارح: ما في دخول حقيقي، فما بنحسب تأخير
+    (sorted.some(e => e.note === "carry_from_prev_day") ? null : realEntries[0] || sorted.find(e => e.type === "in") || sorted[0]) ||
     null;
   const realOuts = realEntries.filter(e => e.type === "out");
   const allOuts = sorted.filter(e => e.type === "out");
   const lastOutEntry = realOuts.length ? realOuts[realOuts.length - 1] : (allOuts.length ? allOuts[allOuts.length - 1] : null);
-  return { entries: sorted, firstIn: firstInEntry?.ts || null, lastOut: lastOutEntry?.ts || null, grossWorkedSec, breakSec, netWorkedSec: grossWorkedSec, workedSec: grossWorkedSec, breaksList, status, breakStart };
+  return { entries: sorted, firstIn: firstInEntry?.ts || null, lastOut: lastOutEntry?.ts || null, grossWorkedSec, breakSec, netWorkedSec: grossWorkedSec, workedSec: grossWorkedSec, breaksList, status, breakStart, held: sorted.some(e => e.held) };
 }
 export function computeTimesheetSummary(att = {}) {
   const entries = Object.entries(att.entries || {}).map(([id, v]) => ({ id, ...v, ts: Number(v.ts || 0) })).sort((a, b) => a.ts - b.ts);
-  let grossWorkedSec = 0, breakSec = 0, workStart = null, breakStart = null, status = "off";
+  let grossWorkedSec = 0, breakSec = 0, workStart = null, breakStart = null, status = "off", workHeld = false, breakHeld = false;
+  const heldIds = new Set(findLongShifts(att).flatMap(x => x.ids));
+  for (const e of entries) if (heldIds.has(e.id)) e.held = true;
   for (const e of entries) {
-    if (e.type === "in") { if (breakStart !== null) { breakSec += Math.max(0, Math.floor((e.ts - breakStart) / 1000)); breakStart = null; } workStart = e.ts; status = "working"; }
-    else if (e.type === "break") { if (workStart !== null) { grossWorkedSec += Math.max(0, Math.floor((e.ts - workStart) / 1000)); workStart = null; } breakStart = e.ts; status = "break"; }
-    else if (e.type === "out") { if (workStart !== null) { grossWorkedSec += Math.max(0, Math.floor((e.ts - workStart) / 1000)); workStart = null; } if (breakStart !== null) { breakSec += Math.max(0, Math.floor((e.ts - breakStart) / 1000)); breakStart = null; } status = "off"; }
+    if (e.type === "in") { if (breakStart !== null) { breakSec += breakHeld ? 0 : Math.max(0, Math.floor((e.ts - breakStart) / 1000)); breakStart = null; } workStart = e.ts; workHeld = e.held; status = "working"; }
+    else if (e.type === "break") { if (workStart !== null) { grossWorkedSec += workHeld ? 0 : Math.max(0, Math.floor((e.ts - workStart) / 1000)); workStart = null; } breakStart = e.ts; breakHeld = e.held; status = "break"; }
+    else if (e.type === "out") { if (workStart !== null) { grossWorkedSec += workHeld ? 0 : Math.max(0, Math.floor((e.ts - workStart) / 1000)); workStart = null; } if (breakStart !== null) { breakSec += breakHeld ? 0 : Math.max(0, Math.floor((e.ts - breakStart) / 1000)); breakStart = null; } status = "off"; }
   }
   const now = Date.now();
-  if (workStart !== null && now > workStart) grossWorkedSec += Math.floor((now - workStart) / 1000);
-  if (breakStart !== null && now > breakStart) breakSec += Math.floor((now - breakStart) / 1000);
+  if (workStart !== null && now > workStart) grossWorkedSec += workHeld ? 0 : Math.floor((now - workStart) / 1000);
+  if (breakStart !== null && now > breakStart) breakSec += breakHeld ? 0 : Math.floor((now - breakStart) / 1000);
   const firstInEntry = entries.find(e => e.type === "in") || entries[0] || null;
   const outEntries = entries.filter(e => e.type === "out");
   const lastOutEntry = outEntries.length ? outEntries[outEntries.length - 1] : null;
@@ -558,6 +583,9 @@ export function buildPayrollDaysBreakdown(member, att = {}, startStr, endStr, ov
           deductionReason = `خصم مغادرة مبكرة (${(rawEarlyDays * 100).toFixed(0)}%)`;
         }
       }
+    } else if (sum.held) {
+      status = "held";
+      deductionReason = `دوام أطول من ${MAX_SHIFT_HOURS} ساعة بانتظار الموافقة`;
     } else if (isOff) {
       status = "off";
       if (!payOffDays && remainingLeave <= 0) {
@@ -624,7 +652,6 @@ export function calcMemberPayrollForRange(member, att = {}, startMs, endMs, over
     if (workStart !== null && capNow > workStart) grossSec += Math.floor((capNow - workStart) / 1000);
     if (breakStart !== null && capNow > breakStart) breakSec += Math.floor((capNow - breakStart) / 1000);
   }
-  const workedHours = grossSec / 3600;
   const offDaysSet = new Set(getEffectiveOffDays(member, options.storeMeta || {}));
   const stats = countDaysBreakdown(rangeStart, rangeEnd, offDaysSet, tz);
   const payOffDays = typeof options.payOffDays === "boolean" ? options.payOffDays : (member?.payOffDays !== false);
@@ -642,6 +669,10 @@ export function calcMemberPayrollForRange(member, att = {}, startMs, endMs, over
     overtimeMult,
     { ...options, payOffDays, dailyStandardHours: dailyCapHours, payrollSchedule: schedule }
   );
+  // المجموع من تفصيل الأيام: بيشمل الأيام الكاملة داخل وردية ممتدة، وبيستثني الوردية المعلّقة
+  grossSec = daysBreakdown.reduce((n, d) => n + d.netWorkedSec, 0);
+  breakSec = daysBreakdown.reduce((n, d) => n + d.breakSec, 0);
+  const workedHours = grossSec / 3600;
   const breakdownPresentDays = daysBreakdown.filter(d => d.status === "present").length;
   const breakdownOffDays = daysBreakdown.filter(d => d.status === "off" || d.status === "off_unpaid").length;
   const breakdownLeaveDays = daysBreakdown.filter(d => d.status === "leave_covered").length;
@@ -650,7 +681,7 @@ export function calcMemberPayrollForRange(member, att = {}, startMs, endMs, over
   const earlyLeaveDeductDays = Number(daysBreakdown.reduce((acc, d) => acc + Number(d.earlyLeaveDeductDays || 0), 0).toFixed(4));
   const totalDeductibleDays = breakdownAbsentDays + breakdownUnpaidOffDays + earlyLeaveDeductDays;
 
-  const attendedDays = Object.keys(byDay).filter(dk => computeDaySummary(byDay[dk], dk, tz).grossWorkedSec > 0).length;
+  const attendedDays = breakdownPresentDays;
   const absentDays = breakdownAbsentDays;
 
   const leaveCfg = member?.leaveConfig || {};
@@ -662,9 +693,8 @@ export function calcMemberPayrollForRange(member, att = {}, startMs, endMs, over
   let regularHours = 0, overtimeHours = 0;
   if (workedHours > 0) {
     if (overtimeMode === "daily") {
-      for (const dk of Object.keys(byDay)) {
-        const daySec = computeDaySummary(byDay[dk], dk, tz).grossWorkedSec;
-        const dayH = daySec / 3600;
+      for (const d of daysBreakdown) {
+        const dayH = d.netWorkedSec / 3600;
         regularHours += Math.min(dayH, dailyCapHours);
         overtimeHours += Math.max(0, dayH - dailyCapHours);
       }
@@ -815,6 +845,21 @@ export function createAttendanceModule(ctx) {
     timerEl.textContent = snap.text;
     timerEl.className = `text-3xl font-extrabold font-mono ${snap.status === "break" ? "text-amber-600" : "text-slate-900"}`;
     if (modeEl) modeEl.textContent = snap.mode;
+  }
+
+  // تنبيه الوردية الأطول من الحد
+  function renderLongShiftAlerts(ownOnly = false) {
+    const me = state.profile?.uid, ar = isAr(), storeTz = tz();
+    const canSee = !ownOnly && (can("canViewTimesheets") || can("canEditAttendance"));
+    const people = canSee ? getScopedMembers() : [state.profile].filter(p => p && p.role !== "owner");
+    const rows = people.flatMap(m => findLongShifts(state.attendance?.[m.uid] || {}).map(x => ({ m, ...x })));
+    const fmt = ts => `${getDateKeyFromTs(ts, storeTz)} ${formatTimeAMPM(ts, storeTz)}`;
+    return rows.map(({ m, start, end, outId }) => {
+      const hours = Math.floor(((end ?? Date.now()) - start) / 3600000);
+      const safe = (m.name || "").replace(/'/g, "\\'");
+      const actions = canSee && can("canEditAttendance") && m.uid !== me ? `<div class="flex gap-2">${outId ? `<button type="button" onclick="approveLongShift('${m.uid}', '${outId}')" class="flex-1 py-2 rounded-xl bg-emerald-600 text-white font-extrabold">${ar ? "اعتمد الساعات" : "Approve"}</button>` : ""}<button type="button" onclick="openTimesheetFromCalendar('${getDateKeyFromTs(end ?? start, storeTz)}', '${m.uid}', '${safe}')" class="flex-1 py-2 rounded-xl bg-white border border-amber-300 font-extrabold">${ar ? "صحّح الوقت" : "Fix time"}</button></div>` : "";
+      return `<div class="p-3 rounded-2xl bg-amber-50 border border-amber-300 text-xs text-amber-900 space-y-2"><p class="font-extrabold">⚠️ ${canSee ? `${m.name}: ` : ""}${ar ? `دوام ${hours} ساعة، يمكن نسي يطفي` : `${hours}h shift, forgot to clock out?`}</p><p dir="ltr" class="font-mono text-[11px] text-end">${fmt(start)} → ${end ? fmt(end) : "…"}</p><p class="text-[11px]">${ar ? "ما بينحسب لحد ما المدير يعتمده أو يصحّح الوقت." : "Not counted until a manager approves or fixes it."}</p>${actions}</div>`;
+    }).join("");
   }
 
   function renderEmployeeShiftTab() {
@@ -1169,6 +1214,18 @@ export function createAttendanceModule(ctx) {
         </div>
       `);
     };
+    window.approveLongShift = async function(uid, outId) {
+      if (!can("canEditAttendance") || !isMemberInMyBranch(state.members?.[uid])) return showToast(t("noPermission"), "error");
+      const entry = state.attendance?.[uid]?.entries?.[outId];
+      if (!entry || !confirm(isAr() ? "تأكيد: نحسب كل ساعات هالدوام؟" : "Count all hours of this shift?")) return;
+      try {
+        setLoading(true);
+        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/attendance/${uid}/entries/${outId}`), { longApproved: true }));
+        entry.longApproved = true;
+        try { await writeAuditLog("long_shift_approve", state.members?.[uid]?.name || uid, outId); } catch (_) {}
+        showToast(t("savedToast"), "success"); renderApp();
+      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
+    };
     window.nudgeEntryDt = function(inputId, deltaMinutes) {
       const el = document.getElementById(inputId); if (!el) return;
       const base = deltaMinutes === 0 && !el.value ? Date.now() : (new Date(el.value).getTime() || Date.now());
@@ -1315,7 +1372,7 @@ export function createAttendanceModule(ctx) {
           ? `${formatHM(d.netWorkedSec)} -${(d.earlyLeaveDeductDays * 100).toFixed(0)}%`
           : d.netWorkedSec > 0
             ? formatHM(d.netWorkedSec)
-            : isDed ? (ar ? "خصم" : "Ded") : d.status === "leave_covered" ? (ar ? "إجازة" : "Leave") : d.status === "off" ? (ar ? "عطلة" : "Off") : "—";
+            : d.status === "held" ? (ar ? "معلّق" : "Held") : isDed ? (ar ? "خصم" : "Ded") : d.status === "leave_covered" ? (ar ? "إجازة" : "Leave") : d.status === "off" ? (ar ? "عطلة" : "Off") : "—";
         const titleTxt = `${d.dateKey} • ${formatTimeAMPM(d.firstIn, storeTz)} → ${formatTimeAMPM(d.lastOut, storeTz)}${d.deductionReason ? " • " + d.deductionReason : ""}`;
         return `<button type="button" title="${titleTxt}" onclick="openTimesheetFromCalendar('${d.dateKey}', '${uid}', '${safeName}');" class="h-14 rounded-xl border p-1 flex flex-col items-center justify-between transition hover:ring-2 hover:ring-indigo-400 ${cls}">
           <span class="text-[11px] font-extrabold font-mono">${dayNum}</span>
@@ -1477,5 +1534,5 @@ export function createAttendanceModule(ctx) {
     };
   }
 
-  return { getShiftTimerSnapshot, syncShiftTimerOnly, renderEmployeeShiftTab, renderEmployeeLeavesTab, renderTimesheetsBoardOwner, renderTimesheetsTabOwner, registerWindowHandlers };
+  return { renderLongShiftAlerts, getShiftTimerSnapshot, syncShiftTimerOnly, renderEmployeeShiftTab, renderEmployeeLeavesTab, renderTimesheetsBoardOwner, renderTimesheetsTabOwner, registerWindowHandlers };
 }
