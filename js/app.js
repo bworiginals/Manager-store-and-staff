@@ -349,7 +349,7 @@ async function bootWorkspace(uid, storeId) {
   else {
     const myAttRef = ref(db, `commercial_stores/${storeId}/attendance/${uid}`);
     onValue(myAttRef, snap => {
-      const prev = state.attendance?.[uid] || {}, nextVal = snap.val() || {}, mergedEntries = nextVal.entries || prev.entries || {}, nextAtt = { ...prev, ...nextVal, entries: mergedEntries };
+      const prev = state.attendance?.[uid] || {}, nextVal = snap.val() || {}, mergedEntries = snap.exists() ? (nextVal.entries || {}) : {}, nextAtt = { ...prev, ...nextVal, entries: mergedEntries };
       const statusChanged = prev.status !== nextAtt.status, countChanged = Object.keys(prev.entries || {}).length !== Object.keys(mergedEntries).length;
       state.attendance = { ...state.attendance, [uid]: nextAtt };
       saveFullCache();
