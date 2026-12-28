@@ -1097,122 +1097,145 @@ export function createAttendanceModule(ctx) {
       const daySum = computeDaySummary(dayEntries, dateKey, storeTz), punct = evaluatePunctuality(member, daySum.firstIn, dateKey, t, storeTz);
       openModal(`${dateKey}${displayName ? " — " + displayName : ""}`, `<div class="space-y-3 text-xs">${punct.status !== "none" ? `<div class="p-2.5 rounded-xl ${punct.status === "late" ? "bg-rose-50 text-rose-700 border border-rose-200" : "bg-emerald-50 text-emerald-700 border border-emerald-200"} font-bold">${t("shiftLabel")} (${member.shiftStart || "09:00"}): ${punct.label}</div>` : ""}<div class="grid grid-cols-2 gap-2.5 font-mono"><div class="p-3 rounded-2xl bg-slate-50 border border-slate-100"><span class="text-slate-400 block text-[11px]">${t("firstInLabel")}</span><b>${formatTimeAMPM(daySum.firstIn, storeTz)}</b></div><div class="p-3 rounded-2xl bg-slate-50 border border-slate-100"><span class="text-slate-400 block text-[11px]">${t("lastOutLabel")}</span><b>${formatTimeAMPM(daySum.lastOut, storeTz)}</b></div><div class="p-3 rounded-2xl bg-indigo-50/70 border border-indigo-100"><span class="text-indigo-700 block text-[11px]">${t("grossLabel")}</span><b class="text-indigo-900">${formatHMS(daySum.grossWorkedSec)}</b></div><div class="p-3 rounded-2xl bg-amber-50/70 border border-amber-100"><span class="text-amber-700 block text-[11px]">${t("breaksLabel")}</span><b class="text-amber-900">${formatHMS(daySum.breakSec)}</b></div><div class="col-span-2 p-3 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-between"><span class="text-emerald-800 font-bold">${t("totalLabel")}</span><b class="text-emerald-900 text-sm">${formatHMS(daySum.netWorkedSec)}</b></div></div><div class="space-y-1.5"><p class="font-extrabold text-slate-800">${t("breaksLabel")}</p>${daySum.breaksList.length === 0 ? `<p class="text-slate-400 text-[11px]">${t("noData")}</p>` : daySum.breaksList.map(b => `<div class="p-2.5 rounded-xl bg-amber-50/50 border border-amber-100 font-mono flex justify-between"><span>${formatTimeAMPM(b.start, storeTz)}</span><span>→</span><span>${b.end ? formatTimeAMPM(b.end, storeTz) : t("ongoingLabel")}</span></div>`).join("")}</div><div class="space-y-1.5"><p class="font-extrabold text-slate-800">${t("timeEntriesTitle")} (${visibleEntries.length})</p>${visibleEntries.length === 0 ? `<p class="text-slate-400 text-[11px]">${t("noData")}</p>` : [...visibleEntries].reverse().map(e => `<div class="p-2.5 rounded-xl bg-slate-50 border border-slate-100 flex justify-between items-center"><span class="font-mono font-bold">${formatTimeAMPM(e.ts, storeTz)}</span><span class="px-2 py-0.5 rounded-full bg-white border text-[10px] font-bold">${e.type.toUpperCase()}${e.earlyLeave ? " • " + t("earlyLeaveTag") : ""}</span></div>`).join("")}</div></div>`);
     };
+    // ===== محرر اليوم: لكل دوام «دخول» و«بريك» و«خروج» وزر حفظ واحد =====
+    function groupShifts(att = {}) {
+      const all = Object.entries(att.entries || {}).map(([id, v]) => ({ ...v, id, ts: Number(v.ts || 0) })).filter(e => e.ts > 0).sort((a, b) => a.ts - b.ts);
+      const shifts = [], extras = [];
+      let s = null, br = null;
+      for (const e of all) {
+        if (!s) { if (e.type === "in") shifts.push(s = { in: e, out: null, breaks: [] }); else extras.push(e); continue; }
+        if (e.type === "out") { s.out = e; s = br = null; }
+        else if (e.type === "break" && !br) s.breaks.push(br = { start: e, end: null });
+        else if (e.type === "in" && br) { br.end = e; br = null; }
+        else extras.push(e);
+      }
+      return { shifts, extras };
+    }
+    const dtInput = (cls, ts, orig, canEdit) => `<input type="datetime-local" class="${cls} block w-full min-w-0 px-3 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-mono" style="-webkit-appearance:none;appearance:none;min-height:44px" dir="ltr" value="${ts ? toDatetimeLocalValue(ts, tz()) : ""}" data-id="${orig?.id || ""}" data-orig="${orig ? toDatetimeLocalValue(orig.ts, tz()) : ""}" ${canEdit ? "" : "disabled"} />`;
+    const breakRowHtml = (br, canEdit) => `<div class="sh-break p-2.5 rounded-xl bg-amber-50 space-y-1.5"><div class="flex items-center justify-between"><b class="text-amber-800">☕ ${isAr() ? "بريك" : "Break"}</b>${canEdit ? `<button type="button" onclick="this.closest('.sh-break').remove()" class="text-rose-600 font-bold">${isAr() ? "حذف" : "Remove"}</button>` : ""}</div><span class="block text-slate-500">${isAr() ? "من" : "From"}</span>${dtInput("br-start", br?.start?.ts, br?.start, canEdit)}<span class="block text-slate-500">${isAr() ? "إلى" : "To"}</span>${dtInput("br-end", br?.end?.ts, br?.end, canEdit)}</div>`;
+    function shiftCardHtml(sh, canEdit) {
+      const ar = isAr(), end = sh?.out?.ts ?? Date.now();
+      const sec = sh ? Math.max(0, Math.floor((end - sh.in.ts) / 1000) - sh.breaks.reduce((n, b) => n + Math.floor(((b.end?.ts ?? end) - b.start.ts) / 1000), 0)) : 0;
+      const ids = sh ? [sh.in, sh.out, ...sh.breaks.flatMap(b => [b.start, b.end])].filter(Boolean).map(e => e.id).join(",") : "";
+      return `<div class="sh-card p-3 rounded-2xl border border-slate-200 bg-slate-50 space-y-2" data-ids="${ids}">
+        <div class="flex items-center justify-between"><b class="text-sm">${sh ? formatHM(sec) : (ar ? "دوام جديد" : "New shift")}</b>${canEdit ? `<button type="button" onclick="removeShiftCard(this)" class="text-rose-600 font-bold">${ar ? "حذف الدوام" : "Delete shift"}</button>` : ""}</div>
+        <span class="block font-bold text-emerald-700">${ar ? "دخول" : "Clock in"}</span>${dtInput("sh-in", sh?.in?.ts, sh?.in, canEdit)}
+        <div class="sh-breaks space-y-2">${(sh?.breaks || []).map(b => breakRowHtml(b, canEdit)).join("")}</div>
+        ${canEdit ? `<button type="button" onclick="addBreakRow(this)" class="text-amber-700 font-bold">+ ${ar ? "بريك" : "Break"}</button>` : ""}
+        <span class="block font-bold text-slate-700">${ar ? "خروج" : "Clock out"}${sh && !sh.out ? ` <span class="text-amber-600">(${ar ? "لسا ما طلع" : "still in"})</span>` : ""}</span>${dtInput("sh-out", sh?.out?.ts, sh?.out, canEdit)}
+      </div>`;
+    }
+    window.addBreakRow = btn => btn.closest(".sh-card").querySelector(".sh-breaks").insertAdjacentHTML("beforeend", breakRowHtml(null, true));
+    window.addShiftCard = () => {
+      const box = document.getElementById("day-shifts");
+      box.insertAdjacentHTML("beforeend", shiftCardHtml(null, true));
+    };
+    window.removeShiftCard = btn => {
+      const card = btn.closest(".sh-card");
+      card.classList.add("hidden"); card.dataset.deleted = "1";
+    };
+    window.shiftEditorDay = (uid, name, delta) => {
+      const d = new Date(`${state.selectedShiftDate}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + delta);
+      state.selectedShiftDate = d.toISOString().slice(0, 10);
+      window.openTimesheetModal(uid, name);
+    };
     window.openTimesheetModal = function(uid, memberName = "") {
       if (state.members?.[uid]?.role === "owner") return;
       if (uid !== state.profile?.uid && state.members?.[uid] && !isMemberInMyBranch(state.members[uid])) {
         return showToast(t("noPermission"), "error");
       }
-      const storeTz = tz();
-      const canEdit = can("canEditAttendance");
-      const canPayroll = can("canViewPayroll");
+      const storeTz = tz(), ar = isAr();
+      const canEdit = can("canEditAttendance"), canPayroll = can("canViewPayroll");
       const member = state.members?.[uid] || state.profile || {};
       const displayName = memberName || member.name || "";
-      const initial = (displayName || "?").trim().charAt(0).toUpperCase();
       const safeName = displayName.replace(/'/g, "\\'");
-
       const att = state.attendance[uid] || {};
-      const activeDate = state.selectedShiftDate || getDateKeyFromTs(Date.now(), storeTz);
-      const dayEntries = getEffectiveEntriesForDate(att, activeDate, storeTz);
-      const sum = computeDaySummary(dayEntries, activeDate, storeTz);
-      const regularSec = Math.min(sum.netWorkedSec, 8 * 3600);
-      const overtimeSec = Math.max(0, sum.netWorkedSec - 8 * 3600);
-
-      const entriesWithDuration = dayEntries
-        .map((e, idx) => {
-          const next = dayEntries[idx + 1];
-          let durationSec = 0;
-          if (e.type === "in" && next) durationSec = Math.max(0, Math.floor((next.ts - e.ts) / 1000));
-          else if (e.type === "in" && !next && activeDate === getDateKeyFromTs(Date.now(), storeTz)) {
-            durationSec = Math.max(0, Math.floor((Date.now() - e.ts) / 1000));
-          }
-          return { ...e, durationSec };
-        })
-        .filter(e => !e.synthetic)
-        .reverse();
-
-      const backToCalendarBtn = lastCalendarContext
-        ? `<button type="button" onclick="openFullShiftCalendarModal('${lastCalendarContext.monthKey}', ${lastCalendarContext.uid ? `'${lastCalendarContext.uid}'` : "null"})" class="px-2.5 py-1.5 rounded-xl bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-[11px] font-extrabold flex items-center gap-1"><i data-lucide="arrow-right" class="w-3.5 h-3.5"></i><span>${isAr() ? "الرزنامة" : "Calendar"}</span></button>`
-        : "";
-
-      const headerActions = `
-        <div class="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
-          ${backToCalendarBtn}
-          ${canPayroll ? `<button type="button" onclick="openStaffSalaryCalcModal('${uid}', '${safeName}')" class="p-2 rounded-xl bg-indigo-50 text-indigo-700 hover:bg-indigo-100" title="${t("salaryBtn")}"><i data-lucide="calculator" class="w-4 h-4"></i></button>` : ""}
-          <button type="button" onclick="openFullShiftCalendarModal('${state.timesheetMonth}', '${uid}')" class="p-2 rounded-xl bg-slate-100 text-slate-700 hover:bg-slate-200" title="${t("calendarLabel")}"><i data-lucide="calendar-days" class="w-4 h-4"></i></button>
-          ${canPayroll ? `<button type="button" onclick="openExportSingleStaffPayrollModal('${uid}', '${safeName}')" class="p-2 rounded-xl bg-emerald-50 text-emerald-700 hover:bg-emerald-100" title="CSV"><i data-lucide="download" class="w-4 h-4"></i></button>` : ""}
-          ${canEdit ? `<button type="button" onclick="openAddEntryModal('${uid}', '${safeName}')" class="p-2 rounded-xl bg-slate-900 text-white hover:bg-slate-800" title="${t("addEntryBtn")}"><i data-lucide="plus" class="w-4 h-4"></i></button>` : ""}
-        </div>`;
-
-      const entriesRowsHtml = entriesWithDuration.length === 0
-        ? `<p class="text-xs text-slate-400 text-center py-6">${t("noData")}</p>`
-        : entriesWithDuration.map(e => {
-            const dotColor = e.type === "in" ? "bg-emerald-500" : e.type === "break" ? "bg-amber-400" : "bg-slate-400";
-            const isManual = Boolean(e.editedBy);
-            const hasLocation = Boolean(e.location);
-            return `
-              <button type="button" ${canEdit ? `onclick="openEditEntryModal('${uid}', '${e.id}', '${safeName}')"` : "disabled"} class="w-full py-3.5 px-1 flex items-center justify-between gap-3 text-start hover:bg-slate-50 transition border-b border-slate-100 last:border-b-0">
-                <div class="flex items-center gap-3 min-w-0">
-                  <div class="relative shrink-0">
-                    <div class="w-10 h-10 rounded-full bg-slate-100 text-slate-400 font-bold text-sm flex items-center justify-center">${initial}</div>
-                    <span class="absolute bottom-0 end-0 w-3 h-3 rounded-full ${dotColor} border-2 border-white"></span>
-                  </div>
-                  <div class="min-w-0">
-                    <p class="text-sm font-semibold text-slate-900 font-mono leading-tight" dir="ltr">${formatTimeAMPM(e.ts, storeTz)}</p>
-                    ${e.durationSec > 0 ? `<p class="text-[11px] text-slate-400 font-mono mt-0.5" dir="ltr">${formatHM(e.durationSec)}</p>` : (e.earlyLeave ? `<p class="text-[10px] text-amber-600 font-bold mt-0.5">${t("earlyLeaveTag")}</p>` : "")}
-                  </div>
-                </div>
-                <div class="flex items-center gap-2 text-slate-400 shrink-0">
-                  <i data-lucide="smartphone" class="w-3.5 h-3.5"></i>
-                  ${e.type === "break" ? `<i data-lucide="coffee" class="w-3.5 h-3.5 text-rose-400"></i>` : ""}
-                  ${isManual ? `<span class="w-4 h-4 rounded border border-slate-300 text-[9px] font-bold flex items-center justify-center leading-none">M</span>` : ""}
-                  ${hasLocation ? `<i data-lucide="map-pin" class="w-3.5 h-3.5"></i>` : ""}
-                  ${canEdit ? `<i data-lucide="chevron-right" class="w-4 h-4 text-slate-300"></i>` : ""}
-                </div>
-              </button>`;
-          }).join("");
-
-      openModal(t("dailyTimesheetTitle"), `
-        <div class="space-y-5 text-start">
-          <div class="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
-            <div class="flex items-center gap-3 min-w-0">
-              <div class="w-12 h-12 rounded-full bg-slate-100 text-slate-400 font-bold text-lg flex items-center justify-center shrink-0">${initial}</div>
-              <div class="min-w-0">
-                <p class="text-base font-extrabold text-slate-900 truncate">${displayName}</p>
-                <p class="text-[11px] text-slate-400 font-mono">${activeDate}${member.jobTitle ? " • " + member.jobTitle : ""}</p>
-              </div>
-            </div>
-            ${headerActions}
-          </div>
-
-          <div class="space-y-3">
-            <h4 class="text-sm font-extrabold text-slate-900">Tracked Time</h4>
-            <div class="grid grid-cols-2 gap-y-4 gap-x-6 text-xs">
-              <div><span class="block text-slate-400 mb-0.5">${t("firstInLabel")}</span><b class="text-sm font-extrabold text-slate-900 font-mono" dir="ltr">${formatTimeAMPM(sum.firstIn, storeTz)}</b></div>
-              <div><span class="block text-slate-400 mb-0.5">${t("lastOutLabel")}</span><b class="text-sm font-extrabold text-slate-900 font-mono" dir="ltr">${formatTimeAMPM(sum.lastOut, storeTz)}</b></div>
-              <div><span class="block text-slate-400 mb-0.5">Rounded First in</span><b class="text-sm font-bold text-slate-400 font-mono">—</b></div>
-              <div><span class="block text-slate-400 mb-0.5">Rounded Last out</span><b class="text-sm font-bold text-slate-400 font-mono">—</b></div>
-              <div><span class="block text-slate-400 mb-0.5">${t("breaksLabel")}</span><b class="text-sm font-extrabold text-slate-900 font-mono" dir="ltr">${formatHM(sum.breakSec)}</b></div>
-              <div><span class="block text-slate-400 mb-0.5">${t("totalLabel")}</span><b class="text-sm font-extrabold text-slate-900 font-mono" dir="ltr">${formatHM(sum.netWorkedSec)}</b></div>
-            </div>
-          </div>
-
-          <div class="space-y-1 pt-2 border-t border-slate-100">
-            <div class="flex items-center justify-between pb-1">
-              <h4 class="text-sm font-extrabold text-slate-900">${t("timeEntriesTitle")}</h4>
-              <span class="text-[11px] font-mono text-slate-400">${entriesWithDuration.length}</span>
-            </div>
-            <div class="divide-y divide-slate-100">${entriesRowsHtml}</div>
-          </div>
-
-          <div class="space-y-3 pt-3 border-t border-slate-100">
-            <h4 class="text-sm font-extrabold text-slate-900">Payroll Hours</h4>
-            <div class="grid grid-cols-2 gap-6 text-xs">
-              <div><span class="block text-slate-400 mb-0.5">${t("regularHoursLabel")}</span><b class="text-sm font-extrabold text-slate-900 font-mono" dir="ltr">${formatHM(regularSec)}</b></div>
-              <div><span class="block text-slate-400 mb-0.5">${t("overtimeHoursLabel")}</span><b class="text-sm font-extrabold text-slate-900 font-mono" dir="ltr">${formatHM(overtimeSec)}</b></div>
-            </div>
-          </div>
+      const day = state.selectedShiftDate || (state.selectedShiftDate = getDateKeyFromTs(Date.now(), storeTz));
+      const { start, end } = getDayStartEndMs(day, storeTz);
+      const { shifts, extras } = groupShifts(att);
+      const mine = shifts.filter(s => s.in.ts <= end && (s.out?.ts ?? Date.now()) >= start);
+      const stray = extras.filter(e => e.ts >= start && e.ts <= end);
+      const sum = computeDaySummary(getEffectiveEntriesForDate(att, day, storeTz), day, storeTz);
+      const typeName = x => x === "in" ? (ar ? "دخول" : "In") : x === "out" ? (ar ? "خروج" : "Out") : x === "break" ? (ar ? "بريك" : "Break") : x;
+      openModal(`${displayName}`, `<div class="space-y-3 text-xs text-start">
+        <div class="flex items-center justify-between gap-2">
+          <button type="button" onclick="shiftEditorDay('${uid}', '${safeName}', -1)" class="px-3 py-2 rounded-xl bg-slate-100 font-bold">${ar ? "السابق" : "Prev"}</button>
+          <div class="text-center"><p class="font-mono font-extrabold text-sm" dir="ltr">${day}</p><p class="text-slate-500">${ar ? "المحسوب" : "Counted"}: <b class="font-mono" dir="ltr">${formatHM(sum.netWorkedSec)}</b>${sum.held ? ` <span class="text-amber-600 font-bold">${ar ? "(في دوام معلّق)" : "(held shift)"}</span>` : ""}</p></div>
+          <button type="button" onclick="shiftEditorDay('${uid}', '${safeName}', 1)" class="px-3 py-2 rounded-xl bg-slate-100 font-bold">${ar ? "التالي" : "Next"}</button>
         </div>
-      `);
+        <div class="flex gap-2">
+          <button type="button" onclick="openFullShiftCalendarModal('${day.slice(0, 7)}', '${uid}')" class="flex-1 py-2 rounded-xl bg-slate-100 font-bold">${t("calendarLabel")}</button>
+          ${canPayroll ? `<button type="button" onclick="openStaffSalaryCalcModal('${uid}', '${safeName}')" class="flex-1 py-2 rounded-xl bg-indigo-50 text-indigo-700 font-bold">${t("salaryBtn")}</button><button type="button" onclick="openExportSingleStaffPayrollModal('${uid}', '${safeName}')" class="flex-1 py-2 rounded-xl bg-emerald-50 text-emerald-700 font-bold">CSV</button>` : ""}
+        </div>
+        <div id="day-shifts" class="space-y-2">${mine.map(s => shiftCardHtml(s, canEdit)).join("") || `<p class="text-center text-slate-400 py-4">${ar ? "ما في دوام بهاد اليوم" : "No shift on this day"}</p>`}</div>
+        ${stray.length ? `<div class="p-3 rounded-2xl border border-rose-200 bg-rose-50 space-y-1.5"><b class="text-rose-700">${ar ? "حركات زايدة (مش محسوبة صح)" : "Stray entries"}</b>${stray.map(e => `<label class="flex items-center justify-between gap-2"><span>${typeName(e.type)} <span class="font-mono" dir="ltr">${formatTimeAMPM(e.ts, storeTz)}</span></span>${canEdit ? `<span class="text-rose-700 font-bold flex items-center gap-1">${ar ? "احذف" : "Delete"}<input type="checkbox" class="stray-del w-5 h-5" value="${e.id}" /></span>` : ""}</label>`).join("")}</div>` : ""}
+        ${canEdit ? `<button type="button" onclick="addShiftCard()" class="w-full py-2.5 rounded-xl border border-dashed border-slate-300 font-bold">+ ${ar ? "إضافة دوام" : "Add shift"}</button>
+        <button type="button" onclick="saveDayShifts('${uid}', '${safeName}')" class="w-full py-3.5 rounded-2xl bg-indigo-600 text-white font-extrabold text-sm">${t("saveBtn")}</button>` : ""}
+      </div>`);
+    };
+    window.saveDayShifts = async function(uid, memberName = "") {
+      if (!can("canEditAttendance")) return;
+      if (uid !== state.profile?.uid && state.members?.[uid] && !isMemberInMyBranch(state.members[uid])) return showToast(t("noPermission"), "error");
+      const ar = isAr(), storeTz = tz(), fail = m => showToast(m, "error");
+      const entries = { ...(state.attendance[uid]?.entries || {}) };
+      const remove = new Set(Array.from(document.querySelectorAll(".stray-del:checked")).map(c => c.value));
+      const touched = new Set(), spans = [], changed = [];
+      const read = (input, type) => {
+        if (!input?.value) return null;
+        const id = input.dataset.id, same = id && input.value === input.dataset.orig && entries[id];
+        const ts = same ? Number(entries[id].ts) : new Date(input.value).getTime();
+        const newId = id || `e_${ts}_${Math.random().toString(36).slice(2, 6)}`;
+        return { id: newId, type, ts, isNew: !same };
+      };
+      for (const card of document.querySelectorAll("#day-shifts .sh-card")) {
+        const ids = (card.dataset.ids || "").split(",").filter(Boolean);
+        if (card.dataset.deleted) { ids.forEach(i => remove.add(i)); continue; }
+        const inn = read(card.querySelector(".sh-in"), "in"), out = read(card.querySelector(".sh-out"), "out");
+        if (!inn) { if (!ids.length && !out) continue; return fail(ar ? "عبّي وقت الدخول" : "Clock-in time is required"); }
+        if (inn.ts > Date.now() + 60000 || (out && out.ts > Date.now() + 60000)) return fail(ar ? "ما بصير وقت بالمستقبل" : "Time cannot be in the future");
+        if (out && out.ts <= inn.ts) return fail(ar ? "الخروج لازم يكون بعد الدخول" : "Clock out must be after clock in");
+        const list = [inn];
+        let last = inn.ts;
+        const rows = Array.from(card.querySelectorAll(".sh-break")).map(r => ({ a: read(r.querySelector(".br-start"), "break"), b: read(r.querySelector(".br-end"), "in") })).filter(r => r.a || r.b).sort((x, y) => (x.a?.ts || 0) - (y.a?.ts || 0));
+        for (const { a, b } of rows) {
+          const bad = !a || a.ts <= last || (b && b.ts <= a.ts) || (out && (a.ts >= out.ts || (b && b.ts >= out.ts))) || (!b && out && a.isNew);
+          if (bad) return fail(ar ? "وقت البريك لازم يكون جوّا الدوام، وله بداية ونهاية" : "Break must be inside the shift with a start and end");
+          list.push(a); if (b) { list.push(b); last = b.ts; } else last = a.ts;
+        }
+        if (out) list.push(out);
+        spans.push([inn.ts, out ? out.ts : Date.now()]);
+        const keep = new Set(list.map(e => e.id));
+        ids.filter(i => !keep.has(i)).forEach(i => remove.add(i));
+        const edited = list.some(e => e.isNew) || ids.some(i => !keep.has(i));
+        for (const e of list) {
+          touched.add(e.id);
+          if (e.isNew) {
+            entries[e.id] = { ...(entries[e.id] || { id: e.id, location: state.meta?.storeName || "", note: "" }), type: e.type, ts: e.ts, editedBy: state.profile.name };
+            delete entries[e.id].longApproved;
+            changed.push(e);
+          }
+        }
+        // دوام أطول من الحد: المدير هو اللي بيقرر ينحسب ولا لأ
+        const hours = ((out ? out.ts : Date.now()) - inn.ts) / 3600000;
+        if (out && edited && hours > MAX_SHIFT_HOURS) {
+          const ok = confirm(ar ? `هاد الدوام ${Math.floor(hours)} ساعة. نحسبه كامل؟` : `This shift is ${Math.floor(hours)} hours. Count all of it?`);
+          entries[out.id] = { ...entries[out.id], longApproved: ok };
+          changed.push(out);
+        }
+      }
+      for (const id of remove) delete entries[id];
+      // منع تداخل دوامين
+      const others = groupShifts({ entries: Object.fromEntries(Object.entries(entries).filter(([id]) => !touched.has(id))) }).shifts.map(s => [s.in.ts, s.out?.ts ?? Date.now()]);
+      const sorted = [...spans].sort((a, b) => a[0] - b[0]);
+      if (sorted.some((s, i) => (i && s[0] < sorted[i - 1][1]) || others.some(o => s[0] < o[1] && o[0] < s[1]))) return fail(ar ? "في دوامين فوق بعض، صحّح الأوقات" : "Two shifts overlap");
+      if (!changed.length && !remove.size) return showToast(ar ? "ما في إشي تغيّر" : "Nothing changed", "info");
+      const note = `${state.selectedShiftDate}: ${changed.map(e => `${e.type} ${formatTimeAMPM(e.ts, storeTz)}`).join(", ")}${remove.size ? ` (-${remove.size})` : ""}`.slice(0, 200);
+      setLoading(true);
+      try {
+        await recomputeAndSaveAttendance(uid, entries);
+        try { await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "attendance_edit", itemName: memberName || uid, user: state.profile.name, note, ts: Date.now() })); await writeAuditLog("attendance_edit", memberName || uid, note); } catch (_) {}
+        showToast(t("savedToast"), "success"); renderApp(); window.openTimesheetModal(uid, memberName);
+      } catch (err) { fail(formatErr(err)); } finally { setLoading(false); }
     };
     window.approveLongShift = async function(uid, outId) {
       if (!can("canEditAttendance") || !isMemberInMyBranch(state.members?.[uid])) return showToast(t("noPermission"), "error");
@@ -1225,52 +1248,6 @@ export function createAttendanceModule(ctx) {
         try { await writeAuditLog("long_shift_approve", state.members?.[uid]?.name || uid, outId); } catch (_) {}
         showToast(t("savedToast"), "success"); renderApp();
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
-    };
-    window.nudgeEntryDt = function(inputId, deltaMinutes) {
-      const el = document.getElementById(inputId); if (!el) return;
-      const base = deltaMinutes === 0 && !el.value ? Date.now() : (new Date(el.value).getTime() || Date.now());
-      el.value = toDatetimeLocalValue(deltaMinutes === 999999 ? Date.now() : base + deltaMinutes * 60000, tz());
-    };
-    window.openAddEntryModal = function(uid, memberName = "") {
-      if (!can("canEditAttendance")) return;
-      if (uid !== state.profile?.uid && state.members?.[uid] && !isMemberInMyBranch(state.members[uid])) return showToast(t("noPermission"), "error");
-      const safeName = (memberName || "").replace(/'/g, "\\'");
-      openModal(t("addEntryBtn"), `<form onsubmit="saveNewEntry(event, '${uid}', '${safeName}')" class="space-y-3.5"><select id="new-entry-type" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm"><option value="in">IN</option><option value="break">BREAK</option><option value="out">OUT</option></select><input type="datetime-local" id="new-entry-dt" value="${toDatetimeLocalValue(Date.now(), tz())}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" dir="ltr" /><div class="flex gap-1.5"><button type="button" onclick="nudgeEntryDt('new-entry-dt', -15)" class="flex-1 py-1.5 rounded-lg bg-slate-100 text-[11px] font-bold">-15m</button><button type="button" onclick="nudgeEntryDt('new-entry-dt', 15)" class="flex-1 py-1.5 rounded-lg bg-slate-100 text-[11px] font-bold">+15m</button><button type="button" onclick="nudgeEntryDt('new-entry-dt', 999999)" class="flex-1 py-1.5 rounded-lg bg-indigo-50 text-indigo-700 text-[11px] font-bold">Now</button></div><input type="text" id="new-entry-loc" value="${state.meta?.storeName || ""}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="text" id="new-entry-note" placeholder="${t("notePlaceholder")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><button type="submit" class="w-full py-3.5 rounded-2xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-sm">${t("saveBtn")}</button></form>`);
-    };
-    window.saveNewEntry = async function(e, uid, memberName = "") {
-      e.preventDefault(); if (!can("canEditAttendance")) return;
-      if (uid !== state.profile?.uid && state.members?.[uid] && !isMemberInMyBranch(state.members[uid])) return showToast(t("noPermission"), "error");
-      const storeTz = tz();
-      const ts = new Date(document.getElementById("new-entry-dt").value).getTime(); if (isNaN(ts)) return;
-      const entries = { ...(state.attendance[uid]?.entries || {}) }, id = `e_${ts}_${Math.random().toString(36).slice(2, 6)}`;
-      entries[id] = { id, type: document.getElementById("new-entry-type").value, ts, location: document.getElementById("new-entry-loc").value.trim(), note: document.getElementById("new-entry-note").value.trim(), editedBy: state.profile.name };
-      setLoading(true);
-      try { await recomputeAndSaveAttendance(uid, entries); await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "attendance_edit", itemName: memberName || state.members[uid]?.name || uid, user: state.profile.name, note: `+${entries[id].type} @ ${formatTimeAMPM(ts, storeTz)}`, ts: Date.now() })); try { await writeAuditLog("attendance_add", memberName || uid, `+${entries[id].type} @ ${formatTimeAMPM(ts, storeTz)}`); } catch (_) {} showToast(t("savedToast"), "success"); window.openTimesheetModal(uid, memberName); } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
-    };
-    window.openEditEntryModal = function(uid, entryId, memberName = "") {
-      if (!can("canEditAttendance")) return;
-      if (uid !== state.profile?.uid && state.members?.[uid] && !isMemberInMyBranch(state.members[uid])) return showToast(t("noPermission"), "error");
-      const entry = state.attendance[uid]?.entries?.[entryId]; if (!entry) return;
-      const safeName = (memberName || "").replace(/'/g, "\\'");
-      openModal(t("editTask"), `<form onsubmit="saveEditedEntry(event, '${uid}', '${entryId}', '${safeName}')" class="space-y-3.5"><select id="edit-entry-type" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm"><option value="in" ${entry.type === "in" ? "selected" : ""}>IN</option><option value="break" ${entry.type === "break" ? "selected" : ""}>BREAK</option><option value="out" ${entry.type === "out" ? "selected" : ""}>OUT</option></select><input type="datetime-local" id="edit-entry-dt" value="${toDatetimeLocalValue(entry.ts, tz())}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" dir="ltr" /><div class="flex gap-1.5"><button type="button" onclick="nudgeEntryDt('edit-entry-dt', -15)" class="flex-1 py-1.5 rounded-lg bg-slate-100 text-[11px] font-bold">-15m</button><button type="button" onclick="nudgeEntryDt('edit-entry-dt', 15)" class="flex-1 py-1.5 rounded-lg bg-slate-100 text-[11px] font-bold">+15m</button><button type="button" onclick="nudgeEntryDt('edit-entry-dt', 999999)" class="flex-1 py-1.5 rounded-lg bg-indigo-50 text-indigo-700 text-[11px] font-bold">Now</button></div><input type="text" id="edit-entry-loc" value="${entry.location || state.meta?.storeName || ""}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="text" id="edit-entry-note" value="${entry.note || ""}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><button type="button" onclick="deleteTimeEntry('${uid}', '${entryId}', '${safeName}')" class="w-full py-2.5 text-rose-600 font-bold text-xs hover:bg-rose-50 rounded-xl transition">${t("deleteTask")}</button><button type="submit" class="w-full py-3.5 rounded-2xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-sm">${t("saveBtn")}</button></form>`);
-    };
-    window.saveEditedEntry = async function(e, uid, entryId, memberName = "") {
-      e.preventDefault(); if (!can("canEditAttendance")) return;
-      if (uid !== state.profile?.uid && state.members?.[uid] && !isMemberInMyBranch(state.members[uid])) return showToast(t("noPermission"), "error");
-      const storeTz = tz();
-      const ts = new Date(document.getElementById("edit-entry-dt").value).getTime(); if (isNaN(ts)) return;
-      const entries = { ...(state.attendance[uid]?.entries || {}) }; if (!entries[entryId]) return;
-      entries[entryId] = { ...entries[entryId], type: document.getElementById("edit-entry-type").value, ts, location: document.getElementById("edit-entry-loc").value.trim(), note: document.getElementById("edit-entry-note").value.trim(), editedBy: state.profile.name };
-      setLoading(true);
-      try { await recomputeAndSaveAttendance(uid, entries); await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "attendance_edit", itemName: memberName || state.members[uid]?.name || uid, user: state.profile.name, note: `Edit ${entries[entryId].type} -> ${formatTimeAMPM(ts, storeTz)}`, ts: Date.now() })); try { await writeAuditLog("attendance_edit", memberName || uid, `${entries[entryId].type} -> ${formatTimeAMPM(ts, storeTz)}`); } catch (_) {} showToast(t("savedToast"), "success"); window.openTimesheetModal(uid, memberName); } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
-    };
-    window.deleteTimeEntry = async function(uid, entryId, memberName = "") {
-      if (!can("canEditAttendance")) return;
-      if (uid !== state.profile?.uid && state.members?.[uid] && !isMemberInMyBranch(state.members[uid])) return showToast(t("noPermission"), "error");
-      const storeTz = tz();
-      const entries = { ...(state.attendance[uid]?.entries || {}) }, removed = entries[entryId]; delete entries[entryId];
-      setLoading(true);
-      try { await recomputeAndSaveAttendance(uid, entries); try { await writeAuditLog("attendance_delete", memberName || uid, removed ? `${removed.type} @ ${formatTimeAMPM(removed.ts, storeTz)}` : entryId); } catch (_) {} showToast(t("deletedToast"), "info"); window.openTimesheetModal(uid, memberName); } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
     window.setTimesheetViewMode = function(mode) { state.timesheetViewMode = mode; renderApp(); };
     window.setTimesheetSearch = function(val) { state.timesheetSearch = val; renderApp(); };
