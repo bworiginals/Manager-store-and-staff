@@ -914,6 +914,21 @@ export function createAttendanceModule(ctx) {
     `;
   }
 
+  // تجميع الحركات إلى دوامات
+  function groupShifts(att = {}) {
+    const all = Object.entries(att.entries || {}).map(([id, v]) => ({ ...v, id, ts: Number(v.ts || 0) })).filter(e => e.ts > 0).sort((a, b) => a.ts - b.ts);
+    const shifts = [], extras = [];
+    let s = null, br = null;
+    for (const e of all) {
+      if (!s) { if (e.type === "in") shifts.push(s = { in: e, out: null, breaks: [] }); else extras.push(e); continue; }
+      if (e.type === "out") { s.out = e; s = br = null; }
+      else if (e.type === "break" && !br) s.breaks.push(br = { start: e, end: null });
+      else if (e.type === "in" && br) { br.end = e; br = null; }
+      else extras.push(e);
+    }
+    return { shifts, extras };
+  }
+
   function renderTimesheetsBoardOwner() {
     const storeTz = tz();
     const todayKey = getDateKeyFromTs(Date.now(), storeTz);
@@ -921,24 +936,29 @@ export function createAttendanceModule(ctx) {
     const q = (state.timesheetSearch || "").trim().toLowerCase(), monthKey = state.timesheetMonth || activeDate.slice(0, 7);
     const scopedMembers = getScopedMembers();
     const members = scopedMembers.filter(m => !q || (m.name || "").toLowerCase().includes(q) || (m.jobTitle || "").toLowerCase().includes(q));
-    let totalGrossSec = 0, totalBreakSec = 0, totalNetSec = 0;
     const rowsHtml = members.map(m => {
       const att = state.attendance[m.uid] || {}, grouped = groupEntriesByDate(att, storeTz);
       let sum, subLine = t("didNotClockIn"), punctBadge = "", isEmpty = false, isOngoing = false;
       if (state.timesheetViewMode === "monthly") {
         const monthKeys = Object.keys(grouped).filter(dk => dk.startsWith(monthKey));
-        const monthEffective = monthKeys.flatMap(dk => getEffectiveEntriesForDate(att, dk, storeTz));
-        sum = computeDaySummary(monthEffective, null, storeTz);
-        if (monthEffective.length) subLine = t("monthlyEntriesCount", { count: monthEffective.filter(e => !e.synthetic).length, month: monthKey });
-        else { subLine = t("noMonthAttendance"); isEmpty = true; }
+        const days = monthKeys.map(dk => computeDaySummary(getEffectiveEntriesForDate(att, dk, storeTz), dk, storeTz));
+        sum = { netWorkedSec: days.reduce((n, d) => n + d.netWorkedSec, 0), breakSec: days.reduce((n, d) => n + d.breakSec, 0), grossWorkedSec: 0 };
+        subLine = "";
+        isEmpty = !sum.netWorkedSec;
       } else {
         const dayEntries = getEffectiveEntriesForDate(att, activeDate, storeTz);
         const realEntries = dayEntries.filter(e => !e.synthetic);
         sum = computeDaySummary(dayEntries, activeDate, storeTz);
         if (realEntries.length > 0 || dayEntries.length > 0) {
           const ongoing = t("ongoingLabel");
-          isOngoing = att.status === "working" || !sum.lastOut;
-          subLine = `${formatTime24(sum.firstIn, storeTz)} - ${att.status === "working" ? ongoing : (sum.lastOut ? formatTime24(sum.lastOut, storeTz) : ongoing)}`;
+          const { start, end } = getDayStartEndMs(activeDate, storeTz);
+          const touching = groupShifts(att).shifts.filter(s => s.in.ts <= end && (s.out?.ts ?? Date.now()) >= start);
+          const inTs = touching[0]?.in.ts ?? sum.firstIn, last = touching[touching.length - 1];
+          const outTs = last ? last.out?.ts : sum.lastOut;
+          isOngoing = !outTs;
+          const startKey = inTs ? getDateKeyFromTs(inTs, storeTz) : activeDate;
+          const prefix = startKey !== activeDate ? `${Number(startKey.slice(8))}/${Number(startKey.slice(5, 7))} ` : "";
+          subLine = `<span dir="ltr">${prefix}${formatTime24(inTs, storeTz)} - ${outTs ? formatTime24(outTs, storeTz) : ongoing}</span>`;
           const p = evaluatePunctuality(m, sum.firstIn, activeDate, t, storeTz);
           if (p.status === "late") punctBadge = `<span class="ms-1.5 px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[9px] font-bold">${p.label}</span>`;
           else if (p.status === "early") punctBadge = `<span class="ms-1.5 px-1.5 py-0.5 rounded-full bg-sky-100 text-sky-700 text-[9px] font-bold">${p.label}</span>`;
@@ -946,12 +966,12 @@ export function createAttendanceModule(ctx) {
           isEmpty = true;
         }
       }
-      totalGrossSec += sum.grossWorkedSec; totalBreakSec += sum.breakSec; totalNetSec += sum.netWorkedSec;
       const safeName = (m.name || "").replace(/'/g, "\\'");
       const subColor = isEmpty ? "text-slate-400" : isOngoing ? "text-emerald-600 font-bold" : "text-slate-500";
-      return `<button type="button" onclick="openTimesheetModal('${m.uid}', '${safeName}')" class="w-full py-3 px-2 flex items-center justify-between gap-3 text-start hover:bg-slate-50 rounded-2xl transition border-b border-slate-100 last:border-b-0"><div class="flex items-center gap-3 min-w-0"><div class="w-10 h-10 rounded-full border border-slate-200 bg-slate-50 text-slate-500 font-bold text-sm flex items-center justify-center shrink-0">${(m.name || "?").trim().charAt(0).toUpperCase()}</div><div class="min-w-0"><p class="text-sm font-bold text-slate-900 truncate">${m.name}${punctBadge}</p><p class="text-[11px] ${subColor} font-mono truncate">${subLine}</p></div></div><div class="flex items-center gap-2 shrink-0"><div class="text-end font-mono"><span class="text-xs font-extrabold text-slate-800 block">${sum.netWorkedSec > 0 ? formatHM(sum.netWorkedSec) : ""}</span>${sum.breakSec > 0 ? `<span class="text-[10px] text-amber-600 block">B: ${formatHM(sum.breakSec)}</span>` : ""}</div><i data-lucide="chevron-left" class="w-4 h-4 text-slate-400"></i></div></button>`;
+      const hm = `${Math.floor(sum.netWorkedSec / 3600)}:${String(Math.floor(sum.netWorkedSec / 60) % 60).padStart(2, "0")}`;
+      return `<button type="button" onclick="${state.timesheetViewMode === "monthly" ? `openFullShiftCalendarModal('${monthKey}', '${m.uid}')` : `openTimesheetModal('${m.uid}', '${safeName}')`}" class="w-full py-3.5 px-1 flex items-center gap-3 text-start border-b border-slate-100 last:border-b-0"><div class="w-12 h-12 rounded-full bg-slate-100 text-slate-400 font-bold text-base flex items-center justify-center shrink-0">${(m.name || "?").trim().charAt(0).toUpperCase()}</div><div class="flex-1 min-w-0"><p class="text-sm font-bold text-slate-900 truncate">${m.name}${punctBadge}</p>${subLine ? `<p class="text-xs ${subColor} truncate mt-0.5">${subLine}</p>` : ""}</div><span class="text-xs font-mono text-slate-500 shrink-0" dir="ltr">${sum.netWorkedSec > 0 ? hm : ""}</span><i data-lucide="${isAr() ? "chevron-left" : "chevron-right"}" class="w-4 h-4 text-slate-300 shrink-0"></i></button>`;
     }).join("");
-    return `<div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm space-y-3"><div class="flex items-center justify-between gap-2"><div><h3 class="text-base font-extrabold text-slate-900">${t("navTimesheets")}</h3><input type="month" value="${monthKey}" onchange="setTimesheetMonth(this.value)" class="mt-0.5 text-xs font-bold text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1 font-mono" dir="ltr" /></div><div class="flex items-center gap-1.5"><button type="button" onclick="openFullShiftCalendarModal('${monthKey}', null)" class="px-2.5 py-2 rounded-2xl bg-slate-900 text-white hover:bg-slate-800 text-xs font-bold flex items-center gap-1"><i data-lucide="calendar-days" class="w-4 h-4"></i><span>${t("calendarLabel")}</span></button>${can("canViewPayroll") ? `<button type="button" onclick="openExportPayrollModal()" class="p-2.5 rounded-2xl bg-slate-100 text-slate-700 hover:bg-slate-200" title="CSV"><i data-lucide="download" class="w-4 h-4"></i></button>` : ""}</div></div><div class="grid grid-cols-2 rounded-xl border border-amber-500/70 overflow-hidden text-xs font-extrabold"><button type="button" onclick="setTimesheetViewMode('daily')" class="py-2 ${state.timesheetViewMode === "daily" ? "bg-amber-50/80 text-amber-700" : "bg-white text-slate-500"}">${t("dailyView")}</button><button type="button" onclick="setTimesheetViewMode('monthly')" class="py-2 border-s border-amber-500/70 ${state.timesheetViewMode === "monthly" ? "bg-amber-50/80 text-amber-700" : "bg-white text-slate-500"}">${t("monthlyView")}</button></div>${state.timesheetViewMode === "daily" ? `<div class="grid grid-cols-7 gap-1 text-center pt-1" dir="ltr">${weekDays.map(d => { const selected = d.key === activeDate, dayNetSec = scopedMembers.reduce((acc, m) => acc + computeDaySummary(getEffectiveEntriesForDate(state.attendance[m.uid] || {}, d.key, storeTz), d.key, storeTz).netWorkedSec, 0); return `<button type="button" onclick="selectShiftDate('${d.key}')" class="py-1.5 px-0.5 rounded-2xl flex flex-col items-center gap-0.5 transition ${selected ? "bg-slate-800 text-white" : "hover:bg-slate-100 text-slate-700"}"><span class="text-[10px] font-bold ${selected ? "text-slate-300" : "text-slate-400"}">${d.label}</span><span class="text-xs font-extrabold">${d.dayNum}</span><span class="text-[8px] font-mono ${selected ? "text-emerald-300" : dayNetSec > 0 ? "text-emerald-700" : "text-slate-300"}">${dayNetSec > 0 ? formatHM(dayNetSec) : "—"}</span></button>`; }).join("")}</div>` : ""}<div class="grid grid-cols-3 gap-2 text-center font-mono text-[11px]"><div class="p-2 rounded-2xl bg-indigo-50/70 border border-indigo-100"><span class="text-indigo-600 block text-[10px]">${t("grossLabel")}</span><b>${formatHM(totalGrossSec)}</b></div><div class="p-2 rounded-2xl bg-amber-50/70 border border-amber-100"><span class="text-amber-700 block text-[10px]">${t("breaksLabel")}</span><b>${formatHM(totalBreakSec)}</b></div><div class="p-2 rounded-2xl bg-emerald-50 border border-emerald-100"><span class="text-emerald-700 block text-[10px]">${t("totalLabel")}</span><b>${formatHM(totalNetSec)}</b></div></div><input type="text" value="${state.timesheetSearch}" oninput="setTimesheetSearch(this.value)" placeholder="${t("searchMemberPlaceholder")}" class="w-full px-3.5 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs" /><div class="divide-y divide-slate-100">${rowsHtml || `<p class="text-xs text-slate-400 text-center py-6">${t("noData")}</p>`}</div></div>`;
+    return `<div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm space-y-3"><div class="flex items-center justify-between gap-2"><div><h3 class="text-base font-extrabold text-slate-900">${t("navTimesheets")}</h3>${state.timesheetViewMode === "daily" ? `<input type="month" value="${monthKey}" onchange="setTimesheetMonth(this.value)" class="mt-0.5 text-xs font-bold text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1 font-mono" dir="ltr" />` : ""}</div><div class="flex items-center gap-1.5"><button type="button" onclick="openFullShiftCalendarModal('${monthKey}', null)" class="px-2.5 py-2 rounded-2xl bg-slate-900 text-white hover:bg-slate-800 text-xs font-bold flex items-center gap-1"><i data-lucide="calendar-days" class="w-4 h-4"></i><span>${t("calendarLabel")}</span></button>${can("canViewPayroll") ? `<button type="button" onclick="openExportPayrollModal()" class="p-2.5 rounded-2xl bg-slate-100 text-slate-700 hover:bg-slate-200" title="CSV"><i data-lucide="download" class="w-4 h-4"></i></button>` : ""}</div></div><div class="grid grid-cols-2 rounded-xl border border-amber-500/70 overflow-hidden text-xs font-extrabold"><button type="button" onclick="setTimesheetViewMode('daily')" class="py-2 ${state.timesheetViewMode === "daily" ? "bg-amber-50/80 text-amber-700" : "bg-white text-slate-500"}">${t("dailyView")}</button><button type="button" onclick="setTimesheetViewMode('monthly')" class="py-2 border-s border-amber-500/70 ${state.timesheetViewMode === "monthly" ? "bg-amber-50/80 text-amber-700" : "bg-white text-slate-500"}">${t("monthlyView")}</button></div>${state.timesheetViewMode === "daily" ? `<div class="grid grid-cols-7 gap-1 text-center pt-1" dir="ltr">${weekDays.map(d => { const selected = d.key === activeDate; return `<button type="button" onclick="selectShiftDate('${d.key}')" class="py-1.5 px-0.5 rounded-2xl flex flex-col items-center gap-0.5 transition ${selected ? "bg-slate-800 text-white" : "hover:bg-slate-100 text-slate-700"}"><span class="text-[10px] font-bold ${selected ? "text-slate-300" : "text-slate-400"}">${d.label}</span><span class="text-sm font-extrabold">${d.dayNum}</span></button>`; }).join("")}</div>` : `<div class="flex items-center justify-between" dir="ltr"><button type="button" onclick="shiftTimesheetMonth(-1)" class="p-3" aria-label="prev-month"><i data-lucide="chevron-left" class="w-5 h-5"></i></button><b class="text-sm text-slate-900">${new Intl.DateTimeFormat(isAr() ? "ar-JO-u-nu-latn" : "en-GB", { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(`${monthKey}-15T12:00:00Z`))}</b><button type="button" onclick="shiftTimesheetMonth(1)" class="p-3" aria-label="next-month"><i data-lucide="chevron-right" class="w-5 h-5"></i></button></div>`}<input type="text" id="timesheet-search" value="${state.timesheetSearch}" oninput="setTimesheetSearch(this.value)" placeholder="${t("searchMemberPlaceholder")}" class="w-full px-3.5 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs" /><div class="divide-y divide-slate-100">${rowsHtml || `<p class="text-xs text-slate-400 text-center py-6">${t("noData")}</p>`}</div></div>`;
   }
 
   function renderTimesheetsTabOwner() {
@@ -1097,53 +1117,53 @@ export function createAttendanceModule(ctx) {
       const daySum = computeDaySummary(dayEntries, dateKey, storeTz), punct = evaluatePunctuality(member, daySum.firstIn, dateKey, t, storeTz);
       openModal(`${dateKey}${displayName ? " — " + displayName : ""}`, `<div class="space-y-3 text-xs">${punct.status !== "none" ? `<div class="p-2.5 rounded-xl ${punct.status === "late" ? "bg-rose-50 text-rose-700 border border-rose-200" : "bg-emerald-50 text-emerald-700 border border-emerald-200"} font-bold">${t("shiftLabel")} (${member.shiftStart || "09:00"}): ${punct.label}</div>` : ""}<div class="grid grid-cols-2 gap-2.5 font-mono"><div class="p-3 rounded-2xl bg-slate-50 border border-slate-100"><span class="text-slate-400 block text-[11px]">${t("firstInLabel")}</span><b>${formatTimeAMPM(daySum.firstIn, storeTz)}</b></div><div class="p-3 rounded-2xl bg-slate-50 border border-slate-100"><span class="text-slate-400 block text-[11px]">${t("lastOutLabel")}</span><b>${formatTimeAMPM(daySum.lastOut, storeTz)}</b></div><div class="p-3 rounded-2xl bg-indigo-50/70 border border-indigo-100"><span class="text-indigo-700 block text-[11px]">${t("grossLabel")}</span><b class="text-indigo-900">${formatHMS(daySum.grossWorkedSec)}</b></div><div class="p-3 rounded-2xl bg-amber-50/70 border border-amber-100"><span class="text-amber-700 block text-[11px]">${t("breaksLabel")}</span><b class="text-amber-900">${formatHMS(daySum.breakSec)}</b></div><div class="col-span-2 p-3 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-between"><span class="text-emerald-800 font-bold">${t("totalLabel")}</span><b class="text-emerald-900 text-sm">${formatHMS(daySum.netWorkedSec)}</b></div></div><div class="space-y-1.5"><p class="font-extrabold text-slate-800">${t("breaksLabel")}</p>${daySum.breaksList.length === 0 ? `<p class="text-slate-400 text-[11px]">${t("noData")}</p>` : daySum.breaksList.map(b => `<div class="p-2.5 rounded-xl bg-amber-50/50 border border-amber-100 font-mono flex justify-between"><span>${formatTimeAMPM(b.start, storeTz)}</span><span>→</span><span>${b.end ? formatTimeAMPM(b.end, storeTz) : t("ongoingLabel")}</span></div>`).join("")}</div><div class="space-y-1.5"><p class="font-extrabold text-slate-800">${t("timeEntriesTitle")} (${visibleEntries.length})</p>${visibleEntries.length === 0 ? `<p class="text-slate-400 text-[11px]">${t("noData")}</p>` : [...visibleEntries].reverse().map(e => `<div class="p-2.5 rounded-xl bg-slate-50 border border-slate-100 flex justify-between items-center"><span class="font-mono font-bold">${formatTimeAMPM(e.ts, storeTz)}</span><span class="px-2 py-0.5 rounded-full bg-white border text-[10px] font-bold">${e.type.toUpperCase()}${e.earlyLeave ? " • " + t("earlyLeaveTag") : ""}</span></div>`).join("")}</div></div>`);
     };
-    // ===== محرر اليوم: لكل دوام «دخول» و«بريك» و«خروج» وزر حفظ واحد =====
-    function groupShifts(att = {}) {
-      const all = Object.entries(att.entries || {}).map(([id, v]) => ({ ...v, id, ts: Number(v.ts || 0) })).filter(e => e.ts > 0).sort((a, b) => a.ts - b.ts);
-      const shifts = [], extras = [];
-      let s = null, br = null;
-      for (const e of all) {
-        if (!s) { if (e.type === "in") shifts.push(s = { in: e, out: null, breaks: [] }); else extras.push(e); continue; }
-        if (e.type === "out") { s.out = e; s = br = null; }
-        else if (e.type === "break" && !br) s.breaks.push(br = { start: e, end: null });
-        else if (e.type === "in" && br) { br.end = e; br = null; }
-        else extras.push(e);
+    // ===== صفحة دوام اليوم (ملء الشاشة) + صفحة إضافة/تعديل حركة =====
+    const dayLabel = key => new Intl.DateTimeFormat(isAr() ? "ar-JO-u-nu-latn" : "en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }).format(new Date(`${key}T12:00:00Z`));
+    const entryName = (e, prev) => {
+      const ar = isAr();
+      if (e.type === "out") return ar ? "خروج" : "Clock out";
+      if (e.type === "break") return ar ? "بريك" : "Break";
+      return prev?.type === "break" ? (ar ? "رجوع من البريك" : "Back from break") : (ar ? "دخول" : "Clock in");
+    };
+    const sortedEntries = entries => Object.entries(entries || {}).map(([id, v]) => ({ ...v, id, ts: Number(v.ts || 0) })).filter(e => e.ts > 0).sort((a, b) => a.ts - b.ts);
+    // عدد الأخطاء بترتيب الحركات (دخولين ورا بعض، خروج بدون دخول...)
+    const orderErrors = entries => {
+      let prev = "out", n = 0;
+      for (const e of sortedEntries(entries)) {
+        const ok = prev === "out" ? e.type === "in" : prev === "break" ? e.type !== "break" : e.type !== "in";
+        if (!ok) n++;
+        prev = e.type;
       }
-      return { shifts, extras };
-    }
-    const dtInput = (cls, ts, orig, canEdit) => `<input type="datetime-local" class="${cls} block w-full min-w-0 px-3 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-mono" style="-webkit-appearance:none;appearance:none;min-height:44px" dir="ltr" value="${ts ? toDatetimeLocalValue(ts, tz()) : ""}" data-id="${orig?.id || ""}" data-orig="${orig ? toDatetimeLocalValue(orig.ts, tz()) : ""}" ${canEdit ? "" : "disabled"} />`;
-    const breakRowHtml = (br, canEdit) => `<div class="sh-break p-2.5 rounded-xl bg-amber-50 space-y-1.5"><div class="flex items-center justify-between"><b class="text-amber-800">☕ ${isAr() ? "بريك" : "Break"}</b>${canEdit ? `<button type="button" onclick="this.closest('.sh-break').remove()" class="text-rose-600 font-bold">${isAr() ? "حذف" : "Remove"}</button>` : ""}</div><span class="block text-slate-500">${isAr() ? "من" : "From"}</span>${dtInput("br-start", br?.start?.ts, br?.start, canEdit)}<span class="block text-slate-500">${isAr() ? "إلى" : "To"}</span>${dtInput("br-end", br?.end?.ts, br?.end, canEdit)}</div>`;
-    function shiftCardHtml(sh, canEdit) {
-      const ar = isAr(), end = sh?.out?.ts ?? Date.now();
-      const sec = sh ? Math.max(0, Math.floor((end - sh.in.ts) / 1000) - sh.breaks.reduce((n, b) => n + Math.floor(((b.end?.ts ?? end) - b.start.ts) / 1000), 0)) : 0;
-      const ids = sh ? [sh.in, sh.out, ...sh.breaks.flatMap(b => [b.start, b.end])].filter(Boolean).map(e => e.id).join(",") : "";
-      return `<div class="sh-card p-3 rounded-2xl border border-slate-200 bg-slate-50 space-y-2" data-ids="${ids}">
-        <div class="flex items-center justify-between"><b class="text-sm">${sh ? formatHM(sec) : (ar ? "دوام جديد" : "New shift")}</b>${canEdit ? `<button type="button" onclick="removeShiftCard(this)" class="text-rose-600 font-bold">${ar ? "حذف الدوام" : "Delete shift"}</button>` : ""}</div>
-        <span class="block font-bold text-emerald-700">${ar ? "دخول" : "Clock in"}</span>${dtInput("sh-in", sh?.in?.ts, sh?.in, canEdit)}
-        <div class="sh-breaks space-y-2">${(sh?.breaks || []).map(b => breakRowHtml(b, canEdit)).join("")}</div>
-        ${canEdit ? `<button type="button" onclick="addBreakRow(this)" class="text-amber-700 font-bold">+ ${ar ? "بريك" : "Break"}</button>` : ""}
-        <span class="block font-bold text-slate-700">${ar ? "خروج" : "Clock out"}${sh && !sh.out ? ` <span class="text-amber-600">(${ar ? "لسا ما طلع" : "still in"})</span>` : ""}</span>${dtInput("sh-out", sh?.out?.ts, sh?.out, canEdit)}
-      </div>`;
-    }
-    window.addBreakRow = btn => btn.closest(".sh-card").querySelector(".sh-breaks").insertAdjacentHTML("beforeend", breakRowHtml(null, true));
-    window.addShiftCard = () => {
-      const box = document.getElementById("day-shifts");
-      box.insertAdjacentHTML("beforeend", shiftCardHtml(null, true));
+      return n;
     };
-    window.removeShiftCard = btn => {
-      const card = btn.closest(".sh-card");
-      card.classList.add("hidden"); card.dataset.deleted = "1";
-    };
+    function showPage(title, actions, body, backCall) {
+      let page = document.getElementById("day-page");
+      if (!page) {
+        page = document.createElement("div");
+        page.id = "day-page";
+        page.className = "fixed inset-0 z-40 flex flex-col bg-slate-50 text-start";
+        const modal = document.getElementById("modal-backdrop");
+        modal.parentNode.insertBefore(page, modal);
+      }
+      page.innerHTML = `<div class="bg-white shadow-sm" style="padding-top:env(safe-area-inset-top)"><div class="max-w-lg mx-auto flex items-center gap-2 px-3 py-2.5"><button type="button" onclick="${backCall}" class="p-2.5 rounded-full" aria-label="back"><i data-lucide="${isAr() ? "arrow-right" : "arrow-left"}" class="w-5 h-5"></i></button><h2 class="flex-1 text-center text-base font-extrabold text-slate-900">${title}</h2><div class="flex items-center justify-end gap-1 min-w-[40px]">${actions}</div></div></div><div class="flex-1 overflow-y-auto" style="padding-bottom:calc(env(safe-area-inset-bottom) + 24px)"><div class="max-w-lg mx-auto">${body}</div></div>`;
+      window.lucide?.createIcons();
+    }
+    window.closeDayPage = () => { document.getElementById("day-page")?.remove(); renderApp(); };
     window.shiftEditorDay = (uid, name, delta) => {
       const d = new Date(`${state.selectedShiftDate}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + delta);
       state.selectedShiftDate = d.toISOString().slice(0, 10);
+      state.timesheetMonth = state.selectedShiftDate.slice(0, 7);
       window.openTimesheetModal(uid, name);
+    };
+    window.toggleDayEntries = () => {
+      document.getElementById("day-entries").classList.toggle("hidden");
     };
     window.openTimesheetModal = function(uid, memberName = "") {
       if (state.members?.[uid]?.role === "owner") return;
       if (uid !== state.profile?.uid && state.members?.[uid] && !isMemberInMyBranch(state.members[uid])) {
         return showToast(t("noPermission"), "error");
       }
+      closeModal({ forceAll: true });
       const storeTz = tz(), ar = isAr();
       const canEdit = can("canEditAttendance"), canPayroll = can("canViewPayroll");
       const member = state.members?.[uid] || state.profile || {};
@@ -1153,89 +1173,121 @@ export function createAttendanceModule(ctx) {
       const day = state.selectedShiftDate || (state.selectedShiftDate = getDateKeyFromTs(Date.now(), storeTz));
       const { start, end } = getDayStartEndMs(day, storeTz);
       const { shifts, extras } = groupShifts(att);
-      const mine = shifts.filter(s => s.in.ts <= end && (s.out?.ts ?? Date.now()) >= start);
-      const stray = extras.filter(e => e.ts >= start && e.ts <= end);
+      const list = [
+        ...shifts.filter(s => s.in.ts <= end && (s.out?.ts ?? Date.now()) >= start).flatMap(s => [s.in, ...s.breaks.flatMap(b => [b.start, b.end]), s.out].filter(Boolean)),
+        ...extras.filter(e => e.ts >= start && e.ts <= end)
+      ].sort((a, b) => a.ts - b.ts);
       const sum = computeDaySummary(getEffectiveEntriesForDate(att, day, storeTz), day, storeTz);
-      const typeName = x => x === "in" ? (ar ? "دخول" : "In") : x === "out" ? (ar ? "خروج" : "Out") : x === "break" ? (ar ? "بريك" : "Break") : x;
-      openModal(`${displayName}`, `<div class="space-y-3 text-xs text-start">
-        <div class="flex items-center justify-between gap-2">
-          <button type="button" onclick="shiftEditorDay('${uid}', '${safeName}', -1)" class="px-3 py-2 rounded-xl bg-slate-100 font-bold">${ar ? "السابق" : "Prev"}</button>
-          <div class="text-center"><p class="font-mono font-extrabold text-sm" dir="ltr">${day}</p><p class="text-slate-500">${ar ? "المحسوب" : "Counted"}: <b class="font-mono" dir="ltr">${formatHM(sum.netWorkedSec)}</b>${sum.held ? ` <span class="text-amber-600 font-bold">${ar ? "(في دوام معلّق)" : "(held shift)"}</span>` : ""}</p></div>
-          <button type="button" onclick="shiftEditorDay('${uid}', '${safeName}', 1)" class="px-3 py-2 rounded-xl bg-slate-100 font-bold">${ar ? "التالي" : "Next"}</button>
+      const cell = (label, value) => `<div><span class="block text-xs text-slate-400 mb-1">${label}</span><b class="text-base font-extrabold text-slate-900">${value}</b></div>`;
+      const time = ts => ts ? `<span class="font-mono" dir="ltr">${formatTimeAMPM(ts, storeTz)}</span>` : "-";
+      const hours = sec => `<span class="font-mono" dir="ltr">${formatHM(sec)}</span>`;
+
+      const rows = list.map((e, i) => {
+        const key = getDateKeyFromTs(e.ts, storeTz);
+        const dot = e.type === "in" ? "bg-emerald-500" : e.type === "break" ? "bg-amber-400" : "bg-slate-400";
+        return `<button type="button" ${canEdit ? `onclick="openEntryPage('${uid}', '${safeName}', '${e.id}')"` : "disabled"} class="day-entry w-full py-3.5 flex items-center gap-3 text-start border-t border-slate-100">
+          <span class="w-2.5 h-2.5 rounded-full shrink-0 ${dot}"></span>
+          <span class="flex-1 min-w-0"><span class="block text-sm font-bold text-slate-900">${entryName(e, list[i - 1])}</span>${key !== day ? `<span class="block text-[11px] text-amber-600">${dayLabel(key)}</span>` : ""}${e.note ? `<span class="block text-[11px] text-slate-400 truncate">${e.note}</span>` : ""}</span>
+          <span class="text-sm font-extrabold text-slate-800">${time(e.ts)}</span>
+          ${canEdit ? `<i data-lucide="${ar ? "chevron-left" : "chevron-right"}" class="w-4 h-4 text-slate-300 shrink-0"></i>` : ""}
+        </button>`;
+      }).join("");
+
+      const held = canEdit ? findLongShifts(att, Date.now()).filter(x => x.outId && x.start <= end && x.end >= start) : [];
+      showPage(ar ? "دوام اليوم" : "Daily Timesheet",
+        `<button type="button" onclick="closeDayPage(); openFullShiftCalendarModal('${day.slice(0, 7)}', '${uid}')" class="p-2.5 rounded-full" aria-label="calendar"><i data-lucide="calendar-days" class="w-5 h-5"></i></button>${canEdit ? `<button type="button" id="add-entry-btn" onclick="openEntryPage('${uid}', '${safeName}')" class="p-2 rounded-full bg-slate-900 text-white" aria-label="add"><i data-lucide="plus" class="w-5 h-5"></i></button>` : ""}`,
+        `<div class="flex items-center justify-between px-4 py-3">
+          <button type="button" onclick="shiftEditorDay('${uid}', '${safeName}', -1)" class="p-2" aria-label="prev"><i data-lucide="${ar ? "chevron-right" : "chevron-left"}" class="w-5 h-5"></i></button>
+          <b class="text-sm text-slate-900">${dayLabel(day)}</b>
+          <button type="button" onclick="shiftEditorDay('${uid}', '${safeName}', 1)" class="p-2" aria-label="next"><i data-lucide="${ar ? "chevron-left" : "chevron-right"}" class="w-5 h-5"></i></button>
         </div>
-        <div class="flex gap-2">
-          <button type="button" onclick="openFullShiftCalendarModal('${day.slice(0, 7)}', '${uid}')" class="flex-1 py-2 rounded-xl bg-slate-100 font-bold">${t("calendarLabel")}</button>
-          ${canPayroll ? `<button type="button" onclick="openStaffSalaryCalcModal('${uid}', '${safeName}')" class="flex-1 py-2 rounded-xl bg-indigo-50 text-indigo-700 font-bold">${t("salaryBtn")}</button><button type="button" onclick="openExportSingleStaffPayrollModal('${uid}', '${safeName}')" class="flex-1 py-2 rounded-xl bg-emerald-50 text-emerald-700 font-bold">CSV</button>` : ""}
+        <div class="bg-white px-5 py-4 flex items-center gap-4 border-b border-slate-100"><div class="w-14 h-14 rounded-full bg-slate-100 text-slate-400 font-bold text-xl flex items-center justify-center shrink-0">${(displayName || "?").trim().charAt(0).toUpperCase()}</div><b class="text-base text-slate-900 truncate">${displayName}</b></div>
+        <div class="bg-white px-5 pt-5 pb-2">
+          <h4 class="text-sm font-extrabold text-slate-900 mb-4">${ar ? "الوقت المسجّل" : "Tracked Time"}</h4>
+          <div class="grid grid-cols-2 gap-x-6 gap-y-5">${cell(t("firstInLabel"), time(sum.firstIn))}${cell(t("lastOutLabel"), time(sum.lastOut))}${cell(t("breaksLabel"), hours(sum.breakSec))}${cell(ar ? "ساعات العمل" : "Worked hours", hours(sum.netWorkedSec))}</div>
+          ${held.map(x => `<div class="mt-4 p-3 rounded-2xl bg-amber-50 border border-amber-200 text-xs"><p class="font-bold text-amber-800">⚠️ ${ar ? `دوام أطول من ${MAX_SHIFT_HOURS} ساعة، لسا مش محسوب` : `Shift over ${MAX_SHIFT_HOURS}h, not counted yet`}</p><button type="button" onclick="approveLongShift('${uid}', '${x.outId}').then(() => openTimesheetModal('${uid}', '${safeName}'))" class="mt-2 px-3 py-2 rounded-xl bg-amber-600 text-white font-bold">${ar ? "اعتمد الساعات" : "Approve hours"}</button></div>`).join("")}
+          <button type="button" onclick="toggleDayEntries()" class="w-full py-2 mt-2 flex justify-center text-slate-300" aria-label="entries"><i data-lucide="chevron-down" class="w-6 h-6"></i></button>
+          <div id="day-entries">${rows || `<p class="text-xs text-slate-400 text-center py-4 border-t border-slate-100">${ar ? "ما في حركات بهاد اليوم" : "No entries on this day"}</p>`}</div>
         </div>
-        <div id="day-shifts" class="space-y-2">${mine.map(s => shiftCardHtml(s, canEdit)).join("") || `<p class="text-center text-slate-400 py-4">${ar ? "ما في دوام بهاد اليوم" : "No shift on this day"}</p>`}</div>
-        ${stray.length ? `<div class="p-3 rounded-2xl border border-rose-200 bg-rose-50 space-y-1.5"><b class="text-rose-700">${ar ? "حركات زايدة (مش محسوبة صح)" : "Stray entries"}</b>${stray.map(e => `<label class="flex items-center justify-between gap-2"><span>${typeName(e.type)} <span class="font-mono" dir="ltr">${formatTimeAMPM(e.ts, storeTz)}</span></span>${canEdit ? `<span class="text-rose-700 font-bold flex items-center gap-1">${ar ? "احذف" : "Delete"}<input type="checkbox" class="stray-del w-5 h-5" value="${e.id}" /></span>` : ""}</label>`).join("")}</div>` : ""}
-        ${canEdit ? `<button type="button" onclick="addShiftCard()" class="w-full py-2.5 rounded-xl border border-dashed border-slate-300 font-bold">+ ${ar ? "إضافة دوام" : "Add shift"}</button>
-        <button type="button" onclick="saveDayShifts('${uid}', '${safeName}')" class="w-full py-3.5 rounded-2xl bg-indigo-600 text-white font-extrabold text-sm">${t("saveBtn")}</button>` : ""}
-      </div>`);
+        <div class="bg-white mt-2 px-5 py-5">
+          <h4 class="text-sm font-extrabold text-slate-900 mb-4">${ar ? "ساعات الراتب" : "Payroll Hours"}</h4>
+          <div class="grid grid-cols-2 gap-6">${cell(t("regularHoursLabel"), hours(Math.min(sum.netWorkedSec, 8 * 3600)))}${cell(t("overtimeHoursLabel"), hours(Math.max(0, sum.netWorkedSec - 8 * 3600)))}</div>
+          ${canPayroll ? `<div class="flex gap-2 mt-5"><button type="button" onclick="openStaffSalaryCalcModal('${uid}', '${safeName}')" class="flex-1 py-2.5 rounded-xl bg-indigo-50 text-indigo-700 font-bold text-xs">${t("salaryBtn")}</button><button type="button" onclick="openExportSingleStaffPayrollModal('${uid}', '${safeName}')" class="flex-1 py-2.5 rounded-xl bg-emerald-50 text-emerald-700 font-bold text-xs">CSV</button></div>` : ""}
+        </div>`,
+        "closeDayPage()");
     };
-    window.saveDayShifts = async function(uid, memberName = "") {
+    window.pickEntryType = type => document.querySelectorAll(".entry-type").forEach(b => {
+      const on = b.dataset.type === type;
+      b.setAttribute("aria-pressed", on);
+      b.className = `entry-type py-3.5 rounded-2xl font-extrabold text-sm border ${on ? "bg-slate-900 text-white border-slate-900" : "bg-white text-slate-500 border-slate-200"}`;
+    });
+    window.openEntryPage = function(uid, memberName = "", entryId = "") {
       if (!can("canEditAttendance")) return;
       if (uid !== state.profile?.uid && state.members?.[uid] && !isMemberInMyBranch(state.members[uid])) return showToast(t("noPermission"), "error");
-      const ar = isAr(), storeTz = tz(), fail = m => showToast(m, "error");
-      const entries = { ...(state.attendance[uid]?.entries || {}) };
-      const remove = new Set(Array.from(document.querySelectorAll(".stray-del:checked")).map(c => c.value));
-      const touched = new Set(), spans = [], changed = [];
-      const read = (input, type) => {
-        if (!input?.value) return null;
-        const id = input.dataset.id, same = id && input.value === input.dataset.orig && entries[id];
-        const ts = same ? Number(entries[id].ts) : new Date(input.value).getTime();
-        const newId = id || `e_${ts}_${Math.random().toString(36).slice(2, 6)}`;
-        return { id: newId, type, ts, isNew: !same };
-      };
-      for (const card of document.querySelectorAll("#day-shifts .sh-card")) {
-        const ids = (card.dataset.ids || "").split(",").filter(Boolean);
-        if (card.dataset.deleted) { ids.forEach(i => remove.add(i)); continue; }
-        const inn = read(card.querySelector(".sh-in"), "in"), out = read(card.querySelector(".sh-out"), "out");
-        if (!inn) { if (!ids.length && !out) continue; return fail(ar ? "عبّي وقت الدخول" : "Clock-in time is required"); }
-        if (inn.ts > Date.now() + 60000 || (out && out.ts > Date.now() + 60000)) return fail(ar ? "ما بصير وقت بالمستقبل" : "Time cannot be in the future");
-        if (out && out.ts <= inn.ts) return fail(ar ? "الخروج لازم يكون بعد الدخول" : "Clock out must be after clock in");
-        const list = [inn];
-        let last = inn.ts;
-        const rows = Array.from(card.querySelectorAll(".sh-break")).map(r => ({ a: read(r.querySelector(".br-start"), "break"), b: read(r.querySelector(".br-end"), "in") })).filter(r => r.a || r.b).sort((x, y) => (x.a?.ts || 0) - (y.a?.ts || 0));
-        for (const { a, b } of rows) {
-          const bad = !a || a.ts <= last || (b && b.ts <= a.ts) || (out && (a.ts >= out.ts || (b && b.ts >= out.ts))) || (!b && out && a.isNew);
-          if (bad) return fail(ar ? "وقت البريك لازم يكون جوّا الدوام، وله بداية ونهاية" : "Break must be inside the shift with a start and end");
-          list.push(a); if (b) { list.push(b); last = b.ts; } else last = a.ts;
-        }
-        if (out) list.push(out);
-        spans.push([inn.ts, out ? out.ts : Date.now()]);
-        const keep = new Set(list.map(e => e.id));
-        ids.filter(i => !keep.has(i)).forEach(i => remove.add(i));
-        const edited = list.some(e => e.isNew) || ids.some(i => !keep.has(i));
-        for (const e of list) {
-          touched.add(e.id);
-          if (e.isNew) {
-            entries[e.id] = { ...(entries[e.id] || { id: e.id, location: state.meta?.storeName || "", note: "" }), type: e.type, ts: e.ts, editedBy: state.profile.name };
-            delete entries[e.id].longApproved;
-            changed.push(e);
-          }
-        }
-        // دوام أطول من الحد: المدير هو اللي بيقرر ينحسب ولا لأ
-        const hours = ((out ? out.ts : Date.now()) - inn.ts) / 3600000;
-        if (out && edited && hours > MAX_SHIFT_HOURS) {
-          const ok = confirm(ar ? `هاد الدوام ${Math.floor(hours)} ساعة. نحسبه كامل؟` : `This shift is ${Math.floor(hours)} hours. Count all of it?`);
-          entries[out.id] = { ...entries[out.id], longApproved: ok };
-          changed.push(out);
-        }
-      }
-      for (const id of remove) delete entries[id];
-      // منع تداخل دوامين
-      const others = groupShifts({ entries: Object.fromEntries(Object.entries(entries).filter(([id]) => !touched.has(id))) }).shifts.map(s => [s.in.ts, s.out?.ts ?? Date.now()]);
-      const sorted = [...spans].sort((a, b) => a[0] - b[0]);
-      if (sorted.some((s, i) => (i && s[0] < sorted[i - 1][1]) || others.some(o => s[0] < o[1] && o[0] < s[1]))) return fail(ar ? "في دوامين فوق بعض، صحّح الأوقات" : "Two shifts overlap");
-      if (!changed.length && !remove.size) return showToast(ar ? "ما في إشي تغيّر" : "Nothing changed", "info");
-      const note = `${state.selectedShiftDate}: ${changed.map(e => `${e.type} ${formatTimeAMPM(e.ts, storeTz)}`).join(", ")}${remove.size ? ` (-${remove.size})` : ""}`.slice(0, 200);
+      const storeTz = tz(), ar = isAr(), safeName = memberName.replace(/'/g, "\\'");
+      const entry = entryId ? state.attendance[uid]?.entries?.[entryId] : null;
+      if (entryId && !entry) return;
+      const day = state.selectedShiftDate, today = getDateKeyFromTs(Date.now(), storeTz);
+      const last = sortedEntries(state.attendance[uid]?.entries).filter(e => e.ts <= getDayStartEndMs(day, storeTz).end).pop();
+      const type = entry ? entry.type : last?.type === "in" ? "out" : "in";
+      const local = entry ? toDatetimeLocalValue(Number(entry.ts), storeTz) : day === today ? toDatetimeLocalValue(Date.now(), storeTz) : `${day}T`;
+      const [dateVal, timeVal] = local.split("T");
+      const field = (id, kind, label, value) => `<label class="block"><span class="block text-xs text-slate-400 mb-1">${label}</span><input type="${kind}" id="${id}" value="${value || ""}" class="block w-full min-w-0 px-4 rounded-2xl border border-slate-200 bg-white text-base font-mono" style="-webkit-appearance:none;appearance:none;height:52px" dir="ltr" /></label>`;
+      showPage(entry ? (ar ? "تعديل الحركة" : "Edit entry") : (ar ? "إضافة حركة" : "Add entry"), "",
+        `<form onsubmit="saveEntry(event, '${uid}', '${safeName}', '${entryId}')" novalidate class="p-5 space-y-5">
+          <p class="text-center text-sm font-extrabold text-slate-900">${memberName}</p>
+          <div class="grid grid-cols-3 gap-2">${[["in", ar ? "دخول" : "In"], ["break", ar ? "بريك" : "Break"], ["out", ar ? "خروج" : "Out"]].map(([v, label]) => `<button type="button" class="entry-type" data-type="${v}" onclick="pickEntryType('${v}')">${label}</button>`).join("")}</div>
+          ${field("entry-date", "date", ar ? "التاريخ" : "Date", dateVal)}
+          ${field("entry-time", "time", ar ? "الساعة" : "Time", timeVal)}
+          <label class="block"><span class="block text-xs text-slate-400 mb-1">${t("notePlaceholder")}</span><input type="text" id="entry-note" value="${String(entry?.note || "").replace(/&/g, "&amp;").replace(/"/g, "&quot;")}" class="w-full px-4 py-3.5 rounded-2xl border border-slate-200 bg-white text-base" /></label>
+          <button type="submit" class="w-full py-4 rounded-2xl bg-indigo-600 text-white font-extrabold text-base">${t("saveBtn")}</button>
+          ${entry ? `<button type="button" onclick="deleteEntry('${uid}', '${safeName}', '${entryId}')" class="w-full py-3 rounded-2xl text-rose-600 font-bold text-sm">${ar ? "حذف الحركة" : "Delete entry"}</button>` : ""}
+        </form>`,
+        `openTimesheetModal('${uid}', '${safeName}')`);
+      window.pickEntryType(type);
+    };
+    async function commitEntries(uid, memberName, entries, note) {
       setLoading(true);
       try {
         await recomputeAndSaveAttendance(uid, entries);
         try { await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "attendance_edit", itemName: memberName || uid, user: state.profile.name, note, ts: Date.now() })); await writeAuditLog("attendance_edit", memberName || uid, note); } catch (_) {}
         showToast(t("savedToast"), "success"); renderApp(); window.openTimesheetModal(uid, memberName);
-      } catch (err) { fail(formatErr(err)); } finally { setLoading(false); }
+      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
+    }
+    window.saveEntry = async function(ev, uid, memberName = "", entryId = "") {
+      ev.preventDefault();
+      if (!can("canEditAttendance")) return;
+      if (uid !== state.profile?.uid && state.members?.[uid] && !isMemberInMyBranch(state.members[uid])) return showToast(t("noPermission"), "error");
+      const storeTz = tz(), ar = isAr();
+      const type = document.querySelector('.entry-type[aria-pressed="true"]').dataset.type;
+      const date = document.getElementById("entry-date").value, time = document.getElementById("entry-time").value;
+      if (!date || !time) return showToast(ar ? "عبّي التاريخ والساعة" : "Date and time are required", "error");
+      const entries = { ...(state.attendance[uid]?.entries || {}) };
+      const old = entryId ? entries[entryId] : null;
+      if (entryId && !old) return;
+      const value = `${date}T${time.slice(0, 5)}`;
+      const ts = old && value === toDatetimeLocalValue(Number(old.ts), storeTz) ? Number(old.ts) : new Date(value).getTime();
+      if (ts > Date.now() + 60000) return showToast(ar ? "ما بصير وقت بالمستقبل" : "Time cannot be in the future", "error");
+      const id = entryId || `e_${ts}_${Math.random().toString(36).slice(2, 6)}`;
+      const before = orderErrors(entries);
+      entries[id] = { ...(old || { id, location: state.meta?.storeName || "" }), type, ts, note: document.getElementById("entry-note").value.trim(), editedBy: state.profile.name };
+      if (!old || old.ts !== ts || old.type !== type) delete entries[id].longApproved;
+      if (orderErrors(entries) > before && !confirm(ar ? "ترتيب الحركات مش مظبوط (مثلاً دخولين ورا بعض أو خروج بدون دخول). نحفظ؟" : "Entries are out of order. Save anyway?")) return;
+      // دوام أطول من الحد: المدير هو اللي بيقرر ينحسب ولا لأ
+      const shift = groupShifts({ entries }).shifts.find(s => s.out && [s.in.id, s.out.id].includes(id));
+      if (shift && !shift.out.longApproved && shift.out.ts - shift.in.ts > MAX_SHIFT_HOURS * 3600000) {
+        const h = Math.floor((shift.out.ts - shift.in.ts) / 3600000);
+        entries[shift.out.id] = { ...entries[shift.out.id], longApproved: confirm(ar ? `هاد الدوام ${h} ساعة. نحسبه كامل؟` : `This shift is ${h} hours. Count all of it?`) };
+      }
+      await commitEntries(uid, memberName, entries, `${old ? "" : "+"}${type} @ ${date} ${formatTimeAMPM(ts, storeTz)}`);
+    };
+    window.deleteEntry = async function(uid, memberName = "", entryId = "") {
+      if (!can("canEditAttendance")) return;
+      if (uid !== state.profile?.uid && state.members?.[uid] && !isMemberInMyBranch(state.members[uid])) return showToast(t("noPermission"), "error");
+      const entries = { ...(state.attendance[uid]?.entries || {}) }, old = entries[entryId];
+      if (!old || !confirm(isAr() ? "متأكد بدك تحذف هالحركة؟" : "Delete this entry?")) return;
+      delete entries[entryId];
+      await commitEntries(uid, memberName, entries, `-${old.type} @ ${getDateKeyFromTs(Number(old.ts), tz())} ${formatTimeAMPM(Number(old.ts), tz())}`);
     };
     window.approveLongShift = async function(uid, outId) {
       if (!can("canEditAttendance") || !isMemberInMyBranch(state.members?.[uid])) return showToast(t("noPermission"), "error");
@@ -1250,7 +1302,11 @@ export function createAttendanceModule(ctx) {
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
     window.setTimesheetViewMode = function(mode) { state.timesheetViewMode = mode; renderApp(); };
-    window.setTimesheetSearch = function(val) { state.timesheetSearch = val; renderApp(); };
+    window.setTimesheetSearch = function(val) { state.timesheetSearch = val; renderApp(); const i = document.getElementById("timesheet-search"); if (i && document.activeElement !== i) { i.focus(); i.setSelectionRange(val.length, val.length); } };
+    window.shiftTimesheetMonth = delta => {
+      const [y, m] = (state.timesheetMonth || state.selectedShiftDate.slice(0, 7)).split("-").map(Number);
+      window.setTimesheetMonth(new Date(Date.UTC(y, m - 1 + delta, 15)).toISOString().slice(0, 7));
+    };
     window.setTimesheetMonth = function(val) { state.timesheetMonth = val; if (val && !state.selectedShiftDate.startsWith(val)) state.selectedShiftDate = `${val}-01`; renderApp(); };
 
     window.openPayrollScheduleModal = function(returnUid = null, returnName = "") {
