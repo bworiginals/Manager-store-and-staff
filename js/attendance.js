@@ -1019,7 +1019,7 @@ export function createAttendanceModule(ctx) {
       const uid = targetUid || (isStoreOwner() ? null : state.profile?.uid), isTeamMode = !uid && can("canViewTimesheets");
       if (!uid && !isTeamMode) return;
       const scopedMembers = getScopedMembers();
-      if (uid && state.members?.[uid]?.role !== "owner" && !isMemberInMyBranch(state.members?.[uid])) {
+      if (uid && uid !== state.profile?.uid && state.members?.[uid]?.role !== "owner" && !isMemberInMyBranch(state.members?.[uid])) {
         return showToast(t("noPermission"), "error");
       }
       const storeTz = tz();
