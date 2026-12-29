@@ -1,4 +1,4 @@
-import { ref, push, update } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { ref, push, update, get } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { db } from "./firebase.js";
 
 const DEFAULT_LABELS = {
@@ -567,9 +567,11 @@ export function buildPayrollDaysBreakdown(member, att = {}, startStr, endStr, ov
           : payRate / 30;
         dayPay = dailyBase + (otH * (dailyBase / dailyCapHours) * overtimeMult);
       }
-      const rawEarlyDays = computeEarlyLeaveDaysForDay(member, dayEntries, workedH);
+      // طلب مقبول: المدير خصم من الرصيد وقت القبول، واللي ما غطّاه الرصيد بس بينخصم من الراتب
+      const approved = dayEntries.find(e => !e.synthetic && e.type === "out" && typeof e.salaryDays === "number");
+      const rawEarlyDays = approved ? approved.salaryDays : computeEarlyLeaveDaysForDay(member, dayEntries, workedH);
       if (rawEarlyDays > 0) {
-        if (remainingLeave > 0) {
+        if (!approved && remainingLeave > 0) {
           remainingLeave = Math.max(0, remainingLeave - rawEarlyDays);
           deductionReason = "مغادرة مبكرة مغطاة من الرصيد";
         } else {
@@ -980,6 +982,45 @@ export function createAttendanceModule(ctx) {
   }
 
   function registerWindowHandlers() {
+    // المغادرة المبكرة المقبولة: نسجّل الخروج بوقت المغادرة المطلوب.
+    // المدير بيقدر يسجّلها بأي وقت، والموظف خلال ربع ساعة من وقتها (قواعد القاعدة).
+    let applyingEarlyLeaves = false;
+    window.applyEarlyLeaves = async function() {
+      const me = state.profile?.uid;
+      if (applyingEarlyLeaves || !me || !state.storeId || navigator.onLine === false) return;
+      applyingEarlyLeaves = true;
+      try {
+        const storeTz = tz(), now = Date.now(), recent = [getDateKeyFromTs(now, storeTz), getDateKeyFromTs(now - 86400000, storeTz)];
+        for (const [reqId, r] of Object.entries(state.leaveRequests || {})) {
+          if (r.type !== "early_leave" || r.status !== "approved" || !recent.includes(r.exitDate)) continue;
+          const exitTs = new Date(`${r.exitDate}T${r.requestedExitTime}`).getTime();
+          if (!(exitTs <= now)) continue;
+          const self = r.uid === me;
+          const manager = can("canEditAttendance") && (self || isMemberInMyBranch(state.members?.[r.uid]));
+          if (!manager && !(self && now - exitTs < 14 * 60000)) continue;
+          const id = `el_${reqId}`, mark = `h_el_${reqId}`;
+          const isOpen = att => {
+            const last = Object.values(att?.entries || {}).sort((a, b) => Number(a.ts) - Number(b.ts)).pop();
+            return Boolean(last) && !att.history?.[mark] && last.type !== "out" && Number(last.ts) <= exitTs;
+          };
+          if (!isOpen(state.attendance?.[r.uid])) continue;
+          const path = `commercial_stores/${state.storeId}/attendance/${r.uid}`;
+          const fresh = (await withTimeout(get(ref(db, path)))).val() || {};
+          if (!isOpen(fresh)) continue;
+          const entry = { id, type: "out", ts: exitTs, location: state.meta?.storeName || "", note: "early_leave", earlyLeave: true, salaryDays: Number(r.salaryDays || 0) };
+          const sum = computeTimesheetSummary({ entries: { ...fresh.entries, [id]: entry } });
+          await withTimeout(update(ref(db, path), {
+            [`entries/${id}`]: entry, [`history/${mark}`]: { action: "early_leave", ts: exitTs },
+            status: sum.status, totalSeconds: sum.netWorkedSec, totalMinutes: Math.floor(sum.netWorkedSec / 60), grossSeconds: sum.grossWorkedSec, breakSeconds: sum.breakSec,
+            checkInTime: sum.firstIn || null, checkOutTime: sum.lastOut || null, lastCheckIn: null, currentBreakStart: null, updatedAt: now, cycleResetAt: now, breakCycleResetAt: null
+          }));
+          showToast(isAr() ? `تم تسجيل خروج ${r.memberName || ""} (مغادرة مبكرة ${r.requestedExitTime})` : `Clocked out ${r.memberName || ""} (early leave ${r.requestedExitTime})`, "success");
+        }
+      } catch (err) { console.warn("applyEarlyLeaves", err); }
+      finally { applyingEarlyLeaves = false; }
+    };
+    setInterval(() => window.applyEarlyLeaves(), 15000);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) setTimeout(() => window.applyEarlyLeaves(), 3000); });
     window.toggleShiftEntriesExpand = function() {
       state.shiftEntriesExpanded = !state.shiftEntriesExpanded;
       renderApp();
