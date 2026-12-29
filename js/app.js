@@ -173,7 +173,28 @@ function getTimezoneOptionsHtml(selectedTz = DEFAULT_STORE_TIMEZONE) {
 
 window.openMyInfoModal = function() {
   const canEditStore = isStoreOwner() && can("canManageSettings"), curr = state.meta?.currency || "JOD", storeTz = getStoreTimeZone(state.meta), displayEmail = auth.currentUser?.email || state.profile?.email || "";
-  openModal(t("myInfo"), `<form onsubmit="saveMyInfo(event)" class="space-y-3 text-xs">${canEditStore ? `<div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5"><p class="font-extrabold text-slate-800">${ui("بيانات الشركة / المتجر", "Store Details")}</p><input type="text" id="my-store-name" value="${escapeSupportHtml(state.meta?.storeName || "")}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" /><select id="my-store-currency" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold">${CURRENCIES.map(c => `<option value="${c.code}" ${curr === c.code ? "selected" : ""}>${c.name}</option>`).join("")}</select><div><label class="block font-bold text-slate-600 mb-1">${ui("المنطقة الزمنية للمتجر (موحّدة لكل الأجهزة)", "Store Timezone (Synced for all devices)")}</label><select id="my-store-timezone" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold font-mono" dir="ltr">${getTimezoneOptionsHtml(storeTz)}</select></div></div>` : `<div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2 text-[11px]"><div class="flex justify-between"><span class="text-slate-500">${t("storeNameLabel")}:</span><b class="text-slate-900">${state.meta?.storeName || state.storeId}</b></div><div class="flex justify-between"><span class="text-slate-500">${t("ownerNameLabel")}:</span><b class="text-slate-900">${state.profile?.name || ""}</b></div><div class="flex justify-between"><span class="text-slate-500">${ui("المنطقة الزمنية", "Timezone")}:</span><b class="text-slate-900 font-mono" dir="ltr">${escapeSupportHtml(storeTz)}</b></div></div>`}<div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">${canEditStore ? `<div class="grid grid-cols-2 gap-2"><input type="text" id="my-name" value="${escapeSupportHtml(state.profile?.name || "")}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" /><input type="text" id="my-job-title" value="${escapeSupportHtml(state.profile?.jobTitle || "")}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" /></div>` : ""}<input type="email" id="my-email" value="${escapeSupportHtml(displayEmail)}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" dir="ltr" /></div><div class="p-3 rounded-2xl bg-amber-50/60 border border-amber-200 space-y-2.5"><input type="password" id="my-current-pass" placeholder="${ui("كلمة السر الحالية", "Current password")}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" /><input type="password" id="my-new-pass" minlength="6" placeholder="${ui("كلمة السر الجديدة (6 أحرف+)", "New password (6+ chars)")}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" /></div><button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm">${t("saveBtn")}</button></form>`);
+  openModal(t("myInfo"), `<form onsubmit="saveMyInfo(event)" class="space-y-3 text-xs">${canEditStore ? "" : `<div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2 text-[11px]"><div class="flex justify-between"><span class="text-slate-500">${t("storeNameLabel")}:</span><b class="text-slate-900">${state.meta?.storeName || state.storeId}</b></div><div class="flex justify-between"><span class="text-slate-500">${t("ownerNameLabel")}:</span><b class="text-slate-900">${state.profile?.name || ""}</b></div><div class="flex justify-between"><span class="text-slate-500">${ui("المنطقة الزمنية", "Timezone")}:</span><b class="text-slate-900 font-mono" dir="ltr">${escapeSupportHtml(storeTz)}</b></div></div>`}<div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">${canEditStore ? `<div class="grid grid-cols-2 gap-2"><input type="text" id="my-name" value="${escapeSupportHtml(state.profile?.name || "")}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" /><input type="text" id="my-job-title" value="${escapeSupportHtml(state.profile?.jobTitle || "")}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" /></div>` : ""}<input type="email" id="my-email" value="${escapeSupportHtml(displayEmail)}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" dir="ltr" /></div><div class="p-3 rounded-2xl bg-amber-50/60 border border-amber-200 space-y-2.5"><input type="password" id="my-current-pass" placeholder="${ui("كلمة السر الحالية", "Current password")}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" /><input type="password" id="my-new-pass" minlength="6" placeholder="${ui("كلمة السر الجديدة (6 أحرف+)", "New password (6+ chars)")}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" /></div><button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm">${t("saveBtn")}</button></form>`);
+};
+window.openStoreInfoModal = function() {
+  if (!(isStoreOwner() && can("canManageSettings"))) return showToast(t("noPermission"), "error");
+  const curr = state.meta?.currency || "JOD", storeTz = getStoreTimeZone(state.meta);
+  openModal(ui("بيانات المتجر", "Store details"), `<form onsubmit="saveStoreInfo(event)" class="space-y-3 text-xs"><div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5"><p class="font-extrabold text-slate-800">${ui("بيانات الشركة / المتجر", "Store Details")}</p><input type="text" id="my-store-name" value="${escapeSupportHtml(state.meta?.storeName || "")}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" /><select id="my-store-currency" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold">${CURRENCIES.map(c => `<option value="${c.code}" ${curr === c.code ? "selected" : ""}>${c.name}</option>`).join("")}</select><div><label class="block font-bold text-slate-600 mb-1">${ui("المنطقة الزمنية للمتجر (موحّدة لكل الأجهزة)", "Store Timezone (Synced for all devices)")}</label><select id="my-store-timezone" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold font-mono" dir="ltr">${getTimezoneOptionsHtml(storeTz)}</select></div></div><button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-extrabold text-sm">${t("saveBtn")}</button></form>`);
+};
+window.saveStoreInfo = async function(e) {
+  e.preventDefault(); if (!(isStoreOwner() && can("canManageSettings"))) return showToast(t("noPermission"), "error");
+  setLoading(true, ui("جاري حفظ المعلومات...", "Saving..."));
+  try {
+    const nextTz = setStoreTimeZone(document.getElementById("my-store-timezone")?.value || DEFAULT_STORE_TIMEZONE);
+    const updates = { storeName: document.getElementById("my-store-name").value.trim(), currency: document.getElementById("my-store-currency").value, timezone: nextTz };
+    await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { ...updates, updatedAt: Date.now() }));
+    state.meta = { ...(state.meta || {}), ...updates };
+    const todayKey = getDateKeyFromTs(Date.now(), nextTz);
+    state.selectedShiftDate = todayKey;
+    state.timesheetMonth = todayKey.slice(0, 7);
+    await writeAuditLog("store_update", state.storeId, "store");
+    saveFullCache();
+    closeModal({ forceAll: true }); showToast(t("savedToast"), "success"); window.renderApp();
+  } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
 };
 window.saveMyInfo = async function(e) {
   e.preventDefault(); const user = auth.currentUser, uid = state.profile?.uid; if (!user || !uid) return;
@@ -184,12 +205,6 @@ window.saveMyInfo = async function(e) {
     if (newEmail !== (user.email || "") || Boolean(newPass)) { await withTimeout(reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, currentPass))); if (newEmail !== (user.email || "")) await withTimeout(updateEmail(user, newEmail)); if (newPass) await withTimeout(updatePassword(user, newPass)); }
     const memberUpdates = { email: newEmail };
     if (canEditStore) {
-      const nextTz = setStoreTimeZone(document.getElementById("my-store-timezone")?.value || DEFAULT_STORE_TIMEZONE);
-      await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { storeName: document.getElementById("my-store-name").value.trim(), currency: document.getElementById("my-store-currency").value, timezone: nextTz, updatedAt: Date.now() }));
-      state.meta = { ...(state.meta || {}), timezone: nextTz };
-      const todayKey = getDateKeyFromTs(Date.now(), nextTz);
-      state.selectedShiftDate = todayKey;
-      state.timesheetMonth = todayKey.slice(0, 7);
       memberUpdates.name = document.getElementById("my-name").value.trim();
       memberUpdates.jobTitle = document.getElementById("my-job-title").value.trim();
     }
@@ -409,7 +424,7 @@ function renderStaffAndTasksOwner() {
   const ownerStore = isStoreOwner();
   const members = getScopedMembers(), staffLimit = getStaffLimitByPlan(state.meta || {}), staffCount = getStaffCount();
   const branchFilter = ownerStore ? `<select onchange="window.setBranchFilter(this.value)" class="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-bold">${getBranchOptionsHtml(state.selectedBranchFilter, true, isArLang())}</select>` : "";
-  return `<div class="bg-white rounded-3xl p-4 border border-slate-100 space-y-3"><div class="flex items-center justify-between gap-2 flex-wrap"><div><h3 class="font-extrabold text-xs">${t("navStaff")} (${members.length})</h3><p class="text-[10px] text-slate-500">${ui("حد الموظفين", "Staff limit")}: ${staffLimit >= 9999 ? "∞" : `${staffCount} / ${staffLimit}`}${isBranchManager() ? ` • ${getBranchName(getMyBranchId())}` : ""}</p></div><div class="flex items-center gap-1.5 flex-wrap">${branchFilter}${ownerStore && can("canManageSettings") ? `<button type="button" onclick="openBranchesModal()" class="px-3 py-1.5 rounded-xl bg-amber-500 text-white text-xs font-bold">${ui("الفروع", "Branches")}</button><button type="button" onclick="openGeoFenceModal()" class="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold">GPS</button><button type="button" onclick="openLateModal()" class="px-3 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-bold">${ui("التأخير", "Lateness")}</button>` : ""}${can("canViewPayroll") ? `<button type="button" onclick="openExportPayrollModal()" class="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold">CSV</button>` : ""}${can("canManageStaff") ? `<button type="button" onclick="openAddStaffModal()" class="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-bold">+ ${t("addStaff")}</button>` : ""}</div></div><div class="space-y-2">${members.map(m => {
+  return `<div class="bg-white rounded-3xl p-4 border border-slate-100 space-y-3"><div class="flex items-center justify-between gap-2 flex-wrap"><div><h3 class="font-extrabold text-xs">${t("navStaff")} (${members.length})</h3><p class="text-[10px] text-slate-500">${ui("حد الموظفين", "Staff limit")}: ${staffLimit >= 9999 ? "∞" : `${staffCount} / ${staffLimit}`}${isBranchManager() ? ` • ${getBranchName(getMyBranchId())}` : ""}</p></div><div class="flex items-center gap-1.5 flex-wrap">${branchFilter}${can("canViewPayroll") ? `<button type="button" onclick="openExportPayrollModal()" class="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold">CSV</button>` : ""}${can("canManageStaff") ? `<button type="button" onclick="openAddStaffModal()" class="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-bold">+ ${t("addStaff")}</button>` : ""}</div></div><div class="space-y-2">${members.map(m => {
     const isOwnerRow = m.role === "owner", sum = computeTimesheetSummary(state.attendance[m.uid] || {}), safeName = (m.name || "").replace(/'/g, "\\'"), roleBadge = m.role === "branch_manager" ? ` • ${ui("مدير فرع", "Branch Mgr")}` : "";
     const isSelfRow = Boolean(state.profile?.uid && m.uid === state.profile.uid);
     const canEditThisRow = can("canManageStaff") && (!isSelfRow || ownerStore);
@@ -418,11 +433,45 @@ function renderStaffAndTasksOwner() {
   }).join("")}</div></div>`;
 }
 
+function settingsRow(icon, title, hint, action, tone = "text-indigo-600 bg-indigo-50") {
+  return `<button type="button" onclick="${action}" class="w-full flex items-center gap-3 px-3 py-3 text-start active:bg-slate-50"><span class="w-9 h-9 shrink-0 rounded-xl flex items-center justify-center ${tone}"><i data-lucide="${icon}" class="w-4 h-4"></i></span><span class="flex-1 min-w-0"><span class="block font-extrabold text-slate-900">${title}</span>${hint ? `<span class="block text-[11px] text-slate-500 truncate">${hint}</span>` : ""}</span><i data-lucide="${isArLang() ? "chevron-left" : "chevron-right"}" class="w-4 h-4 shrink-0 text-slate-300"></i></button>`;
+}
+function settingsGroup(title, rows) {
+  return `<section class="space-y-1.5"><h4 class="px-2 text-[11px] font-extrabold text-slate-500">${title}</h4><div class="bg-white rounded-3xl border border-slate-100 overflow-hidden divide-y divide-slate-100">${rows.join("")}</div></section>`;
+}
+
 function renderSettingsSection(canManageCfg) {
   const ownerStore = isStoreOwner();
   const canEditStoreCfg = ownerStore && canManageCfg;
-  const storeTz = getStoreTimeZone(state.meta);
-  return `<div class="bg-white rounded-3xl p-4 border border-slate-100 space-y-2.5 text-xs"><h3 class="font-extrabold text-sm">${t("navSettings")}</h3><p><b>${t("ownerNameLabel")}:</b> ${state.profile?.name}</p><p><b>${t("storeIdLabel")}:</b> <span class="font-mono">${state.storeId}</span></p><p><b>${ui("المنطقة الزمنية", "Timezone")}:</b> <span class="font-mono" dir="ltr">${escapeSupportHtml(storeTz)}</span></p>${canEditStoreCfg ? `<div class="grid grid-cols-2 gap-2"><button type="button" onclick="openBranchesModal()" class="py-2.5 rounded-2xl bg-amber-500 text-white font-bold">${ui("الفروع", "Branches")}</button><button type="button" onclick="openGeoFenceModal()" class="py-2.5 rounded-2xl bg-slate-900 text-white font-bold">GPS</button><button type="button" onclick="openLateModal()" class="py-2.5 rounded-2xl bg-rose-600 text-white font-bold">${ui("التأخير", "Lateness")}</button><button type="button" onclick="enableBrowserNotifications()" class="py-2.5 rounded-2xl bg-indigo-600 text-white font-bold">${ui("الإشعارات", "Notifications")}</button><button type="button" onclick="exportStoreBackupJson()" class="py-2.5 rounded-2xl bg-emerald-50 text-emerald-700 font-bold">${ui("نسخة JSON", "Export JSON")}</button><label class="col-span-2 py-2.5 rounded-2xl bg-amber-50 text-amber-800 font-bold text-center cursor-pointer">${ui("استعادة JSON", "Import JSON")}<input type="file" accept=".json,application/json" onchange="importStoreBackupJson(this.files[0]); this.value='';" class="hidden" /></label></div>` : ""}<button type="button" onclick="openMyInfoModal()" class="w-full py-3 rounded-2xl bg-indigo-50 text-indigo-700 font-bold">${t("myInfo")}</button><button type="button" onclick="handleLogout()" class="w-full py-3 rounded-2xl bg-slate-100 text-slate-700 font-bold">${t("logoutBtn")}</button>${ownerStore ? `<button type="button" onclick="confirmDeleteAccount()" class="w-full py-3 rounded-2xl bg-rose-50 text-rose-600 font-bold">${t("deleteAccount")}</button>` : ""}</div>`;
+  const meta = state.meta || {}, storeTz = getStoreTimeZone(state.meta);
+  const header = `<div class="bg-white rounded-3xl p-4 border border-slate-100 space-y-1"><h3 class="font-extrabold text-sm">${escapeSupportHtml(meta.storeName || state.storeId)}</h3><p class="text-slate-500">${escapeSupportHtml(state.profile?.name || "")}</p><p class="text-slate-500">${t("storeIdLabel")}: <span class="font-mono text-slate-900" dir="ltr">${state.storeId}</span></p>${canEditStoreCfg ? "" : `<p class="text-slate-500">${ui("المنطقة الزمنية", "Timezone")}: <span class="font-mono" dir="ltr">${escapeSupportHtml(storeTz)}</span></p>`}</div>`;
+  const groups = [];
+  if (canEditStoreCfg) {
+    const dayNames = isArLang() ? ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"] : ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const offDays = [].concat(meta.weeklyOffDays ?? [5]).map(Number).filter(d => d >= 0 && d <= 6);
+    const off = ui("متوقف", "Off"), geo = meta.geoFence || {}, late = meta.lateDeduction || {};
+    groups.push(settingsGroup(ui("المتجر", "Store"), [
+      settingsRow("store", ui("بيانات المتجر", "Store details"), `${escapeSupportHtml(meta.currency || "JOD")} • <span dir="ltr">${escapeSupportHtml(storeTz)}</span>`, "openStoreInfoModal()"),
+      settingsRow("map-pin", ui("الفروع", "Branches"), `${Object.keys(state.branches || {}).length + 1}`, "openBranchesModal()", "text-amber-600 bg-amber-50"),
+    ]));
+    groups.push(settingsGroup(ui("الدوام والرواتب", "Attendance & payroll"), [
+      settingsRow("calendar-off", ui("أيام العطلة", "Weekly off days"), offDays.length ? offDays.map(d => dayNames[d]).join("، ") : ui("لا يوجد", "None"), "openStoreOffDaysModal()"),
+      settingsRow("locate-fixed", ui("موقع الدوام (GPS)", "Work location (GPS)"), geo.enabled ? `${ui("مفعّل", "On")} • ${Number(geo.radiusMeters || 100)} ${ui("متر", "m")}` : off, "openGeoFenceModal()"),
+      settingsRow("alarm-clock", ui("خصم التأخير", "Late deduction"), late.enabled ? `${ui("مفعّل", "On")} • ${ui("سماح", "Grace")} ${Number(late.graceMinutes || 10)} ${ui("دقايق", "min")}` : off, "openLateModal()", "text-rose-600 bg-rose-50"),
+      settingsRow("banknote", ui("موعد دفع الرواتب", "Payroll schedule"), meta.payrollSchedule?.cycle === "weekly" ? ui("أسبوعي", "Weekly") : ui("شهري", "Monthly"), "openPayrollScheduleModal()", "text-emerald-600 bg-emerald-50"),
+    ]));
+    groups.push(settingsGroup(ui("التطبيق والبيانات", "App & data"), [
+      settingsRow("bell", ui("الإشعارات", "Notifications"), "", "enableBrowserNotifications()"),
+      settingsRow("download", ui("نسخة احتياطية", "Backup"), "JSON", "exportStoreBackupJson()", "text-slate-600 bg-slate-100"),
+      `<label class="block cursor-pointer">${settingsRow("upload", ui("استعادة نسخة احتياطية", "Restore backup"), "JSON", "this.closest('label').querySelector('input').click()", "text-slate-600 bg-slate-100")}<input type="file" accept=".json,application/json" onchange="importStoreBackupJson(this.files[0]); this.value='';" class="hidden" /></label>`,
+    ]));
+  }
+  groups.push(settingsGroup(ui("الحساب", "Account"), [
+    settingsRow("user", t("myInfo"), ui("الاسم، البريد، كلمة السر", "Name, email, password"), "openMyInfoModal()"),
+    ...(ownerStore ? [settingsRow("credit-card", ui("الاشتراك", "Subscription"), "", "switchTab('subscriptions')")] : []),
+    settingsRow("log-out", t("logoutBtn"), "", "handleLogout()", "text-slate-600 bg-slate-100"),
+  ]));
+  return `<div class="space-y-3 text-xs">${header}${groups.join("")}${ownerStore ? `<button type="button" onclick="confirmDeleteAccount()" class="w-full py-3 rounded-2xl bg-rose-50 text-rose-600 font-bold">${t("deleteAccount")}</button>` : ""}</div>`;
 }
 
 window.enableBrowserNotifications = async () => { if (!isStoreOwner() || !("Notification" in window)) return showToast(ui("المتصفح لا يدعم الإشعارات", "Notifications not supported"), "error"); if ((await Notification.requestPermission()) !== "granted") return showToast(t("noPermission"), "error"); await update(ref(db, `commercial_stores/${state.storeId}/meta`), { notificationsEnabled: true }); showToast(t("savedToast"), "success"); window.renderApp(); };
