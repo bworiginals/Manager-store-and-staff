@@ -224,6 +224,8 @@ const FALLBACK = {
   monthlyShort: { ar: "شهرية", en: "Monthly" },
   dayUnit: { ar: "يوم", en: "d" },
   leaveBalance: { ar: "رصيد العطل", en: "Leave Balance" },
+  fromBalance: { ar: "من الرصيد", en: "From balance" },
+  fromSalary: { ar: "من الراتب", en: "From salary" },
   remaining: { ar: "المتبقي", en: "Remaining" },
   used: { ar: "مستخدم", en: "Used" },
   carriedShort: { ar: "مرحّل", en: "Carried" },
@@ -387,6 +389,7 @@ export function createTasksLeaveModule(ctx) {
                       : `<span class="font-mono font-bold text-slate-800" dir="ltr">${escapeAttr(r.fromDate)} → ${escapeAttr(r.toDate)}</span><span class="text-slate-500 ms-1">(${escapeAttr(r.days)} ${escapeAttr(tr("dayUnit"))})</span>`
                     }
                     ${r.reason ? `<p class="text-[10px] text-slate-400 truncate">${escapeAttr(r.reason)}</p>` : ""}
+                    ${r.type === "early_leave" && r.status === "approved" && r.salaryDays !== undefined ? `<p class="text-[10px] font-bold text-slate-500 mt-0.5">${tr("fromBalance")}: ${Number(r.deductedDays || 0)} • ${tr("fromSalary")}: ${Number(r.salaryDays || 0)} ${tr("dayUnit")}</p>` : ""}
                   </div>
                   ${renderStatusBadge(r.status)}
                 </div>
@@ -435,6 +438,7 @@ export function createTasksLeaveModule(ctx) {
                     : `<p class="text-[11px] font-mono text-slate-500 mt-0.5" dir="ltr">${escapeAttr(r.fromDate)} → ${escapeAttr(r.toDate)}</p>`
                   }
                   ${r.reason ? `<p class="text-[11px] text-slate-600 mt-0.5">${escapeAttr(r.reason)}</p>` : ""}
+                  ${r.type === "early_leave" && r.status === "approved" && r.salaryDays !== undefined ? `<p class="text-[10px] font-bold text-slate-500 mt-0.5">${tr("fromBalance")}: ${Number(r.deductedDays || 0)} • ${tr("fromSalary")}: ${Number(r.salaryDays || 0)} ${tr("dayUnit")}</p>` : ""}
                 </div>
                 ${renderStatusBadge(r.status)}
               </div>
@@ -796,16 +800,28 @@ export function createTasksLeaveModule(ctx) {
         }
       }
 
+      // المغادرة المبكرة: من الرصيد بقدر المتبقي (شهري أو سنوي حسب الموظف)، والباقي من الراتب
+      const info = getLeaveInfo(member, state.meta || {});
+      let salaryDays = 0;
+      if (isEarly && approve) {
+        const covered = Number(Math.min(days, info.remaining).toFixed(2));
+        salaryDays = Number((days - covered).toFixed(2));
+        days = covered;
+      }
+
       setLoading(true);
       try {
-        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/leaveRequests/${reqId}`), {
+        const decision = {
           status: approve ? "approved" : "rejected",
           deductedDays: approve ? days : 0,
+          ...(isEarly && approve ? { salaryDays } : {}),
           reviewedBy: state.profile.name,
           reviewedAt: Date.now()
-        }));
+        };
+        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/leaveRequests/${reqId}`), decision));
+        Object.assign(reqObj, decision);
         if (approve && days > 0) {
-          const deductFromAnnual = isEarly || reqObj.mode === "annual";
+          const deductFromAnnual = isEarly ? info.mode === "annual" : reqObj.mode === "annual";
           const nextConfig = {
             ...cfg,
             monthlyUsed: !deductFromAnnual ? Number((cfg.monthlyUsed + days).toFixed(2)) : cfg.monthlyUsed,
@@ -817,6 +833,7 @@ export function createTasksLeaveModule(ctx) {
         try { await writeAuditLog(approve ? (isEarly ? "early_leave_approved" : "leave_approved") : "leave_rejected", reqObj.memberName || reqObj.uid, `${days}${tr("dayUnit")}`); } catch (_) {}
         showToast(approve ? tr("leaveApprovedToast") : tr("leaveRejectedToast"), "success");
         ctx.renderApp?.();
+        if (isEarly && approve) window.applyEarlyLeaves?.();
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
