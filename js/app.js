@@ -166,7 +166,7 @@ function syncLeaveSectionUI() {
 }
 
 // رقم الإصدار الظاهر للمستخدم (نفس رقم الكاش بملف sw.js)
-const APP_VERSION = "1.38";
+const APP_VERSION = "1.39";
 const versionLabel = document.getElementById("app-version");
 if (versionLabel) versionLabel.textContent = `v${APP_VERSION}`;
 
@@ -548,7 +548,9 @@ function renderApp(fromData = false) {
   // تاريخ التنقل بين الصفحات عشان الرجوع
   if (lastTab && lastTab !== state.activeTab && !goingBack) tabTrail.push(lastTab);
   if (tabTrail.length > 30) tabTrail.shift();
-  lastTab = state.activeTab; goingBack = false; saveTrail();
+  lastTab = state.activeTab; goingBack = false;
+  if (state.activeTab === (mgrMode ? "overview" : "shift")) tabTrail.length = 0;
+  saveTrail();
   if (html !== undefined && ["settings", "subscriptions", "logs"].includes(state.activeTab)) html = `<button type="button" onclick="goBack()" class="flex items-center gap-1.5 px-3 py-2 mb-2 rounded-xl bg-white border border-slate-200 text-slate-700 text-xs font-bold"><i data-lucide="${isArLang() ? "arrow-right" : "arrow-left"}" class="w-4 h-4"></i>${ui("رجوع", "Back")}</button>` + html;
   if (html !== undefined) paint(main, html, fromData);
   const strip = document.getElementById("last-7-days-strip"); if (strip && shiftStripScrollLeft > 0) strip.scrollLeft = shiftStripScrollLeft;
@@ -597,8 +599,8 @@ function goBack() {
   if (page) return page.querySelector('[aria-label="back"]')?.click();
   if (!state.profile) return;
   const home = hasManagerAccess() ? "overview" : "shift";
-  const prev = tabTrail.pop() || (state.activeTab !== home ? home : null);
-  if (!prev) return;
+  if (state.activeTab === home) return;
+  const prev = tabTrail.pop() || home;
   goingBack = true; state.activeTab = prev;
   try { sessionStorage.setItem("almudeer-tab", prev); } catch (_) {}
   renderApp(); window.scrollTo(0, 0);
@@ -608,18 +610,11 @@ window.goBack = goBack;
 (() => {
   const EDGE = 32, TRIGGER = 70;
   let start = null, dx = 0, target = null;
-  const tip = document.createElement("div");
-  tip.id = "back-tip";
-  tip.style.cssText = "position:fixed;left:0;top:50%;width:40px;height:40px;margin-top:-20px;border-radius:50%;background:#4f46e5;color:#fff;font-size:22px;display:flex;align-items:center;justify-content:center;z-index:100;pointer-events:none;opacity:0;transform:translateX(-44px)";
-  tip.textContent = "←";
-  tip.dir = "ltr";
-  document.body.appendChild(tip);
   const reset = () => {
     target?.removeEventListener("touchmove", move);
     target?.removeEventListener("touchend", end);
     target?.removeEventListener("touchcancel", reset);
     target = null; start = null; dx = 0;
-    tip.style.opacity = "0"; tip.style.transform = "translateX(-44px)";
   };
   function move(e) {
     if (!start) return;
@@ -631,8 +626,6 @@ window.goBack = goBack;
     }
     e.preventDefault(); e.stopPropagation();
     dx = Math.max(0, x);
-    tip.style.opacity = String(Math.min(dx / TRIGGER, 1));
-    tip.style.transform = `translateX(${Math.min(dx, TRIGGER) - 36}px)`;
   }
   function end(e) {
     const go = start?.horizontal && dx >= TRIGGER;
