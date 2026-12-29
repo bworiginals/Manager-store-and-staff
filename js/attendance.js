@@ -1356,7 +1356,9 @@ export function createAttendanceModule(ctx) {
     window.setTimesheetSearch = function(val) { state.timesheetSearch = val; renderApp(); const i = document.getElementById("timesheet-search"); if (i && document.activeElement !== i) { i.focus(); i.setSelectionRange(val.length, val.length); } };
     window.shiftTimesheetWeek = delta => {
       const today = getDateKeyFromTs(Date.now(), tz());
-      const d = new Date(`${state.selectedShiftDate || today}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + delta * 7);
+      // للخلف: آخر يوم بالأسبوع السابق. للأمام: أول يوم بالأسبوع التالي
+      const week = getWeekDaysForDate(state.selectedShiftDate || today);
+      const d = new Date(`${week[delta < 0 ? 0 : 6].key}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + delta);
       let key = d.toISOString().slice(0, 10);
       if (key > today) key = today;
       if (key === state.selectedShiftDate) return;
