@@ -68,7 +68,7 @@ const STORE_TIMEZONES = [
 const state = {
   lang: localStorage.getItem("almudeer_lang") || "ar", user: null, storeId: localStorage.getItem("almudeer_store_id") || "",
   profile: null, meta: null, branches: {}, inventory: {}, logs: {}, auditLogs: {}, members: {}, attendance: {}, tasks: {}, leaveRequests: {},
-  activeTab: "overview", selectedBranchFilter: localStorage.getItem(BRANCH_FILTER_STORAGE_KEY) || "all",
+  activeTab: "overview", selectedBranchFilter: localStorage.getItem(BRANCH_FILTER_STORAGE_KEY) ?? "all",
   billingCycle: "monthly",
   selectedShiftDate: getDateKeyFromTs(Date.now(), DEFAULT_STORE_TIMEZONE), timesheetViewMode: "daily",
   timesheetSearch: "", timesheetMonth: getDateKeyFromTs(Date.now(), DEFAULT_STORE_TIMEZONE).slice(0, 7), searchQuery: "", expandedInventoryId: null, listeners: [], unsubscribers: []
@@ -96,7 +96,8 @@ const getBranchOptionsHtml = (selectedId = "", includeAll = false, isAr = isArLa
 };
 const getScopedMembers = () => {
   const all = Object.values(state.members || {}).filter(m => m.role !== "owner");
-  if (isStoreOwner()) return (state.selectedBranchFilter && state.selectedBranchFilter !== "all") ? all.filter(m => (m.branchId || "") === state.selectedBranchFilter) : all;
+  // القيمة الفاضية معناها الفرع الرئيسي، مش "كل الفروع"
+  if (isStoreOwner()) return (state.selectedBranchFilter !== "all") ? all.filter(m => (m.branchId || "") === state.selectedBranchFilter) : all;
   if (isBranchManager()) return all.filter(m => (m.branchId || "") === getMyBranchId());
   if (can("canManageStaff") || can("canViewTimesheets") || can("canViewPayroll") || can("canEditAttendance")) {
     const myBranch = getMyBranchId();
@@ -165,7 +166,7 @@ function syncLeaveSectionUI() {
 }
 
 // رقم الإصدار الظاهر للمستخدم (نفس رقم الكاش بملف sw.js)
-const APP_VERSION = "1.35";
+const APP_VERSION = "1.36";
 const versionLabel = document.getElementById("app-version");
 if (versionLabel) versionLabel.textContent = `v${APP_VERSION}`;
 
@@ -309,7 +310,7 @@ async function bootWorkspace(uid, storeId) {
   state.selectedShiftDate = todayKey;
   state.timesheetMonth = todayKey.slice(0, 7);
   const savedBranch = localStorage.getItem(BRANCH_FILTER_STORAGE_KEY);
-  state.selectedBranchFilter = isStoreOwner() ? (savedBranch || "all") : (state.profile?.branchId || "");
+  state.selectedBranchFilter = isStoreOwner() ? (savedBranch ?? "all") : (state.profile?.branchId || "");
   if (!state.tabChosen) state.activeTab = hasManagerAccess() ? "overview" : "shift";
 
   const branchesRef = ref(db, `commercial_stores/${storeId}/branches`);
