@@ -386,6 +386,7 @@ window.handleLogout = async function() {
   await signOut(auth);
   state.user = null;
   state.profile = null;
+  tabTrail.length = 0; lastTab = null; saveTrail();
   state.meta = null; state.members = {}; state.attendance = {}; state.branches = {}; state.inventory = {}; state.tasks = {}; state.leaveRequests = {}; state.logs = {}; state.auditLogs = {};
   document.getElementById("app-shell").classList.add("hidden");
   document.getElementById("auth-screen").classList.remove("hidden");
@@ -400,6 +401,12 @@ window.switchTab = function(tab) {
   if (tab === "inventory" && !hasInventoryAccess()) return showToast(t("noPermission"), "error");
   state.activeTab = tab; state.tabChosen = true; try { sessionStorage.setItem("almudeer-tab", tab); } catch (_) {} window.renderApp();
 };
+
+const tabTrail = [];
+// بيضل محفوظ لو الصفحة انعملها تحديث
+try { tabTrail.push(...JSON.parse(sessionStorage.getItem("almudeer-trail") || "[]")); } catch (_) {}
+const saveTrail = () => { try { sessionStorage.setItem("almudeer-trail", JSON.stringify(tabTrail)); } catch (_) {} };
+let lastTab = null, goingBack = false;
 
 function renderOwnerOverview() {
   const storeTz = setStoreTimeZone(state.meta?.timezone || DEFAULT_STORE_TIMEZONE);
@@ -528,6 +535,11 @@ function renderApp(fromData = false) {
   else if (state.activeTab === "leaves") html = ownerStore ? renderOwnerOverview() : attendanceMod.renderEmployeeLeavesTab();
   else if (state.activeTab === "tasks") html = `<div id="tasks-host">${tasksLeaveMod.renderTasksSection(mgrMode)}</div>`;
   if (html !== undefined && ["overview", "shift", "timesheets"].includes(state.activeTab)) html = attendanceMod.renderLongShiftAlerts(state.activeTab === "shift" && !isStoreOwner()) + html;
+  // تاريخ التنقل بين الصفحات عشان الرجوع
+  if (lastTab && lastTab !== state.activeTab && !goingBack) tabTrail.push(lastTab);
+  if (tabTrail.length > 30) tabTrail.shift();
+  lastTab = state.activeTab; goingBack = false; saveTrail();
+  if (html !== undefined && ["settings", "subscriptions", "logs"].includes(state.activeTab)) html = `<button type="button" onclick="goBack()" class="flex items-center gap-1.5 px-3 py-2 mb-2 rounded-xl bg-white border border-slate-200 text-slate-700 text-xs font-bold"><i data-lucide="${isArLang() ? "arrow-right" : "arrow-left"}" class="w-4 h-4"></i>${ui("رجوع", "Back")}</button>` + html;
   if (html !== undefined) paint(main, html, fromData);
   const strip = document.getElementById("last-7-days-strip"); if (strip && shiftStripScrollLeft > 0) strip.scrollLeft = shiftStripScrollLeft;
   lucide.createIcons();
@@ -563,3 +575,68 @@ onAuthStateChanged(auth, async user => {
     document.getElementById("auth-screen")?.classList.remove("hidden");
   }
 });
+
+// ---------- الرجوع: بالسحب من طرف الشاشة اليسار ----------
+function goBack() {
+  const shown = id => { const el = document.getElementById(id); return el && !el.classList.contains("hidden") ? el : null; };
+  const sheet = document.getElementById("time-sheet");
+  if (sheet) return sheet.remove();
+  if (shown("drawer-backdrop")) return window.closeDrawer();
+  if (shown("modal-backdrop")) return window.closeModal();
+  const page = document.getElementById("day-page");
+  if (page) return page.querySelector('[aria-label="back"]')?.click();
+  if (!state.profile) return;
+  const home = hasManagerAccess() ? "overview" : "shift";
+  const prev = tabTrail.pop() || (state.activeTab !== home ? home : null);
+  if (!prev) return;
+  goingBack = true; state.activeTab = prev;
+  try { sessionStorage.setItem("almudeer-tab", prev); } catch (_) {}
+  renderApp(); window.scrollTo(0, 0);
+}
+window.goBack = goBack;
+
+(() => {
+  const EDGE = 32, TRIGGER = 70;
+  let start = null, dx = 0, target = null;
+  const tip = document.createElement("div");
+  tip.id = "back-tip";
+  tip.style.cssText = "position:fixed;left:0;top:50%;width:40px;height:40px;margin-top:-20px;border-radius:50%;background:#4f46e5;color:#fff;font-size:22px;display:flex;align-items:center;justify-content:center;z-index:100;pointer-events:none;opacity:0;transform:translateX(-44px)";
+  tip.textContent = "←";
+  tip.dir = "ltr";
+  document.body.appendChild(tip);
+  const reset = () => {
+    target?.removeEventListener("touchmove", move);
+    target?.removeEventListener("touchend", end);
+    target?.removeEventListener("touchcancel", reset);
+    target = null; start = null; dx = 0;
+    tip.style.opacity = "0"; tip.style.transform = "translateX(-44px)";
+  };
+  function move(e) {
+    if (!start) return;
+    const x = e.touches[0].clientX - start.x, y = Math.abs(e.touches[0].clientY - start.y);
+    if (!start.horizontal) {
+      if (y > 12 && y > x) return reset(); // تمرير عمودي عادي
+      if (x < 12 || x <= y) return;
+      start.horizontal = true;
+    }
+    e.preventDefault(); e.stopPropagation();
+    dx = Math.max(0, x);
+    tip.style.opacity = String(Math.min(dx / TRIGGER, 1));
+    tip.style.transform = `translateX(${Math.min(dx, TRIGGER) - 36}px)`;
+  }
+  function end(e) {
+    const go = start?.horizontal && dx >= TRIGGER;
+    if (start?.horizontal) { e.preventDefault(); e.stopPropagation(); }
+    reset();
+    if (go) goBack();
+  }
+  document.addEventListener("touchstart", e => {
+    reset();
+    const t0 = e.touches[0];
+    if (e.touches.length !== 1 || t0.clientX > EDGE) return;
+    start = { x: t0.clientX, y: t0.clientY }; target = e.target;
+    target.addEventListener("touchmove", move, { passive: false });
+    target.addEventListener("touchend", end);
+    target.addEventListener("touchcancel", reset);
+  }, { passive: true, capture: true });
+})();
