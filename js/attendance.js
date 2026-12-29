@@ -1221,6 +1221,40 @@ export function createAttendanceModule(ctx) {
       b.setAttribute("aria-pressed", on);
       b.className = `entry-type py-3.5 rounded-2xl font-extrabold text-sm border ${on ? "bg-slate-900 text-white border-slate-900" : "bg-white text-slate-500 border-slate-200"}`;
     });
+    // عجلة اختيار الساعة (ساعة / دقيقة / AM-PM)
+    const WHEEL_H = 44;
+    const to12 = v => { const [h, m] = v.split(":").map(Number); return `${((h + 11) % 12) + 1}:${String(m).padStart(2, "0")} ${h < 12 ? "am" : "pm"}`; };
+    window.openTimeWheel = () => {
+      const ar = isAr(), page = document.getElementById("day-page"), input = document.getElementById("entry-time");
+      if (!page || !input) return;
+      document.activeElement?.blur?.();
+      const now = toDatetimeLocalValue(Date.now(), tz()).split("T")[1];
+      const [h, m] = (input.value || now).split(":").map(Number);
+      const col = (name, items) => `<div class="wheel" data-name="${name}" style="height:${WHEEL_H * 5}px;width:72px;overflow-y:auto;scroll-snap-type:y mandatory;overscroll-behavior:contain;scrollbar-width:none;padding:${WHEEL_H * 2}px 0;box-sizing:border-box">${items.map((x, i) => `<div onclick="this.parentNode.scrollTo({top:${i * WHEEL_H},behavior:'smooth'})" style="height:${WHEEL_H}px;line-height:${WHEEL_H}px;scroll-snap-align:center;text-align:center;font-size:24px;color:#0f172a;opacity:.3">${x}</div>`).join("")}</div>`;
+      page.insertAdjacentHTML("beforeend", `<div id="time-sheet" class="fixed inset-0 z-50 flex flex-col justify-end" style="background:rgba(15,23,42,.5)" onclick="if(event.target===this) this.remove()">
+        <div class="bg-white w-full max-w-lg mx-auto" style="border-radius:28px 28px 0 0;padding:12px 16px calc(env(safe-area-inset-bottom) + 20px)">
+          <div class="flex items-center justify-between mb-2"><b class="text-lg text-slate-900">${ar ? "اختر الساعة" : "Select time"}</b><button type="button" id="wheel-done" onclick="pickWheelTime()" class="px-5 py-2.5 rounded-xl bg-indigo-600 text-white font-extrabold text-sm">${ar ? "تم" : "Done"}</button></div>
+          <div dir="ltr" style="position:relative;display:flex;justify-content:center;gap:8px">
+            <div style="position:absolute;left:0;right:0;top:${WHEEL_H * 2}px;height:${WHEEL_H}px;background:rgba(148,163,184,.18);border-radius:14px;pointer-events:none"></div>
+            ${col("h", Array.from({ length: 12 }, (_, i) => i + 1))}${col("m", Array.from({ length: 60 }, (_, i) => String(i).padStart(2, "0")))}${col("p", ["AM", "PM"])}
+          </div>
+        </div>
+      </div>`);
+      const start = { h: ((h + 11) % 12), m, p: h < 12 ? 0 : 1 };
+      page.querySelectorAll("#time-sheet .wheel").forEach(w => {
+        const mark = () => { const i = Math.round(w.scrollTop / WHEEL_H); Array.from(w.children).forEach((c, n) => { c.style.opacity = n === i ? "1" : ".3"; c.style.fontWeight = n === i ? "700" : "400"; }); };
+        w.addEventListener("scroll", mark, { passive: true });
+        w.scrollTop = start[w.dataset.name] * WHEEL_H; mark();
+      });
+    };
+    window.pickWheelTime = () => {
+      const at = name => { const w = document.querySelector(`#time-sheet .wheel[data-name="${name}"]`); return Math.max(0, Math.min(w.children.length - 1, Math.round(w.scrollTop / WHEEL_H))); };
+      const h = ((at("h") + 1) % 12) + (at("p") ? 12 : 0);
+      const value = `${String(h).padStart(2, "0")}:${String(at("m")).padStart(2, "0")}`;
+      document.getElementById("entry-time").value = value;
+      document.getElementById("entry-time-label").textContent = to12(value);
+      document.getElementById("time-sheet").remove();
+    };
     window.openEntryPage = function(uid, memberName = "", entryId = "") {
       if (!can("canEditAttendance")) return;
       if (uid !== state.profile?.uid && state.members?.[uid] && !isMemberInMyBranch(state.members[uid])) return showToast(t("noPermission"), "error");
@@ -1232,16 +1266,24 @@ export function createAttendanceModule(ctx) {
       const type = entry ? entry.type : last?.type === "in" ? "out" : "in";
       const local = entry ? toDatetimeLocalValue(Number(entry.ts), storeTz) : day === today ? toDatetimeLocalValue(Date.now(), storeTz) : `${day}T`;
       const [dateVal, timeVal] = local.split("T");
-      const field = (id, kind, label, value) => `<label class="block"><span class="block text-xs text-slate-400 mb-1">${label}</span><input type="${kind}" id="${id}" value="${value || ""}" class="block w-full min-w-0 px-4 rounded-2xl border border-slate-200 bg-white text-base font-mono" style="-webkit-appearance:none;appearance:none;height:52px" dir="ltr" /></label>`;
-      showPage(entry ? (ar ? "تعديل الحركة" : "Edit entry") : (ar ? "إضافة حركة" : "Add entry"), "",
-        `<form onsubmit="saveEntry(event, '${uid}', '${safeName}', '${entryId}')" novalidate class="p-5 space-y-5">
-          <p class="text-center text-sm font-extrabold text-slate-900">${memberName}</p>
-          <div class="grid grid-cols-3 gap-2">${[["in", ar ? "دخول" : "In"], ["break", ar ? "بريك" : "Break"], ["out", ar ? "خروج" : "Out"]].map(([v, label]) => `<button type="button" class="entry-type" data-type="${v}" onclick="pickEntryType('${v}')">${label}</button>`).join("")}</div>
-          ${field("entry-date", "date", ar ? "التاريخ" : "Date", dateVal)}
-          ${field("entry-time", "time", ar ? "الساعة" : "Time", timeVal)}
-          <label class="block"><span class="block text-xs text-slate-400 mb-1">${t("notePlaceholder")}</span><input type="text" id="entry-note" value="${String(entry?.note || "").replace(/&/g, "&amp;").replace(/"/g, "&quot;")}" class="w-full px-4 py-3.5 rounded-2xl border border-slate-200 bg-white text-base" /></label>
-          <button type="submit" class="w-full py-4 rounded-2xl bg-indigo-600 text-white font-extrabold text-base">${t("saveBtn")}</button>
-          ${entry ? `<button type="button" onclick="deleteEntry('${uid}', '${safeName}', '${entryId}')" class="w-full py-3 rounded-2xl text-rose-600 font-bold text-sm">${ar ? "حذف الحركة" : "Delete entry"}</button>` : ""}
+      const esc = v => String(v || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+      const place = entry?.location || state.meta?.storeName || "";
+      const icon = (name, color = "text-slate-500") => `<span class="w-14 flex justify-center shrink-0"><i data-lucide="${name}" class="w-5 h-5 ${color}"></i></span>`;
+      showPage(entry ? (ar ? "تعديل الحركة" : "Edit Time Entry") : (ar ? "إضافة حركة" : "Add Time Entry"), "",
+        `<form onsubmit="saveEntry(event, '${uid}', '${safeName}', '${entryId}')" novalidate class="bg-white">
+          <div class="px-5 py-5 flex items-center gap-4 border-b border-slate-200"><div class="w-16 h-16 rounded-full bg-slate-100 text-slate-400 font-bold text-2xl flex items-center justify-center shrink-0">${(memberName || "?").trim().charAt(0).toUpperCase()}</div><div class="min-w-0"><p class="text-lg font-extrabold text-slate-900 truncate">${memberName}</p>${entry?.editedBy ? `<p class="text-xs text-slate-400">${ar ? "آخر تعديل" : "Edited by"}: ${esc(entry.editedBy)}</p>` : ""}</div></div>
+          <div class="grid grid-cols-3 gap-2 px-4 py-3 border-b border-slate-100">${[["in", ar ? "دخول" : "In"], ["break", ar ? "بريك" : "Break"], ["out", ar ? "خروج" : "Out"]].map(([v, label]) => `<button type="button" class="entry-type" data-type="${v}" onclick="pickEntryType('${v}')">${label}</button>`).join("")}</div>
+          <div class="flex items-stretch border-b border-slate-100">${icon("log-in", "text-emerald-600")}
+            <input type="date" id="entry-date" value="${dateVal || ""}" class="flex-1 min-w-0 bg-transparent border-0 text-sm text-slate-700" style="-webkit-appearance:none;appearance:none;height:64px;border-radius:0" />
+            <button type="button" id="entry-time-btn" onclick="openTimeWheel()" class="flex-1 px-3 text-base font-bold text-slate-900 border-s border-slate-200"><span id="entry-time-label" dir="ltr">${timeVal ? to12(timeVal) : (ar ? "اختر الساعة" : "Select time")}</span></button>
+            <input type="hidden" id="entry-time" value="${timeVal || ""}" />
+          </div>
+          ${place ? `<div class="flex items-center border-b border-slate-100" style="min-height:64px">${icon("map-pin")}<span class="flex-1 text-sm text-slate-700 truncate pe-4">${esc(place)}</span></div>` : ""}
+          <div class="flex items-center border-b border-slate-100">${icon("align-left")}<input type="text" id="entry-note" value="${esc(entry?.note)}" placeholder="${t("notePlaceholder")}" class="flex-1 min-w-0 bg-transparent border-0 text-base pe-4" style="height:64px" /></div>
+          <div class="p-5 space-y-2">
+            <button type="submit" class="w-full py-4 rounded-2xl bg-indigo-600 text-white font-extrabold text-base">${t("saveBtn")}</button>
+            ${entry ? `<button type="button" onclick="deleteEntry('${uid}', '${safeName}', '${entryId}')" class="w-full py-3 rounded-2xl text-rose-600 font-bold text-sm">${ar ? "حذف الحركة" : "Delete entry"}</button>` : ""}
+          </div>
         </form>`,
         `openTimesheetModal('${uid}', '${safeName}')`);
       window.pickEntryType(type);
