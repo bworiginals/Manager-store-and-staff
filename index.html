@@ -134,12 +134,11 @@
       </form>
 
       <div class="flex flex-wrap items-center justify-center gap-3 text-[11px] text-slate-400 pt-1">
-        <a href="privacy.html" target="_blank" rel="noopener noreferrer" class="hover:underline">سياسة الخصوصية</a>
+        <button type="button" onclick="openLegalModal('privacy')" data-i18n="privacyPolicy" class="hover:underline">سياسة الخصوصية</button>
         <span>•</span>
-        <a href="terms.html" target="_blank" rel="noopener noreferrer" class="hover:underline">شروط الاستخدام</a>
-        <span>•</span>
-        <button type="button" onclick="openLegalModal('privacy')" data-i18n="privacyPolicy" class="hover:underline">عرض سريع</button>
+        <button type="button" onclick="openLegalModal('terms')" data-i18n="termsOfUse" class="hover:underline">شروط الاستخدام</button>
       </div>
+      <p id="app-version" class="text-center text-[10px] text-slate-400 font-mono" dir="ltr"></p>
     </div>
   </section>
 
