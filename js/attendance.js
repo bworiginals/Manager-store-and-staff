@@ -1102,7 +1102,7 @@ export function createAttendanceModule(ctx) {
         state.meta = { ...(state.meta || {}), lateDeduction };
         setActiveLatePolicy(lateDeduction);
         try { await writeAuditLog("late_policy_update", state.storeId, enabled ? "on" : "off"); } catch (_) {}
-        closeModal();
+        closeModal(); renderApp();
         showToast(t("savedToast"), "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
@@ -1135,7 +1135,7 @@ export function createAttendanceModule(ctx) {
         await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { geoFence, updatedAt: Date.now() }));
         state.meta = { ...(state.meta || {}), geoFence };
         try { await writeAuditLog("geofence_update", state.storeId, geoFence.enabled ? `${geoFence.radiusMeters}m` : "off"); } catch (_) {}
-        closeModal();
+        closeModal(); renderApp();
         showToast(t("savedToast"), "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
@@ -1565,7 +1565,7 @@ export function createAttendanceModule(ctx) {
         state.meta = { ...(state.meta || {}), payrollSchedule };
         showToast(t("savedToast"), "success");
         if (returnUid) window.openStaffSalaryCalcModal(returnUid, returnName);
-        else closeModal();
+        else { closeModal(); renderApp(); }
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
