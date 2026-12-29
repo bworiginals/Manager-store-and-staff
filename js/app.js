@@ -1,5 +1,5 @@
 import { createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged, deleteUser, updateEmail, updatePassword, EmailAuthProvider, reauthenticateWithCredential } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { ref, set, get, push, update, remove, off } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { ref, set, get, push, update, remove, off, query, orderByChild, equalTo } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { onValue, resetNet } from "./net.js";
 import { auth, db, secondaryAuth, BILLING_CONFIG, CURRENCIES } from "./firebase.js";
 import { createT, createFormatMoney } from "./i18n.js";
@@ -164,6 +164,11 @@ function syncLeaveSectionUI() {
   const empHost = document.getElementById("employee-leave-host"); if (empHost && !hasManagerAccess()) { empHost.innerHTML = tasksLeaveMod.renderEmployeeLeaveCard(state.profile); lucide.createIcons(); }
 }
 
+// رقم الإصدار الظاهر للمستخدم (نفس رقم الكاش بملف sw.js)
+const APP_VERSION = "1.35";
+const versionLabel = document.getElementById("app-version");
+if (versionLabel) versionLabel.textContent = `v${APP_VERSION}`;
+
 function getTimezoneOptionsHtml(selectedTz = DEFAULT_STORE_TIMEZONE) {
   const active = getStoreTimeZone({ timezone: selectedTz });
   const hasCustom = !STORE_TIMEZONES.some(item => item.id === active);
@@ -319,8 +324,12 @@ async function bootWorkspace(uid, storeId) {
   state.listeners.push(taskRef);
 
   const leaveRef = ref(db, `commercial_stores/${storeId}/leaveRequests`);
-  onValue(leaveRef, snap => { state.leaveRequests = snap.val() || {}; saveFullCache(); if (!(can("canViewTimesheets") ? document.getElementById("owner-leave-host") : document.getElementById("employee-leave-host"))) renderFromData(); else syncLeaveSectionUI(); });
-  state.listeners.push(leaveRef);
+  // الموظف العادي بيقرأ طلباته بس (نفس شرط قواعد Firebase بالزبط)
+  const perms = state.profile?.permissions || {};
+  const seesAllLeaves = state.profile?.role === "owner" || perms.fullManagerView === true || perms.canViewTimesheets === true || perms.canViewPayroll === true;
+  const leaveQuery = seesAllLeaves ? leaveRef : query(leaveRef, orderByChild("uid"), equalTo(uid));
+  onValue(leaveQuery, snap => { state.leaveRequests = snap.val() || {}; saveFullCache(); if (!(can("canViewTimesheets") ? document.getElementById("owner-leave-host") : document.getElementById("employee-leave-host"))) renderFromData(); else syncLeaveSectionUI(); });
+  state.listeners.push(leaveQuery);
 
   const metaRef = ref(db, `commercial_stores/${storeId}/meta`);
   onValue(metaRef, snap => {
@@ -478,7 +487,7 @@ function renderSettingsSection(canManageCfg) {
     ...(ownerStore ? [settingsRow("credit-card", ui("الاشتراك", "Subscription"), "", "switchTab('subscriptions')")] : []),
     settingsRow("log-out", t("logoutBtn"), "", "handleLogout()", "text-slate-600 bg-slate-100"),
   ]));
-  return `<div class="space-y-3 text-xs">${header}${groups.join("")}${ownerStore ? `<button type="button" onclick="confirmDeleteAccount()" class="w-full py-3 rounded-2xl bg-rose-50 text-rose-600 font-bold">${t("deleteAccount")}</button>` : ""}</div>`;
+  return `<div class="space-y-3 text-xs">${header}${groups.join("")}${ownerStore ? `<button type="button" onclick="confirmDeleteAccount()" class="w-full py-3 rounded-2xl bg-rose-50 text-rose-600 font-bold">${t("deleteAccount")}</button>` : ""}<p class="text-center text-[11px] text-slate-400 font-mono pt-1" dir="ltr">v${APP_VERSION}</p></div>`;
 }
 
 window.enableBrowserNotifications = async () => { if (!isStoreOwner() || !("Notification" in window)) return showToast(ui("المتصفح لا يدعم الإشعارات", "Notifications not supported"), "error"); if ((await Notification.requestPermission()) !== "granted") return showToast(t("noPermission"), "error"); await update(ref(db, `commercial_stores/${state.storeId}/meta`), { notificationsEnabled: true }); showToast(t("savedToast"), "success"); window.renderApp(); };
