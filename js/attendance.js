@@ -984,6 +984,29 @@ export function createAttendanceModule(ctx) {
   function registerWindowHandlers() {
     // المغادرة المبكرة المقبولة: نسجّل الخروج بوقت المغادرة المطلوب.
     // المدير بيقدر يسجّلها بأي وقت، والموظف خلال ربع ساعة من وقتها (قواعد القاعدة).
+    // طلبات انقبلت بالنسخة القديمة خصمت من السنوي حتى لو خالص: نعيد توزيعها مرة وحدة
+    async function splitOldApproval(reqId) {
+      const base = `commercial_stores/${state.storeId}`;
+      const r = (await withTimeout(get(ref(db, `${base}/leaveRequests/${reqId}`)))).val();
+      if (!r || r.status !== "approved" || r.salaryDays !== undefined) return r;
+      const member = state.members?.[r.uid]; if (!member) return null;
+      const lc = member.leaveConfig || {}, days = Number(r.deductedDays || 0), round = n => Number(n.toFixed(2));
+      const annualBefore = round(Math.max(0, Number(lc.annualUsed ?? lc.yearlyUsed ?? 0) - days));
+      const info = getLeaveInfo({ ...member, leaveConfig: { ...lc, annualUsed: annualBefore } }, state.meta || {});
+      const covered = round(Math.min(days, info.remaining)), salaryDays = round(days - covered);
+      const leaveConfig = { ...lc, annualUsed: round(annualBefore + (info.mode === "annual" ? covered : 0)) };
+      if (info.mode === "monthly") leaveConfig.monthlyUsed = round(Number(lc.monthlyUsed || 0) + covered);
+      const changes = { [`members/${r.uid}/leaveConfig`]: leaveConfig, [`leaveRequests/${reqId}/salaryDays`]: salaryDays, [`leaveRequests/${reqId}/deductedDays`]: covered };
+      const entry = state.attendance?.[r.uid]?.entries?.[`el_${reqId}`];
+      if (entry) changes[`attendance/${r.uid}/entries/el_${reqId}/salaryDays`] = salaryDays;
+      await withTimeout(update(ref(db, base), changes));
+      member.leaveConfig = leaveConfig;
+      if (entry) entry.salaryDays = salaryDays;
+      Object.assign(state.leaveRequests[reqId], { salaryDays, deductedDays: covered });
+      renderApp();
+      return { ...r, salaryDays, deductedDays: covered };
+    }
+    const earlyLeaveOf = (uid, day) => Object.values(state.leaveRequests || {}).find(r => r.uid === uid && r.type === "early_leave" && r.status === "approved" && r.exitDate === day);
     let applyingEarlyLeaves = false;
     window.applyEarlyLeaves = async function() {
       const me = state.profile?.uid;
@@ -991,8 +1014,9 @@ export function createAttendanceModule(ctx) {
       applyingEarlyLeaves = true;
       try {
         const storeTz = tz(), now = Date.now(), recent = [getDateKeyFromTs(now, storeTz), getDateKeyFromTs(now - 86400000, storeTz)];
-        for (const [reqId, r] of Object.entries(state.leaveRequests || {})) {
+        for (let [reqId, r] of Object.entries(state.leaveRequests || {})) {
           if (r.type !== "early_leave" || r.status !== "approved" || !recent.includes(r.exitDate)) continue;
+          if (r.salaryDays === undefined && isStoreOwner()) r = (await splitOldApproval(reqId)) || r;
           const exitTs = new Date(`${r.exitDate}T${r.requestedExitTime}`).getTime();
           if (!(exitTs <= now)) continue;
           const self = r.uid === me;
@@ -1246,6 +1270,11 @@ export function createAttendanceModule(ctx) {
         <div class="bg-white px-5 pt-5 pb-2">
           <h4 class="text-sm font-extrabold text-slate-900 mb-4">${ar ? "الوقت المسجّل" : "Tracked Time"}</h4>
           <div class="grid grid-cols-2 gap-x-6 gap-y-5">${cell(t("firstInLabel"), time(sum.firstIn))}${cell(t("lastOutLabel"), time(sum.lastOut))}${cell(t("breaksLabel"), hours(sum.breakSec))}${cell(ar ? "ساعات العمل" : "Worked hours", hours(sum.netWorkedSec))}</div>
+          ${(() => {
+            const el = earlyLeaveOf(uid, day); if (!el || el.salaryDays === undefined) return "";
+            const fromSalary = Number(el.salaryDays || 0), fromBalance = Number(el.deductedDays || 0);
+            return `<div id="early-leave-info" class="mt-4 p-3 rounded-2xl text-xs border ${fromSalary > 0 ? "bg-rose-50 border-rose-200 text-rose-800" : "bg-amber-50 border-amber-200 text-amber-800"}"><p class="font-extrabold">${ar ? "مغادرة مبكرة الساعة" : "Early leave at"} <span dir="ltr">${el.requestedExitTime || ""}</span></p><p class="mt-1">${ar ? "من الرصيد" : "From balance"}: <b>${fromBalance}</b> ${ar ? "يوم" : "day"} • ${ar ? "من الراتب" : "From salary"}: <b>${fromSalary}</b> ${ar ? "يوم" : "day"}</p>${fromSalary > 0 ? `<p class="mt-1 font-bold">${ar ? "السبب: رصيد الإجازات ما بيكفي" : "Reason: not enough leave balance"}</p>` : ""}</div>`;
+          })()}
           ${held.map(x => `<div class="mt-4 p-3 rounded-2xl bg-amber-50 border border-amber-200 text-xs"><p class="font-bold text-amber-800">⚠️ ${ar ? `دوام أطول من ${MAX_SHIFT_HOURS} ساعة، لسا مش محسوب` : `Shift over ${MAX_SHIFT_HOURS}h, not counted yet`}</p><button type="button" onclick="approveLongShift('${uid}', '${x.outId}').then(() => openTimesheetModal('${uid}', '${safeName}'))" class="mt-2 px-3 py-2 rounded-xl bg-amber-600 text-white font-bold">${ar ? "اعتمد الساعات" : "Approve hours"}</button></div>`).join("")}
           <button type="button" onclick="toggleDayEntries()" class="w-full py-2 mt-2 flex justify-center text-slate-300" aria-label="entries"><i data-lucide="chevron-down" class="w-6 h-6"></i></button>
           <div id="day-entries">${rows || `<p class="text-xs text-slate-400 text-center py-4 border-t border-slate-100">${ar ? "ما في حركات بهاد اليوم" : "No entries on this day"}</p>`}</div>
@@ -1494,7 +1523,13 @@ export function createAttendanceModule(ctx) {
       const cells = days.map(d => {
         const dayNum = d.dateKey.slice(-2);
         const isDed = d.status === "absent_unpaid" || d.status === "off_unpaid" || d.earlyLeaveDeductDays > 0;
-        const cls = d.status === "present" && d.earlyLeaveDeductDays === 0
+        const req = earlyLeaveOf(uid, d.dateKey);
+        const fromBalance = Number(req?.salaryDays !== undefined ? req.deductedDays || 0 : 0);
+        const leaveShare = d.earlyLeaveDeductDays > 0 ? d.earlyLeaveDeductDays : fromBalance;
+        const leaveTag = leaveShare > 0 ? `<span dir="ltr">-${Math.round(leaveShare * 100)}%</span>` : "";
+        const cls = d.status === "present" && fromBalance > 0 && d.earlyLeaveDeductDays === 0
+          ? "bg-amber-50 border-amber-200 text-amber-800"
+          : d.status === "present" && d.earlyLeaveDeductDays === 0
           ? "bg-emerald-50 border-emerald-200 text-emerald-900"
           : isDed
             ? "bg-rose-50 border-rose-200 text-rose-800"
@@ -1503,15 +1538,14 @@ export function createAttendanceModule(ctx) {
               : d.status === "off"
                 ? "bg-slate-100 border-slate-200 text-slate-600"
                 : "bg-white border-slate-100 text-slate-400";
-        const subTxt = d.earlyLeaveDeductDays > 0
-          ? `${formatHM(d.netWorkedSec)} -${(d.earlyLeaveDeductDays * 100).toFixed(0)}%`
-          : d.netWorkedSec > 0
-            ? formatHM(d.netWorkedSec)
+        const subTxt = d.netWorkedSec > 0
+            ? (leaveTag ? `<span dir="ltr">${Math.floor(d.netWorkedSec / 3600)}:${String(Math.floor(d.netWorkedSec / 60) % 60).padStart(2, "0")}</span>` : formatHM(d.netWorkedSec))
             : d.status === "held" ? (ar ? "معلّق" : "Held") : isDed ? (ar ? "خصم" : "Ded") : d.status === "leave_covered" ? (ar ? "إجازة" : "Leave") : d.status === "off" ? (ar ? "عطلة" : "Off") : "—";
         const titleTxt = `${d.dateKey} • ${formatTimeAMPM(d.firstIn, storeTz)} → ${formatTimeAMPM(d.lastOut, storeTz)}${d.deductionReason ? " • " + d.deductionReason : ""}`;
-        return `<button type="button" title="${titleTxt}" onclick="openTimesheetFromCalendar('${d.dateKey}', '${uid}', '${safeName}');" class="h-14 rounded-xl border p-1 flex flex-col items-center justify-between transition hover:ring-2 hover:ring-indigo-400 ${cls}">
+        return `<button type="button" title="${titleTxt}" onclick="openTimesheetFromCalendar('${d.dateKey}', '${uid}', '${safeName}');" class="${leaveTag ? "h-[4.5rem]" : "h-14"} rounded-xl border p-1 flex flex-col items-center justify-between transition hover:ring-2 hover:ring-indigo-400 ${cls}">
           <span class="text-[11px] font-extrabold font-mono">${dayNum}</span>
           <span class="text-[9px] font-mono font-bold truncate w-full text-center">${subTxt}</span>
+          ${leaveTag ? `<span class="text-[9px] font-extrabold truncate w-full text-center">${leaveTag}</span>` : ""}
         </button>`;
       }).join("");
 
@@ -1521,6 +1555,7 @@ export function createAttendanceModule(ctx) {
           <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">${ar ? "عطلة" : "Off"}</span>
           <span class="px-2 py-0.5 rounded-full bg-sky-100 text-sky-800">${ar ? "إجازة" : "Leave"}</span>
           <span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800">${ar ? "خصم / مغادرة" : "Deducted"}</span>
+          <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">${ar ? "مغادرة من الرصيد" : "Early leave (balance)"}</span>
         </div>`;
 
       openModal(
