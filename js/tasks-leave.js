@@ -637,18 +637,18 @@ export function createTasksLeaveModule(ctx) {
             <b class="font-mono text-slate-900" dir="ltr">${escapeAttr(shiftStart)} → ${escapeAttr(shiftEnd)}</b>
           </div>
           <div class="grid grid-cols-2 gap-2.5">
-            <div>
+            <div class="min-w-0">
               <label class="block font-bold mb-1">${escapeAttr(tr("exitDateLabel"))}</label>
-              <input type="date" id="early-leave-date" min="${today}" value="${today}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" />
+              <input type="date" id="early-leave-date" min="${today}" value="${today}" required class="block min-w-0 h-11 appearance-none bg-white w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" />
             </div>
-            <div>
+            <div class="min-w-0">
               <label class="block font-bold mb-1">${escapeAttr(tr("exitTimeLabel"))}</label>
-              <input type="time" id="early-leave-time" value="${escapeAttr(defaultTime)}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" />
+              <input type="time" id="early-leave-time" value="${escapeAttr(defaultTime)}" required class="block min-w-0 h-11 appearance-none bg-white w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" />
             </div>
           </div>
           <div>
             <label class="block font-bold mb-1">${escapeAttr(tr("reason"))}</label>
-            <input type="text" id="early-leave-reason" required placeholder="${escapeAttr(tr("reasonOptional"))}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200" />
+            <input type="text" id="early-leave-reason" placeholder="${escapeAttr(tr("reasonOptional"))}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200" />
           </div>
           <button type="submit" class="w-full py-3 rounded-2xl bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-sm">${escapeAttr(tr("submitRequest"))}</button>
         </form>
