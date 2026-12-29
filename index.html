@@ -196,14 +196,8 @@
         </button>
       </div>
       <div class="space-y-1 text-xs font-bold">
-        <button type="button" onclick="closeDrawer(); openMyInfoModal();" class="w-full px-3.5 py-2.5 rounded-xl hover:bg-slate-50 flex items-center gap-2.5 text-slate-700">
-          <i data-lucide="user" class="w-4 h-4"></i><span data-i18n="myInfo">معلوماتي</span>
-        </button>
         <button type="button" id="drawer-logs-btn" onclick="closeDrawer(); switchTab('logs');" class="w-full px-3.5 py-2.5 rounded-xl hover:bg-slate-50 flex items-center gap-2.5 text-slate-700">
           <i data-lucide="history" class="w-4 h-4"></i><span data-i18n="navLogs">الحركات</span>
-        </button>
-        <button type="button" id="drawer-subs-btn" onclick="closeDrawer(); switchTab('subscriptions');" class="w-full px-3.5 py-2.5 rounded-xl hover:bg-slate-50 flex items-center gap-2.5 text-slate-700">
-          <i data-lucide="credit-card" class="w-4 h-4"></i><span data-i18n="navSubscriptions">الاشتراكات</span>
         </button>
         <button type="button" id="drawer-settings-btn" onclick="closeDrawer(); switchTab('settings');" class="w-full px-3.5 py-2.5 rounded-xl hover:bg-slate-50 flex items-center gap-2.5 text-slate-700">
           <i data-lucide="settings" class="w-4 h-4"></i><span data-i18n="navSettings">الإعدادات</span>
@@ -213,9 +207,6 @@
         </button>
       </div>
     </div>
-    <button type="button" onclick="closeDrawer(); handleLogout();" class="w-full py-2.5 rounded-xl bg-rose-50 text-rose-600 font-bold text-xs flex items-center justify-center gap-2">
-      <i data-lucide="log-out" class="w-4 h-4"></i><span data-i18n="logoutBtn">تسجيل الخروج</span>
-    </button>
   </aside>
 
   <!-- Modal -->
