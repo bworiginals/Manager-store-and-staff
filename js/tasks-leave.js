@@ -157,7 +157,7 @@ export function getLeaveInfo(member = {}, storeMeta = {}) {
   const mode = lc.mode;
 
   const monthlyTotal = Number((lc.monthlyAllowance + lc.monthlyCarriedOver).toFixed(2));
-  const annualTotal = Number((lc.annualAllowance + lc.annualCarriedOver).toFixed(2));
+  const annualTotal = Number((lc.annualAllowance + lc.yearlyCarriedOver).toFixed(2));
 
   const allowance = mode === "annual" ? annualTotal : monthlyTotal;
   const used = mode === "annual" ? lc.annualUsed : lc.monthlyUsed;
