@@ -1,5 +1,6 @@
 import { ref, push, update } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { db } from "./firebase.js";
+import { notify } from "./push.js";
 
 function parseYMD(str) {
   if (!str || typeof str !== "string") return null;
@@ -708,6 +709,7 @@ export function createTasksLeaveModule(ctx) {
           status: "pending",
           createdAt: Date.now()
         }));
+        notify("early_request");
         closeModal();
         showToast(tr("leaveSubmitted"), "success");
         ctx.renderApp?.();
@@ -758,6 +760,7 @@ export function createTasksLeaveModule(ctx) {
           status: "pending",
           createdAt: Date.now()
         }));
+        notify("leave_request");
         closeModal();
         showToast(tr("leaveSubmitted"), "success");
         ctx.renderApp?.();
@@ -820,6 +823,7 @@ export function createTasksLeaveModule(ctx) {
         };
         await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/leaveRequests/${reqId}`), decision));
         Object.assign(reqObj, decision);
+        notify(approve ? "leave_approved" : "leave_rejected", { target: reqObj.uid });
         if (approve && days > 0) {
           const deductFromAnnual = isEarly ? info.mode === "annual" : reqObj.mode === "annual";
           const nextConfig = {
@@ -884,6 +888,7 @@ export function createTasksLeaveModule(ctx) {
           createdBy: state.profile?.uid || "",
           createdAt: Date.now()
         }));
+        notify("task", { target: document.getElementById("task-assignee")?.value || "all", title: document.getElementById("task-title").value.trim() });
         closeModal();
         showToast(t("savedToast"), "success");
         ctx.syncTasksSectionUI?.();
