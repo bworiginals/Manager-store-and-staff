@@ -895,6 +895,132 @@ function getCurrentCoords(timeoutMs = 10000) {
 }
 function escapeCsvCell(v) { return `"${String(v ?? "").replace(/"/g, '""')}"`; }
 
+/* ===== تصدير الرواتب: PDF و Excel و CSV ===== */
+const xmlEsc = v => String(v ?? "").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const colName = i => (i >= 26 ? String.fromCharCode(64 + Math.floor(i / 26)) : "") + String.fromCharCode(65 + (i % 26));
+function crc32(bytes) {
+  let c = ~0;
+  for (let i = 0; i < bytes.length; i++) { c ^= bytes[i]; for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xEDB88320 & -(c & 1)); }
+  return ~c >>> 0;
+}
+// ملف zip بدون ضغط (هيك بنية ملف xlsx)
+function zipStore(files) {
+  const enc = new TextEncoder(), parts = [], central = [];
+  const u16 = n => [n & 255, (n >> 8) & 255], u32 = n => [...u16(n & 65535), ...u16(n >>> 16)];
+  let offset = 0;
+  for (const [name, text] of files) {
+    const n = enc.encode(name), d = enc.encode(text);
+    const common = [...u16(20), ...u16(0x800), ...u16(0), ...u16(0), ...u16(33), ...u32(crc32(d)), ...u32(d.length), ...u32(d.length), ...u16(n.length), ...u16(0)];
+    parts.push(new Uint8Array([...u32(0x04034b50), ...common]), n, d);
+    central.push(new Uint8Array([...u32(0x02014b50), ...u16(20), ...common, ...u16(0), ...u16(0), ...u16(0), ...u32(0), ...u32(offset)]), n);
+    offset += 30 + n.length + d.length;
+  }
+  const size = central.reduce((s, a) => s + a.length, 0);
+  const end = new Uint8Array([...u32(0x06054b50), ...u16(0), ...u16(0), ...u16(files.length), ...u16(files.length), ...u32(size), ...u32(offset), ...u16(0)]);
+  return [...parts, ...central, end];
+}
+function buildXlsx(table) {
+  const sheet = table.map((row, r) => `<row r="${r + 1}">${row.map((v, c) => {
+    const ref = `${colName(c)}${r + 1}`;
+    // الأعمدة من 9 وطالع أرقام، حتى يقدر يجمعها بالإكسل
+    if (r && c >= 9 && /^-?\d+(\.\d+)?$/.test(String(v))) return `<c r="${ref}"><v>${v}</v></c>`;
+    return `<c r="${ref}" t="inlineStr"><is><t>${xmlEsc(v)}</t></is></c>`;
+  }).join("")}</row>`).join("");
+  const head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+  const pkg = "http://schemas.openxmlformats.org/package/2006", doc = "http://schemas.openxmlformats.org/officeDocument/2006/relationships", main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+  const type = "application/vnd.openxmlformats-officedocument.spreadsheetml";
+  return new Blob(zipStore([
+    ["[Content_Types].xml", `${head}<Types xmlns="${pkg}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${type}.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="${type}.worksheet+xml"/></Types>`],
+    ["_rels/.rels", `${head}<Relationships xmlns="${pkg}/relationships"><Relationship Id="rId1" Type="${doc}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+    ["xl/workbook.xml", `${head}<workbook xmlns="${main}" xmlns:r="${doc}"><sheets><sheet name="Payroll" sheetId="1" r:id="rId1"/></sheets></workbook>`],
+    ["xl/_rels/workbook.xml.rels", `${head}<Relationships xmlns="${pkg}/relationships"><Relationship Id="rId1" Type="${doc}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`],
+    ["xl/worksheets/sheet1.xml", `${head}<worksheet xmlns="${main}"><cols><col min="1" max="26" width="18" customWidth="1"/></cols><sheetData>${sheet}</sheetData></worksheet>`]
+  ]), { type: `${type}.sheet` });
+}
+// PDF: كل صفحة صورة مرسومة بالمتصفح، حتى يطلع العربي مزبوط
+async function buildPayrollPdf({ ar, storeName, from, to, currency, people, total }) {
+  try { await Promise.all([document.fonts.load("700 30px Cairo", "راتب"), document.fonts.load("400 26px Cairo", "راتب")]); } catch (_) {}
+  const W = 1240, H = 1754, M = 70, CARD = 340, GAP = 24, pages = [];
+  const L = (a, e) => (ar ? a : e);
+  let canvas, g, y;
+  const text = (s, x, yy, size, color = "#0f172a", weight = 400, align = "start", max) => {
+    g.font = `${weight} ${size}px Cairo, sans-serif`; g.fillStyle = color; g.textAlign = align; g.direction = ar ? "rtl" : "ltr";
+    g.fillText(String(s), x, yy, max);
+  };
+  const sx = x => (ar ? W - x : x); // x محسوب من بداية السطر
+  const box = (x, yy, w, h, color) => { g.fillStyle = color; g.fillRect(x, yy, w, h); };
+  const newPage = () => {
+    canvas = document.createElement("canvas"); canvas.width = W; canvas.height = H; g = canvas.getContext("2d");
+    box(0, 0, W, H, "#ffffff"); box(0, 0, W, 14, "#4f46e5"); pages.push(canvas);
+    text(L("كشف الرواتب", "Payroll Report"), sx(M), 90, 44, "#0f172a", 700);
+    text(storeName, sx(M), 140, 28, "#475569", 400, "start", 620);
+    text(L(`من \u2066${from}\u2069 إلى \u2066${to}\u2069`, `${from} to ${to}`), sx(W - M), 90, 26, "#475569", 400, "end");
+    box(M, 170, W - 2 * M, 2, "#e2e8f0"); y = 200;
+  };
+  newPage();
+  for (const p of people) {
+    if (y + CARD > H - M) newPage();
+    const c = p.calc;
+    box(M, y, W - 2 * M, CARD, "#f8fafc"); box(M, y, W - 2 * M, 96, "#eef2ff");
+    text(p.name, sx(M + 30), y + 44, 32, "#0f172a", 700, "start", 640);
+    text(p.jobTitle || "", sx(M + 30), y + 80, 22, "#64748b", 400, "start", 640);
+    text(`${c.totalPay} ${currency}`, sx(W - M - 30), y + 62, 38, "#047857", 700, "end");
+    const items = [
+      [L("الراتب الأساسي", "Base pay"), `${c.basePay} ${currency}`], [L("أجر الإضافي", "Overtime pay"), `${c.overtimePay} ${currency}`], [L("ساعات العمل", "Worked hours"), c.workedHours],
+      [L("ساعات إضافية", "Overtime hours"), c.overtimeHours], [L("أيام الحضور", "Attended days"), c.attendedDays], [L("أيام الغياب", "Absent days"), c.absentDays],
+      [L("أيام العطلة", "Days off"), c.offDaysCount], [L("خصم خروج مبكر (يوم)", "Early leave deduction"), c.earlyLeaveDeductDays], [L("ساعات الاستراحة", "Break hours"), c.breakHours]
+    ];
+    items.forEach(([label, value], i) => {
+      const x = M + 30 + (i % 3) * 360, yy = y + 140 + Math.floor(i / 3) * 74;
+      text(label, sx(x), yy, 21, "#64748b", 400, "start", 330);
+      text(value, sx(x), yy + 34, 27, "#0f172a", 700, "start", 330);
+    });
+    y += CARD + GAP;
+  }
+  if (people.length > 1) {
+    if (y + 110 > H - M) newPage();
+    box(M, y, W - 2 * M, 110, "#0f172a");
+    text(L("المجموع", "Total"), sx(M + 30), y + 70, 32, "#ffffff", 700);
+    text(`${total} ${currency}`, sx(W - M - 30), y + 72, 40, "#fbbf24", 700, "end");
+  }
+  const images = pages.map(cv => Uint8Array.from(atob(cv.toDataURL("image/jpeg", 0.9).split(",")[1]), ch => ch.charCodeAt(0)));
+  const enc = new TextEncoder(), chunks = [], offsets = [];
+  let length = 0;
+  const add = d => { const b = typeof d === "string" ? enc.encode(d) : d; chunks.push(b); length += b.length; };
+  const obj = (id, ...body) => { offsets[id] = length; add(`${id} 0 obj\n`); body.forEach(add); add("\nendobj\n"); };
+  add("%PDF-1.4\n");
+  obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+  obj(2, `<< /Type /Pages /Count ${images.length} /Kids [${images.map((_, i) => `${3 + i * 3} 0 R`).join(" ")}] >>`);
+  images.forEach((img, i) => {
+    const id = 3 + i * 3, draw = "q 595 0 0 842 0 0 cm /Im0 Do Q";
+    obj(id, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /XObject << /Im0 ${id + 2} 0 R >> >> /Contents ${id + 1} 0 R >>`);
+    obj(id + 1, `<< /Length ${draw.length} >>\nstream\n${draw}\nendstream`);
+    obj(id + 2, `<< /Type /XObject /Subtype /Image /Width ${W} /Height ${H} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${img.length} >>\nstream\n`, img, "\nendstream");
+  });
+  const xref = length, count = offsets.length;
+  add(`xref\n0 ${count}\n0000000000 65535 f \n${offsets.slice(1).map(o => `${String(o).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<< /Size ${count} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`);
+  return new Blob(chunks, { type: "application/pdf" });
+}
+// على التلفون بنفتح قائمة المشاركة (حفظ أو واتساب)، وغير هيك تنزيل عادي
+async function saveFile(blob, filename) {
+  const file = new File([blob], filename, { type: blob.type });
+  if (window.matchMedia?.("(pointer: coarse)").matches && navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); return true; }
+    catch (err) { if (err?.name === "AbortError") return false; }
+  }
+  const url = URL.createObjectURL(blob), a = document.createElement("a");
+  a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+  return true;
+}
+async function exportPayrollFile(format, table, pdfData, baseName) {
+  const blob = format === "pdf" ? await buildPayrollPdf(pdfData)
+    : format === "xlsx" ? buildXlsx(table)
+    : new Blob(["\uFEFF" + table.map(r => r.map(escapeCsvCell).join(",")).join("\n")], { type: "text/csv;charset=utf-8;" });
+  return saveFile(blob, `${baseName}.${format}`);
+}
+const exportButtons = () => `<div class="grid grid-cols-3 gap-2">${[["pdf", "PDF", "bg-rose-600"], ["xlsx", "Excel", "bg-emerald-600"], ["csv", "CSV", "bg-slate-700"]].map(([v, label, color]) => `<button type="submit" value="${v}" class="py-3 rounded-2xl ${color} text-white font-extrabold text-sm">${label}</button>`).join("")}</div>`;
+
 export function createAttendanceModule(ctx) {
   const { state, formatMoney, formatErr, withTimeout, setLoading, showToast, maybeNotify, writeAuditLog, openModal, closeModal, renderApp, isStoreOwner, can, getLeaveInfo, renderEmployeeLeaveCard, renderOwnerLeaveRequestsSection, renderTasksSection, setShiftStripScrollLeft } = ctx;
   const t = (key, vars) => (typeof ctx.t === "function" ? ctx.t(key, vars) : key);
@@ -1873,11 +1999,12 @@ export function createAttendanceModule(ctx) {
       const { start, end } = getDefaultPayrollRange(state.meta?.payrollSchedule || {}, tz()), members = getScopedMembers();
       const otModeDefault = normalizeOvertimeMode(state.meta?.overtimeMode);
       const ar = isAr();
-      openModal("CSV", `<form onsubmit="exportAllStaffPayrollCSV(event)" class="space-y-3.5 text-xs"><div class="grid grid-cols-2 gap-2.5"><input type="date" id="payroll-start" value="${start}" required class="px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="date" id="payroll-end" value="${end}" required class="px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div class="grid grid-cols-2 gap-2.5"><select id="payroll-ot-mult" class="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="1">1x</option><option value="1.25">1.25x</option><option value="1.5" selected>1.5x</option><option value="2">2x</option></select><select id="payroll-ot-mode" class="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="daily" ${otModeDefault === "daily" ? "selected" : ""}>${getOvertimePolicyLabel("daily", ar)}</option><option value="attended_days" ${otModeDefault === "attended_days" ? "selected" : ""}>${getOvertimePolicyLabel("attended_days", ar)}</option><option value="period_days" ${otModeDefault === "period_days" ? "selected" : ""}>${getOvertimePolicyLabel("period_days", ar)}</option></select></div><div class="space-y-2"><div class="flex items-center justify-between"><span class="font-bold">${t("navStaff")} (<span id="payroll-selected-count" class="font-mono text-emerald-700">${members.length} / ${members.length}</span>)</span><button type="button" id="payroll-select-all-btn" data-checked="1" onclick="togglePayrollSelectAll(this.dataset.checked !== '1')" class="px-3 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-bold text-[11px]">${t("deselectAll")}</button></div><div class="max-h-52 overflow-y-auto space-y-1.5 p-2 rounded-2xl bg-slate-50 border border-slate-100">${members.map(m => `<label class="flex items-center justify-between gap-2.5 p-2.5 rounded-xl bg-white border border-slate-200 cursor-pointer"><div class="flex items-center gap-2.5 min-w-0"><input type="checkbox" value="${m.uid}" checked onchange="updatePayrollSelectedCount()" class="payroll-staff-cb w-4 h-4 accent-emerald-600 rounded shrink-0" /><span class="font-bold text-slate-900 truncate">${m.name || m.uid}</span></div><span class="text-[10px] font-mono text-slate-500">${Number(m.payRate || 0).toFixed(2)}</span></label>`).join("")}</div></div><button type="submit" class="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm">CSV</button></form>`);
+      openModal(ar ? "تصدير الرواتب" : "Export payroll", `<form onsubmit="exportAllStaffPayrollCSV(event)" class="space-y-3.5 text-xs"><div class="grid grid-cols-2 gap-2.5"><input type="date" id="payroll-start" value="${start}" required class="px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="date" id="payroll-end" value="${end}" required class="px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div class="grid grid-cols-2 gap-2.5"><select id="payroll-ot-mult" class="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="1">1x</option><option value="1.25">1.25x</option><option value="1.5" selected>1.5x</option><option value="2">2x</option></select><select id="payroll-ot-mode" class="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="daily" ${otModeDefault === "daily" ? "selected" : ""}>${getOvertimePolicyLabel("daily", ar)}</option><option value="attended_days" ${otModeDefault === "attended_days" ? "selected" : ""}>${getOvertimePolicyLabel("attended_days", ar)}</option><option value="period_days" ${otModeDefault === "period_days" ? "selected" : ""}>${getOvertimePolicyLabel("period_days", ar)}</option></select></div><div class="space-y-2"><div class="flex items-center justify-between"><span class="font-bold">${t("navStaff")} (<span id="payroll-selected-count" class="font-mono text-emerald-700">${members.length} / ${members.length}</span>)</span><button type="button" id="payroll-select-all-btn" data-checked="1" onclick="togglePayrollSelectAll(this.dataset.checked !== '1')" class="px-3 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-bold text-[11px]">${t("deselectAll")}</button></div><div class="max-h-52 overflow-y-auto space-y-1.5 p-2 rounded-2xl bg-slate-50 border border-slate-100">${members.map(m => `<label class="flex items-center justify-between gap-2.5 p-2.5 rounded-xl bg-white border border-slate-200 cursor-pointer"><div class="flex items-center gap-2.5 min-w-0"><input type="checkbox" value="${m.uid}" checked onchange="updatePayrollSelectedCount()" class="payroll-staff-cb w-4 h-4 accent-emerald-600 rounded shrink-0" /><span class="font-bold text-slate-900 truncate">${m.name || m.uid}</span></div><span class="text-[10px] font-mono text-slate-500">${Number(m.payRate || 0).toFixed(2)}</span></label>`).join("")}</div></div>${exportButtons()}</form>`);
       window.updatePayrollSelectedCount();
     };
     window.exportAllStaffPayrollCSV = async function(e) {
       e.preventDefault(); if (!can("canViewPayroll")) return;
+      const format = e.submitter?.value || "pdf", people = [];
       const storeTz = tz();
       const selectedUids = Array.from(document.querySelectorAll(".payroll-staff-cb:checked")).map(cb => cb.value).filter(uid => {
         const m = state.members?.[uid];
@@ -1891,11 +2018,13 @@ export function createAttendanceModule(ctx) {
       const currency = state.meta?.currency || "USD";
       const headers = ["Store ID", "Store Name", "From", "To", "Staff Name", "Role", "Job Title", "Pay Type", "Overtime Mode", "Pay Rate", "Off Days Paid", "Attended Days", "Absent Days", "Early Leave Deduct Days", "Chargeable Absent Days", "Off Days Count", "Working Days Count", "Gross Hours", "Break Hours", "Total Worked Hours", "Regular Hours", "Overtime Hours", "Base Pay", "Overtime Pay", "Total Pay", "Currency"];
       let grandTotal = 0;
-      const rows = selectedUids.map(uid => state.members?.[uid]).filter(Boolean).map(m => { const calc = calcMemberPayrollForRange(m, state.attendance?.[m.uid] || {}, startMs, endMs, overtimeMult, { storeMeta: state.meta || {}, overtimeMode }); grandTotal += Number(calc.totalPay || 0); return [state.storeId, state.meta?.storeName || "", startStr, endStr, m.name || "", m.role || "staff", m.jobTitle || "", calc.payType, calc.overtimeMode, Number(m.payRate || 0).toFixed(2), calc.payOffDays ? "yes" : "no", calc.attendedDays, calc.absentDays, calc.earlyLeaveDeductDays, calc.chargeableAbsentDays, calc.offDaysCount, calc.workingDaysCount, calc.grossHours, calc.breakHours, calc.workedHours, calc.regularHours, calc.overtimeHours, calc.basePay, calc.overtimePay, calc.totalPay, currency].map(escapeCsvCell).join(","); });
-      rows.push(["", "", "", "", "TOTAL", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", grandTotal.toFixed(2), currency].map(escapeCsvCell).join(","));
-      const url = URL.createObjectURL(new Blob(["\uFEFF" + [headers.map(escapeCsvCell).join(","), ...rows].join("\n")], { type: "text/csv;charset=utf-8;" }));
-      const a = document.createElement("a"); a.href = url; a.download = `payroll_${state.storeId}_${startStr}_to_${endStr}.csv`; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
-      try { await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "payroll_export", itemName: `CSV (${selectedUids.length})`, user: state.profile?.name || "", note: `${startStr} → ${endStr} • ${grandTotal.toFixed(2)} ${currency}`, ts: Date.now() })); } catch (_) {}
+      const rows = selectedUids.map(uid => state.members?.[uid]).filter(Boolean).map(m => { const calc = calcMemberPayrollForRange(m, state.attendance?.[m.uid] || {}, startMs, endMs, overtimeMult, { storeMeta: state.meta || {}, overtimeMode }); grandTotal += Number(calc.totalPay || 0); people.push({ name: m.name || "", jobTitle: m.jobTitle || "", calc }); return [state.storeId, state.meta?.storeName || "", startStr, endStr, m.name || "", m.role || "staff", m.jobTitle || "", calc.payType, calc.overtimeMode, Number(m.payRate || 0).toFixed(2), calc.payOffDays ? "yes" : "no", calc.attendedDays, calc.absentDays, calc.earlyLeaveDeductDays, calc.chargeableAbsentDays, calc.offDaysCount, calc.workingDaysCount, calc.grossHours, calc.breakHours, calc.workedHours, calc.regularHours, calc.overtimeHours, calc.basePay, calc.overtimePay, calc.totalPay, currency]; });
+      rows.push(["", "", "", "", "TOTAL", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", grandTotal.toFixed(2), currency]);
+      setLoading(true);
+      try {
+        if (!await exportPayrollFile(format, [headers, ...rows], { ar: state.lang === "ar", storeName: state.meta?.storeName || "", from: startStr, to: endStr, currency, people, total: grandTotal.toFixed(2) }, `payroll_${state.storeId}_${startStr}_to_${endStr}`)) return;
+      } catch (err) { return showToast(formatErr(err), "error"); } finally { setLoading(false); }
+      try { await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "payroll_export", itemName: `${format.toUpperCase()} (${selectedUids.length})`, user: state.profile?.name || "", note: `${startStr} → ${endStr} • ${grandTotal.toFixed(2)} ${currency}`, ts: Date.now() })); } catch (_) {}
       closeModal(); showToast(t("savedToast"), "success");
     };
     window.openExportSingleStaffPayrollModal = function(uid, memberName = "") {
@@ -1905,10 +2034,11 @@ export function createAttendanceModule(ctx) {
       const { start, end } = getDefaultPayrollRange(state.meta?.payrollSchedule || {}, tz()), displayName = memberName || member.name || uid;
       const otModeDefault = normalizeOvertimeMode(state.meta?.overtimeMode || member.overtimeMode);
       const ar = isAr();
-      openModal(`CSV — ${displayName}`, `<form onsubmit="exportSingleStaffPayrollCSV(event, '${uid}', '${displayName.replace(/'/g, "\\'")}')" class="space-y-3.5 text-xs"><div class="grid grid-cols-2 gap-2.5"><input type="date" id="single-payroll-start" value="${start}" required class="px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="date" id="single-payroll-end" value="${end}" required class="px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div class="grid grid-cols-2 gap-2.5"><select id="single-payroll-ot-mult" class="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="1">1x</option><option value="1.25">1.25x</option><option value="1.5" selected>1.5x</option><option value="2">2x</option></select><select id="single-payroll-ot-mode" class="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="daily" ${otModeDefault === "daily" ? "selected" : ""}>${getOvertimePolicyLabel("daily", ar)}</option><option value="attended_days" ${otModeDefault === "attended_days" ? "selected" : ""}>${getOvertimePolicyLabel("attended_days", ar)}</option><option value="period_days" ${otModeDefault === "period_days" ? "selected" : ""}>${getOvertimePolicyLabel("period_days", ar)}</option></select></div><button type="submit" class="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm">CSV</button></form>`);
+      openModal(`${ar ? "تصدير" : "Export"} — ${displayName}`, `<form onsubmit="exportSingleStaffPayrollCSV(event, '${uid}', '${displayName.replace(/'/g, "\\'")}')" class="space-y-3.5 text-xs"><div class="grid grid-cols-2 gap-2.5"><input type="date" id="single-payroll-start" value="${start}" required class="px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="date" id="single-payroll-end" value="${end}" required class="px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div class="grid grid-cols-2 gap-2.5"><select id="single-payroll-ot-mult" class="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="1">1x</option><option value="1.25">1.25x</option><option value="1.5" selected>1.5x</option><option value="2">2x</option></select><select id="single-payroll-ot-mode" class="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="daily" ${otModeDefault === "daily" ? "selected" : ""}>${getOvertimePolicyLabel("daily", ar)}</option><option value="attended_days" ${otModeDefault === "attended_days" ? "selected" : ""}>${getOvertimePolicyLabel("attended_days", ar)}</option><option value="period_days" ${otModeDefault === "period_days" ? "selected" : ""}>${getOvertimePolicyLabel("period_days", ar)}</option></select></div>${exportButtons()}</form>`);
     };
     window.exportSingleStaffPayrollCSV = async function(e, uid, memberName = "") {
       e.preventDefault(); if (!can("canViewPayroll")) return;
+      const format = e.submitter?.value || "pdf";
       const storeTz = tz();
       const member = state.members?.[uid]; if (!member || member.role === "owner") return;
       if (!isMemberInMyBranch(member)) return showToast(t("noPermission"), "error");
@@ -1919,9 +2049,13 @@ export function createAttendanceModule(ctx) {
       const currency = state.meta?.currency || "USD";
       const calc = calcMemberPayrollForRange(member, state.attendance?.[uid] || {}, startMs, endMs, overtimeMult, { storeMeta: state.meta || {}, overtimeMode });
       const headers = ["Store ID", "Store Name", "From", "To", "Staff Name", "Role", "Job Title", "Pay Type", "Overtime Mode", "Pay Rate", "Off Days Paid", "Attended Days", "Absent Days", "Early Leave Deduct Days", "Chargeable Absent Days", "Off Days Count", "Working Days Count", "Gross Hours", "Break Hours", "Total Worked Hours", "Regular Hours", "Overtime Hours", "Base Pay", "Overtime Pay", "Total Pay", "Currency"];
-      const row = [state.storeId, state.meta?.storeName || "", startStr, endStr, member.name || memberName || "", member.role || "staff", member.jobTitle || "", calc.payType, calc.overtimeMode, Number(member.payRate || 0).toFixed(2), calc.payOffDays ? "yes" : "no", calc.attendedDays, calc.absentDays, calc.earlyLeaveDeductDays, calc.chargeableAbsentDays, calc.offDaysCount, calc.workingDaysCount, calc.grossHours, calc.breakHours, calc.workedHours, calc.regularHours, calc.overtimeHours, calc.basePay, calc.overtimePay, calc.totalPay, currency].map(escapeCsvCell).join(",");
-      const url = URL.createObjectURL(new Blob(["\uFEFF" + [headers.map(escapeCsvCell).join(","), row].join("\n")], { type: "text/csv;charset=utf-8;" }));
-      const a = document.createElement("a"); a.href = url; a.download = `payroll_${state.storeId}_${String(member.name || uid).replace(/[^\w\u0600-\u06FF-]+/g, "_")}_${startStr}_to_${endStr}.csv`; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+      const row = [state.storeId, state.meta?.storeName || "", startStr, endStr, member.name || memberName || "", member.role || "staff", member.jobTitle || "", calc.payType, calc.overtimeMode, Number(member.payRate || 0).toFixed(2), calc.payOffDays ? "yes" : "no", calc.attendedDays, calc.absentDays, calc.earlyLeaveDeductDays, calc.chargeableAbsentDays, calc.offDaysCount, calc.workingDaysCount, calc.grossHours, calc.breakHours, calc.workedHours, calc.regularHours, calc.overtimeHours, calc.basePay, calc.overtimePay, calc.totalPay, currency];
+      setLoading(true);
+      try {
+        const fileName = `payroll_${state.storeId}_${String(member.name || uid).replace(/[^\w\u0600-\u06FF-]+/g, "_")}_${startStr}_to_${endStr}`;
+        const pdfData = { ar: state.lang === "ar", storeName: state.meta?.storeName || "", from: startStr, to: endStr, currency, people: [{ name: member.name || memberName || "", jobTitle: member.jobTitle || "", calc }], total: calc.totalPay };
+        if (!await exportPayrollFile(format, [headers, row], pdfData, fileName)) return;
+      } catch (err) { return showToast(formatErr(err), "error"); } finally { setLoading(false); }
       try { await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "payroll_export_single", itemName: member.name || memberName || uid, user: state.profile?.name || "", note: `${startStr} → ${endStr} • ${calc.totalPay} ${currency}`, ts: Date.now() })); } catch (_) {}
       closeModal(); showToast(t("savedToast"), "success");
     };
