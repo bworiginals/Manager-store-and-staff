@@ -571,7 +571,7 @@ export function planLateLedger(member = {}, att = {}, meta = {}, timeZone = ACTI
           const info = leaveInfoOf({ ...member, leaveConfig: lc }, meta);
           rec.kind = source === "balance" ? info.mode : source;
           const left = rec.kind === "annual" ? info.annualRemaining : info.monthlyRemaining;
-          rec.leaveDays = r4(Math.min(want.days, left));
+          rec.leaveDays = r4(meta.leaveOverdraft ? want.days : Math.min(want.days, left));
           if (rec.leaveDays > 0) {
             const k = usedKey(rec.kind);
             lc[k] = r4(Number(info[k] || 0) + rec.leaveDays);
@@ -621,6 +621,7 @@ function countDaysBreakdown(startMs, endMs, offDaysSet, timeZone = ACTIVE_TIMEZO
   return { totalDays: Math.max(1, totalDays), offDaysCount, workingDaysCount: Math.max(0, workingDaysCount) };
 }
 
+let approvedLeaves = () => [];
 export function buildPayrollDaysBreakdown(member, att = {}, startStr, endStr, overtimeMult = 1.5, options = {}) {
   const tz = getStoreTimeZone(options.storeMeta);
   const startDay = parseDateKeyToUtcNoon(startStr, tz);
@@ -710,7 +711,10 @@ export function buildPayrollDaysBreakdown(member, att = {}, startStr, endStr, ov
         deductionReason = "مغطاة من رصيد الإجازة السنوية";
       }
     } else if (!isFuture) {
-      if (remainingLeave > 0) {
+      if (options.storeMeta?.leaveOverdraft && approvedLeaves().some(r => r.uid === member.uid && r.type === "leave" && r.status === "approved" && r.fromDate <= dk && dk <= r.toDate)) {
+        status = "leave_covered";
+        deductionReason = "إجازة مقبولة من الرصيد";
+      } else if (remainingLeave > 0) {
         remainingLeave = Math.max(0, remainingLeave - 1);
         status = "leave_covered";
         deductionReason = "غياب مغطى بالإجازة السنوية";
@@ -807,7 +811,7 @@ export function calcMemberPayrollForRange(member, att = {}, startMs, endMs, over
   const leaveCfg = member?.leaveConfig || {};
   const annualAllowance = Math.max(0, Number(leaveCfg.annualAllowance || 0));
   const annualUsed = Math.max(0, Number(leaveCfg.annualUsed || 0));
-  const annualRemaining = Math.max(0, annualAllowance - annualUsed);
+  const annualRemaining = options.storeMeta?.leaveOverdraft ? annualAllowance + Number(leaveCfg.yearlyCarriedOver || 0) - annualUsed : Math.max(0, annualAllowance - annualUsed);
   const chargeableAbsentDays = totalDeductibleDays;
 
   let regularHours = 0, overtimeHours = 0;
@@ -1031,6 +1035,23 @@ const exportButtons = () => `<div class="grid grid-cols-3 gap-2">${[["pdf", "PDF
 export function createAttendanceModule(ctx) {
   const { state, formatMoney, formatErr, withTimeout, setLoading, showToast, maybeNotify, writeAuditLog, openModal, closeModal, renderApp, isStoreOwner, can, getLeaveInfo, renderEmployeeLeaveCard, renderOwnerLeaveRequestsSection, renderTasksSection, setShiftStripScrollLeft } = ctx;
   const t = (key, vars) => (typeof ctx.t === "function" ? ctx.t(key, vars) : key);
+  approvedLeaves = () => Object.values(state.leaveRequests || {});
+  // الأيام اللي انخصم فيها من رصيد الإجازات (أو من الراتب) خلال شهر، لإظهارها على الرزنامة
+  function leaveUsageByDay(member, uid, month, storeTz) {
+    const map = {}, num = v => Number(Number(v || 0).toFixed(2));
+    const add = (day, label, days, salary) => { if (day.startsWith(month)) (map[day] ||= []).push({ label, days: num(days), salary: num(salary) }); };
+    const ar = isAr();
+    Object.entries(planLateLedger(member, state.attendance?.[uid] || {}, state.meta || {}, storeTz).ledger).forEach(([day, r]) => {
+      if (r.leaveDays > 0 || r.salaryDays > 0) add(day, ar ? "تأخير" : "Late", r.leaveDays, r.salaryDays);
+    });
+    approvedLeaves().filter(r => r.uid === uid && r.status === "approved").forEach(r => {
+      if (r.type === "early_leave") return add(r.exitDate || r.fromDate || "", ar ? "مغادرة مبكرة" : "Early leave", r.deductedDays, r.salaryDays);
+      const list = [];
+      for (let ms = Date.parse(`${r.fromDate}T12:00:00Z`); ms <= Date.parse(`${r.toDate}T12:00:00Z`) && list.length < 366; ms += 86400000) list.push(new Date(ms).toISOString().slice(0, 10));
+      list.forEach(day => add(day, ar ? "إجازة" : "Leave", Number(r.deductedDays || r.days || 0) / list.length, 0));
+    });
+    return map;
+  }
   const isAr = () => state.lang !== "en";
   const tz = () => setStoreTimeZone(state.meta?.timezone || DEFAULT_STORE_TIMEZONE);
 
@@ -1242,7 +1263,7 @@ export function createAttendanceModule(ctx) {
       const lc = member.leaveConfig || {}, days = Number(r.deductedDays || 0), round = n => Number(n.toFixed(2));
       const annualBefore = round(Math.max(0, Number(lc.annualUsed ?? lc.yearlyUsed ?? 0) - days));
       const info = getLeaveInfo({ ...member, leaveConfig: { ...lc, annualUsed: annualBefore } }, state.meta || {});
-      const covered = round(Math.min(days, info.remaining)), salaryDays = round(days - covered);
+      const covered = state.meta?.leaveOverdraft ? days : round(Math.min(days, info.remaining)), salaryDays = round(days - covered);
       const leaveConfig = { ...lc, annualUsed: round(annualBefore + (info.mode === "annual" ? covered : 0)) };
       if (info.mode === "monthly") leaveConfig.monthlyUsed = round(Number(lc.monthlyUsed || 0) + covered);
       const changes = { [`members/${r.uid}/leaveConfig`]: leaveConfig, [`leaveRequests/${reqId}/salaryDays`]: salaryDays, [`leaveRequests/${reqId}/deductedDays`]: covered };
@@ -1323,6 +1344,23 @@ export function createAttendanceModule(ctx) {
     };
     setInterval(() => window.applyLateLedger(), 15000);
     document.addEventListener("visibilitychange", () => { if (!document.hidden) setTimeout(() => window.applyLateLedger(), 3000); });
+
+    window.openLeaveOverdraftModal = function() {
+      if (!canManageStorePolicy()) return showToast(t("noPermission"), "error");
+      const ar = isAr(), on = Boolean(state.meta?.leaveOverdraft);
+      const option = (val, checked, title, hint) => `<label class="flex items-start gap-3 p-3 rounded-2xl bg-slate-50 border border-slate-200 cursor-pointer"><input type="radio" name="leave-overdraft" value="${val}" ${checked ? "checked" : ""} class="mt-1 w-4 h-4 accent-indigo-600" /><span><b class="block">${title}</b><span class="text-[11px] text-slate-500">${hint}</span></span></label>`;
+      openModal(ar ? "عند انتهاء رصيد الإجازات" : "When leave balance runs out", `<form onsubmit="saveLeaveOverdraft(event)" class="space-y-3 text-xs">${option("salary", !on, ar ? "يخصم من الراتب" : "Deduct from salary", ar ? "الزيادة عن الرصيد بتنخصم من الراتب" : "Anything above the balance is taken from salary")}${option("negative", on, ar ? "الرصيد ينزل للسالب" : "Let the balance go negative", ar ? "الإجازات المقبولة والتأخير بينخصموا من الرصيد حتى لو صار بالسالب، وبيترحل السالب. الغياب بدون طلب بعد ما يخلص الرصيد بيضل من الراتب" : "Approved leave and lateness keep using the balance below zero. Unapproved absence with no balance left is still taken from salary")}<button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-extrabold text-sm">${t("saveBtn")}</button></form>`);
+    };
+    window.saveLeaveOverdraft = async function(e) {
+      e.preventDefault(); if (!canManageStorePolicy()) return;
+      const leaveOverdraft = document.querySelector('input[name="leave-overdraft"]:checked')?.value === "negative";
+      setLoading(true);
+      try {
+        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { leaveOverdraft }));
+        state.meta = { ...(state.meta || {}), leaveOverdraft };
+        closeModal(); showToast(t("savedToast"), "success"); renderApp();
+      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
+    };
 
     window.openLateModal = function() {
       if (!canManageStorePolicy()) return showToast(t("noPermission"), "error");
@@ -1513,7 +1551,11 @@ export function createAttendanceModule(ctx) {
       const backToPayrollBtn = (uid && lastPayrollModalContext && lastPayrollModalContext.uid === uid)
         ? `<button type="button" onclick="openStaffSalaryCalcModal('${uid}', '${safeMemberName}')" class="px-2.5 py-1.5 rounded-xl bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-[11px] font-extrabold">${isAr() ? "رجوع للراتب" : "Back to Salary"}</button>`
         : "";
-      openModal(`${t("calendarLabel")} — ${activeMonth}`, `<div class="space-y-3 text-xs">${backToPayrollBtn ? `<div class="flex justify-end">${backToPayrollBtn}</div>` : ""}${staffFilterHtml}<div class="flex items-center justify-between gap-2 bg-slate-50 p-3 rounded-2xl border border-slate-100"><input type="month" value="${activeMonth}" onchange="openFullShiftCalendarModal(this.value, ${uid ? `'${uid}'` : "null"})" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-mono font-bold" dir="ltr" /><div class="text-end font-mono"><span class="text-[10px] text-slate-500 block">${t("monthNetTotal")}</span><b class="text-emerald-700">${formatHM(monthTotalSec)}</b></div></div><div class="grid grid-cols-7 gap-1 text-center text-[10px] font-bold text-slate-400">${weekHeaders.map(h => `<div class="py-1">${h}</div>`).join("")}</div><div class="grid grid-cols-7 gap-1.5">${cells.map(cell => { if (!cell) return `<div class="h-14 rounded-xl bg-slate-50/40"></div>`; const netSec = getDayNetSec(cell.key), hasWork = netSec > 0, isToday = cell.key === todayKey, isSelected = cell.key === state.selectedShiftDate, isOff = offDaysSet.has(parseDateKeyToUtcNoon(cell.key, storeTz).getUTCDay()); return `<button type="button" onclick="closeModal(); selectShiftDate('${cell.key}', ${uid ? `'${uid}'` : "null"});" class="h-14 rounded-xl border p-1 flex flex-col items-center justify-between transition ${isSelected ? "bg-indigo-600 text-white border-indigo-600" : isToday ? "bg-indigo-50 text-indigo-900 border-indigo-300" : hasWork ? "bg-emerald-50/70 text-slate-900 border-emerald-200 hover:border-emerald-400" : isOff ? "bg-amber-50/80 text-amber-800 border-amber-200" : "bg-white text-slate-500 border-slate-100 hover:border-slate-300"}"><span class="text-[11px] font-extrabold font-mono">${cell.day}</span><span class="text-[9px] font-mono font-bold leading-tight ${isSelected ? "text-indigo-100" : hasWork ? "text-emerald-700" : isOff ? "text-amber-700" : "text-slate-300"}">${hasWork ? formatHM(netSec) : (isOff ? t("offDayLabel") : "—")}</span></button>`; }).join("")}</div></div>`);
+      const usage = uid ? leaveUsageByDay(member, uid, activeMonth, storeTz) : {};
+      const usageBadge = key => { const u = usage[key]; if (!u) return ""; const d = Number(u.reduce((n, x) => n + x.days, 0).toFixed(2)), sal = u.some(x => x.salary > 0); return `<span class="block text-[8px] leading-none font-extrabold rounded px-0.5 ${sal && !d ? "bg-rose-100 text-rose-700" : "bg-amber-200 text-amber-900"}" dir="ltr">${d ? `-${d}` : "$"}</span>`; };
+      const usageRows = Object.keys(usage).sort().flatMap(day => usage[day].map(x => `<div class="flex items-center justify-between gap-2 p-2 rounded-xl bg-amber-50 border border-amber-200"><b class="font-mono" dir="ltr">${day}</b><span>${x.label}</span><span class="font-bold">${x.days ? `${isAr() ? "من الرصيد" : "Balance"} ${x.days}` : ""}${x.salary ? ` <span class="text-rose-600">${isAr() ? "من الراتب" : "Salary"} ${x.salary}</span>` : ""}</span></div>`));
+      const usageHtml = usageRows.length ? `<div class="space-y-1.5"><p class="font-extrabold">${isAr() ? "استخدام الإجازات بهالشهر (بالأيام)" : "Leave used this month (days)"}</p>${usageRows.join("")}</div>` : "";
+      openModal(`${t("calendarLabel")} — ${activeMonth}`, `<div class="space-y-3 text-xs">${backToPayrollBtn ? `<div class="flex justify-end">${backToPayrollBtn}</div>` : ""}${staffFilterHtml}<div class="flex items-center justify-between gap-2 bg-slate-50 p-3 rounded-2xl border border-slate-100"><input type="month" value="${activeMonth}" onchange="openFullShiftCalendarModal(this.value, ${uid ? `'${uid}'` : "null"})" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-mono font-bold" dir="ltr" /><div class="text-end font-mono"><span class="text-[10px] text-slate-500 block">${t("monthNetTotal")}</span><b class="text-emerald-700">${formatHM(monthTotalSec)}</b></div></div><div class="grid grid-cols-7 gap-1 text-center text-[10px] font-bold text-slate-400">${weekHeaders.map(h => `<div class="py-1">${h}</div>`).join("")}</div><div class="grid grid-cols-7 gap-1.5">${cells.map(cell => { if (!cell) return `<div class="h-14 rounded-xl bg-slate-50/40"></div>`; const netSec = getDayNetSec(cell.key), hasWork = netSec > 0, isToday = cell.key === todayKey, isSelected = cell.key === state.selectedShiftDate, isOff = offDaysSet.has(parseDateKeyToUtcNoon(cell.key, storeTz).getUTCDay()); return `<button type="button" onclick="closeModal(); selectShiftDate('${cell.key}', ${uid ? `'${uid}'` : "null"});" class="h-14 rounded-xl border p-1 flex flex-col items-center justify-between transition ${isSelected ? "bg-indigo-600 text-white border-indigo-600" : isToday ? "bg-indigo-50 text-indigo-900 border-indigo-300" : hasWork ? "bg-emerald-50/70 text-slate-900 border-emerald-200 hover:border-emerald-400" : isOff ? "bg-amber-50/80 text-amber-800 border-amber-200" : "bg-white text-slate-500 border-slate-100 hover:border-slate-300"}"><span class="text-[11px] font-extrabold font-mono">${cell.day}</span><span class="text-[9px] font-mono font-bold leading-tight ${isSelected ? "text-indigo-100" : hasWork ? "text-emerald-700" : isOff ? "text-amber-700" : "text-slate-300"}">${hasWork ? formatHM(netSec) : (isOff ? t("offDayLabel") : "—")}</span>${usageBadge(cell.key)}</button>`; }).join("")}</div>${usageHtml}</div>`);
     };
     window.openShiftDateModal = function(dateKey, targetUid = null, memberName = "") {
       const uid = targetUid || state.profile?.uid; if (!uid) return;
