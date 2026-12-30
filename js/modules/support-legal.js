@@ -154,7 +154,7 @@ export function createSupportLegalModule(ctx) {
 
     window.exportStoreBackupJson = () => {
       if (!can("canManageSettings")) return;
-      const url = URL.createObjectURL(new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), storeId: state.storeId, meta: state.meta, branches: state.branches, inventory: state.inventory, tasks: state.tasks, leaveRequests: state.leaveRequests, logs: state.logs, auditLogs: state.auditLogs }, null, 2)], { type: "application/json" }));
+      const url = URL.createObjectURL(new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), storeId: state.storeId, meta: state.meta, branches: state.branches, inventory: state.allInventory || state.inventory, tasks: state.allTasks || state.tasks, leaveRequests: state.leaveRequests, logs: state.logs, auditLogs: state.auditLogs }, null, 2)], { type: "application/json" }));
       const a = document.createElement("a"); a.href = url; a.download = `backup_${state.storeId}.json`; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
       showToast(t("savedToast"), "success");
     };
