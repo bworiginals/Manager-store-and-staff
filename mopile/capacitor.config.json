@@ -1,8 +1,0 @@
-{
-  "appId": "app.tillcrew",
-  "appName": "Tillcrew",
-  "webDir": "www",
-  "plugins": {
-    "CapacitorHttp": { "enabled": true }
-  }
-}
