@@ -26,7 +26,7 @@ export function createBillingUiModule(ctx) {
     const d = daysLeft(state.meta);
     if (!isStoreOwner() || d === null || d > 5) return "";
     const text = d < 0
-      ? L("انتهى اشتراكك ورجعت للخطة المجانية. أقدم 5 موظفين بس بقدروا يسجلوا دوام. بياناتك محفوظة.", "Your subscription ended and you are on the free plan. Only your 5 longest-standing staff can clock in. Your data is safe.")
+      ? L("انتهى اشتراكك ورجعت للخطة المجانية. الفرع الرئيسي بس شغال، وأقدم 5 موظفين فيه بقدروا يسجلوا دوام. بياناتك محفوظة.", "Your subscription ended and you are on the free plan. Only the main branch works: its 5 longest-standing staff can clock in. Your data is safe.")
       : d === 0 ? L("اشتراكك بينتهي اليوم. جدّده عشان ما يتوقف إشي.", "Your subscription ends today. Renew to keep everything running.")
       : L(`باقي على انتهاء اشتراكك ${d === 1 ? "يوم واحد" : d === 2 ? "يومين" : `${d} أيام`}. جدّده عشان ما يتوقف إشي.`, `Your subscription ends in ${d} day(s). Renew to keep everything running.`);
     return `<button type="button" onclick="switchTab('subscriptions')" class="w-full text-start p-3.5 mb-3 rounded-2xl border text-xs font-bold ${d < 0 ? "bg-rose-50 border-rose-200 text-rose-900" : "bg-amber-50 border-amber-200 text-amber-900"}">${text}</button>`;
