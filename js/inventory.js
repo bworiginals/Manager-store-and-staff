@@ -271,6 +271,7 @@ export function createInventoryModule(ctx) {
       if (!can("canManageInventory")) return showToast(t("noPermission"), "error");
       openModal(t("addItem"), `
         <form onsubmit="saveProduct(event)" class="space-y-3">
+          ${ctx.isStoreOwner() && Object.keys(state.branches || {}).length ? `<label class="block text-[11px] font-bold text-slate-600"><span class="block mb-1">${ui("الفرع", "Branch")}</span><select id="prod-branch" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-bold">${ctx.getBranchOptionsHtml(ctx.viewBranch() === "all" ? "" : ctx.viewBranch(), false, ctx.isArLang())}</select></label>` : ""}
           <input type="text" id="prod-name" required placeholder="${ui("اسم الصنف", "Item name")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
           <div class="grid grid-cols-2 gap-2.5">
             <input type="text" id="prod-sku" value="${escapeAttr(prefillBarcode)}" placeholder="${ui("باركود (اختياري)", "Barcode (optional)")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" />
@@ -296,7 +297,8 @@ export function createInventoryModule(ctx) {
           name: document.getElementById("prod-name").value.trim(), sku: skuOrBarcode, barcode: skuOrBarcode,
           category: document.getElementById("prod-cat").value.trim() || "General",
           qty: Number(document.getElementById("prod-qty").value || 0), cost: Number(document.getElementById("prod-cost").value || 0),
-          sellPrice: Number(document.getElementById("prod-sell").value || 0), minStock: 5, updatedAt: Date.now()
+          sellPrice: Number(document.getElementById("prod-sell").value || 0), minStock: 5, updatedAt: Date.now(),
+          branchId: document.getElementById("prod-branch")?.value ?? (ctx.viewBranch() === "all" ? "" : ctx.viewBranch())
         }));
         closeModal(); showToast(t("savedToast"), "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
@@ -307,6 +309,7 @@ export function createInventoryModule(ctx) {
       const item = state.inventory?.[itemId]; if (!item) return;
       openModal(ui("تعديل الصنف", "Edit Item"), `
         <form onsubmit="saveProductEdit(event, '${itemId}')" class="space-y-3">
+          ${ctx.isStoreOwner() && Object.keys(state.branches || {}).length ? `<label class="block text-[11px] font-bold text-slate-600"><span class="block mb-1">${ui("الفرع", "Branch")}</span><select id="edit-prod-branch" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-bold">${ctx.getBranchOptionsHtml(item.branchId || "", false, ctx.isArLang())}</select></label>` : ""}
           <input type="text" id="edit-prod-name" value="${escapeAttr(item.name || "")}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
           <div class="grid grid-cols-2 gap-2.5">
             <input type="text" id="edit-prod-sku" value="${escapeAttr(item.barcode || item.sku || "")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono" />
@@ -333,7 +336,8 @@ export function createInventoryModule(ctx) {
       try {
         await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/inventory/${itemId}`), {
           name, sku: skuOrBarcode, barcode: skuOrBarcode, category: document.getElementById("edit-prod-cat").value.trim() || "General",
-          qty, cost: Number(document.getElementById("edit-prod-cost").value || 0), sellPrice: Number(document.getElementById("edit-prod-sell").value || 0), updatedAt: Date.now()
+          qty, cost: Number(document.getElementById("edit-prod-cost").value || 0), sellPrice: Number(document.getElementById("edit-prod-sell").value || 0), updatedAt: Date.now(),
+          ...(document.getElementById("edit-prod-branch") ? { branchId: document.getElementById("edit-prod-branch").value } : {})
         }));
         notifyLowStock(before, qty);
         await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "edit_item", itemName: name, user: state.profile?.name || "", note: `qty=${qty}`, ts: Date.now() }));
