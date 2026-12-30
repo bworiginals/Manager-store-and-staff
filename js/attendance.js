@@ -1,5 +1,6 @@
 import { ref, push, update, get } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { db } from "./firebase.js";
+import { getLeaveInfo as leaveInfoOf } from "./tasks-leave.js";
 
 const DEFAULT_LABELS = {
   lateShort: (mins) => `Late ${mins}m`,
@@ -366,7 +367,7 @@ export function evaluatePunctuality(member, firstInTs, dateKey, tFn = null, time
   const [y, m, d] = String(dateKey).split("-").map(Number);
   const shiftStartMs = zonedWallTimeToMs(y || 1970, m || 1, d || 1, hh, mm, 0, 0, timeZone);
   const diffMin = Math.round((firstInTs - shiftStartMs) / 60000);
-  const graceMin = Number((ACTIVE_LATE?.enabled && ACTIVE_LATE.graceMinutes) || (member?.graceMinutes ?? 10));
+  const graceMin = Number((ACTIVE_LATE?.enabled ? ACTIVE_LATE.graceMinutes : undefined) ?? member?.graceMinutes ?? 10);
   if (diffMin > graceMin) {
     const label = tFn ? tFn("lateMinutesShort", { mins: diffMin }) : DEFAULT_LABELS.lateShort(diffMin);
     return { status: "late", diffMin, label };
@@ -501,10 +502,81 @@ export function computeLate(member = {}, att = {}, dateKey, meta = {}, timeZone 
     prev = e.type;
   }
   if (!first) return null;
-  const p = evaluatePunctuality({ ...member, graceMinutes: cfg.graceMinutes || member.graceMinutes }, first.ts, dateKey, null, timeZone);
+  const p = evaluatePunctuality({ ...member, graceMinutes: cfg.graceMinutes ?? member.graceMinutes }, first.ts, dateKey, null, timeZone);
   if (p.status !== "late") return null;
-  const days = Math.min(1, Number((p.diffMin / (computeMemberShiftHours(member) * 60)).toFixed(4)));
-  return { minutes: p.diffMin, days, entryId: first.id, forgiven: Boolean(first.lateForgiven) };
+  // كم من اليوم بينخصم: الدقايق الفعلية، أو مقرّبة لأعلى، أو قيمة ثابتة لكل مرة
+  const shiftMin = computeMemberShiftHours(member) * 60, step = Number(cfg.roundMinutes || 30);
+  const base = cfg.method === "fixed" ? Number(cfg.fixedDays || 0.25) : (cfg.method === "round" ? Math.ceil(p.diffMin / step) * step : p.diffMin) / shiftMin;
+  const days = Math.min(1, Number((base * Number(cfg.multiplier || 1)).toFixed(4)));
+  return { minutes: p.diffMin, days, entryId: first.id, ts: first.ts, forgiven: Boolean(first.lateForgiven) };
+}
+
+// سجل خصومات التأخير: كل يوم بينحسب مرة وحدة وبينقفل، وما بينعاد حسابه إلا إذا تغيّر وقت الدخول أو المسامحة
+export function planLateLedger(member = {}, att = {}, meta = {}, timeZone = ACTIVE_TIMEZONE, todayKey = getDateKeyFromTs(Date.now(), timeZone)) {
+  const cfg = meta?.lateDeduction || {}, r4 = n => Number(n.toFixed(4));
+  const ledger = { ...(att.lateLedger || {}) }, changes = {}, lc = { ...(member.leaveConfig || {}) };
+  const result = () => ({ ledger, changes, leaveConfig: lc });
+  if (!Object.keys(att.entries || {}).length) return result();
+  const usedKey = kind => kind === "annual" ? "annualUsed" : "monthlyUsed";
+  const periodOf = kind => (kind === "annual" ? lc.lastYearlyPeriodKey : lc.lastMonthlyPeriodKey) || "";
+  const refund = rec => {
+    if (!(rec.leaveDays > 0)) return;
+    const k = usedKey(rec.kind), used = Number(lc[k] ?? (rec.kind === "annual" ? lc.yearlyUsed : 0) ?? 0);
+    // إذا الفترة اتجددت، بيرجع الرصيد على المرحّل
+    const fromUsed = (rec.period || "") === periodOf(rec.kind) ? Math.min(used, rec.leaveDays) : 0;
+    lc[k] = r4(used - fromUsed);
+    const rest = r4(rec.leaveDays - fromUsed), carry = rec.kind === "annual" ? "yearlyCarriedOver" : "monthlyCarriedOver";
+    if (rest > 0) lc[carry] = r4(Number(lc[carry] || 0) + rest);
+  };
+  const keys = new Set(Object.keys(ledger));
+  if (cfg.enabled && cfg.since) {
+    let ms = Date.parse(`${todayKey}T12:00:00Z`);
+    for (let i = 0; i < 62; i += 1, ms -= 86400000) {
+      const k = new Date(ms).toISOString().slice(0, 10);
+      if (k >= cfg.since) keys.add(k);
+    }
+  }
+  [...keys].sort().forEach(day => {
+    const have = ledger[day];
+    if (have) {
+      let prev = "out", first = null;
+      for (const e of getEffectiveEntriesForDate(att, day, timeZone)) {
+        if (e.type === "in" && prev === "out" && !e.synthetic) { first = e; break; }
+        prev = e.type;
+      }
+      if (first && first.ts === have.ts && Boolean(first.lateForgiven) === Boolean(have.forgiven)) return;
+      refund(have);
+      delete ledger[day];
+      changes[day] = null;
+    }
+    const want = computeLate(member, att, day, meta, timeZone);
+    if (!want) return;
+    const rec = { ts: want.ts, entryId: want.entryId, minutes: want.minutes, forgiven: want.forgiven, free: false, days: 0, leaveDays: 0, salaryDays: 0, kind: "", period: "" };
+    if (!want.forgiven && member.payType !== "hourly") {
+      const usedFree = Object.entries(ledger).filter(([k, v]) => k.slice(0, 7) === day.slice(0, 7) && k < day && v.free).length;
+      if (usedFree < Number(cfg.freePerMonth || 0)) rec.free = true;
+      else {
+        rec.days = want.days;
+        const source = cfg.source || "salary";
+        if (source === "salary") rec.salaryDays = want.days;
+        else {
+          const info = leaveInfoOf({ ...member, leaveConfig: lc }, meta);
+          rec.kind = source === "balance" ? info.mode : source;
+          const left = rec.kind === "annual" ? info.annualRemaining : info.monthlyRemaining;
+          rec.leaveDays = r4(Math.min(want.days, left));
+          if (rec.leaveDays > 0) {
+            const k = usedKey(rec.kind);
+            lc[k] = r4(Number(info[k] || 0) + rec.leaveDays);
+            rec.period = periodOf(rec.kind);
+          }
+          if (cfg.fallback !== "none") rec.salaryDays = r4(want.days - rec.leaveDays);
+        }
+      }
+    }
+    ledger[day] = rec;
+    changes[day] = rec;
+  });
+  return result();
 }
 export function normalizeOffDays(days) {
   if (!Array.isArray(days)) return [];
@@ -561,6 +633,7 @@ export function buildPayrollDaysBreakdown(member, att = {}, startStr, endStr, ov
   const cur = new Date(startDay);
   const todayKey = getDateKeyFromTs(Date.now(), tz);
 
+  const lateLedger = planLateLedger(member, att, options.storeMeta || {}, tz).ledger;
   while (cur.getTime() <= endDay.getTime()) {
     const dk = formatDateKeyUtcNoon(cur);
     const dayEntries = getEffectiveEntriesForDate(att, dk, tz);
@@ -572,7 +645,7 @@ export function buildPayrollDaysBreakdown(member, att = {}, startStr, endStr, ov
     let status = "absent";
     let deductionReason = "";
     let dayPay = 0;
-    let earlyLeaveDeductDays = 0, lateDeductDays = 0, lateMin = 0;
+    let earlyLeaveDeductDays = 0, lateDeductDays = 0, lateLeaveDays = 0, lateMin = 0, lateTimeDays = 0;
 
     if (workedH > 0) {
       status = "present";
@@ -588,15 +661,19 @@ export function buildPayrollDaysBreakdown(member, att = {}, startStr, endStr, ov
       }
       // طلب مقبول: المدير خصم من الرصيد وقت القبول، واللي ما غطّاه الرصيد بس بينخصم من الراتب
       const approved = dayEntries.find(e => !e.synthetic && e.type === "out" && typeof e.salaryDays === "number");
-      const late = payType === "hourly" ? null : computeLate(member, att, dk, options.storeMeta || {}, tz);
-      if (late && !late.forgiven) {
-        lateDeductDays = late.days;
-        lateMin = late.minutes;
-        const base = schedule.cycle === "weekly" && schedule.weeklyPayMode === "monthly_div_4" ? (payRate / 4) / 7 : payRate / 30;
-        dayPay = Math.max(0, dayPay - late.days * base);
+      const late = payType === "hourly" ? null : lateLedger[dk];
+      if (late && dayEntries.length) {
+        lateTimeDays = late.minutes / (computeMemberShiftHours(member) * 60);
+        if (!late.forgiven && !late.free) {
+          lateDeductDays = Number(late.salaryDays || 0);
+          lateLeaveDays = Number(late.leaveDays || 0);
+          lateMin = late.minutes;
+          const base = schedule.cycle === "weekly" && schedule.weeklyPayMode === "monthly_div_4" ? (payRate / 4) / 7 : payRate / 30;
+          dayPay = Math.max(0, dayPay - lateDeductDays * base);
+        }
       }
       // المغادرة المحسوبة من ساعات العمل بتشمل وقت التأخير، فما بنخصمه مرتين
-      const rawEarlyDays = approved ? approved.salaryDays : Math.max(0, computeEarlyLeaveDaysForDay(member, dayEntries, workedH) - lateDeductDays);
+      const rawEarlyDays = approved ? approved.salaryDays : Math.max(0, computeEarlyLeaveDaysForDay(member, dayEntries, workedH) - lateTimeDays);
       if (rawEarlyDays > 0) {
         if (!approved && remainingLeave > 0) {
           remainingLeave = Math.max(0, remainingLeave - rawEarlyDays);
@@ -638,6 +715,7 @@ export function buildPayrollDaysBreakdown(member, att = {}, startStr, endStr, ov
     }
 
     days.push({
+      lateLeaveDays,
       lateDeductDays,
       lateMin,
       dateKey: dk,
@@ -712,6 +790,7 @@ export function calcMemberPayrollForRange(member, att = {}, startMs, endMs, over
   const earlyLeaveDeductDays = Number(daysBreakdown.reduce((acc, d) => acc + Number(d.earlyLeaveDeductDays || 0), 0).toFixed(4));
   const lateDeductDays = Number(daysBreakdown.reduce((acc, d) => acc + Number(d.lateDeductDays || 0), 0).toFixed(4));
   const lateMinutes = daysBreakdown.reduce((acc, d) => acc + Number(d.lateMin || 0), 0);
+  const lateLeaveDays = Number(daysBreakdown.reduce((acc, d) => acc + Number(d.lateLeaveDays || 0), 0).toFixed(4));
   const totalDeductibleDays = breakdownAbsentDays + breakdownUnpaidOffDays + earlyLeaveDeductDays + lateDeductDays;
 
   const attendedDays = breakdownPresentDays;
@@ -781,6 +860,7 @@ export function calcMemberPayrollForRange(member, att = {}, startMs, endMs, over
     earlyLeaveDeductDays,
     earlyLeaveDeduction: earlyLeaveDeduction.toFixed(2),
     lateDeductDays,
+    lateLeaveDays,
     lateMinutes,
     lateDeduction: (payType === "hourly" ? 0 : lateDeductDays * (payRate / monthRefDays)).toFixed(2),
     annualAllowance,
@@ -1083,27 +1163,75 @@ export function createAttendanceModule(ctx) {
       state.shiftEntriesExpanded = !state.shiftEntriesExpanded;
       renderApp();
     };
+    let applyingLate = false;
+    // المالك بس هو اللي بيسجّل الخصومات على الأرصدة
+    window.applyLateLedger = async function() {
+      if (applyingLate || !isStoreOwner() || !state.storeId || !navigator.onLine) return;
+      applyingLate = true;
+      try {
+        for (const member of Object.values(state.members || {})) {
+          const att = state.attendance?.[member.uid];
+          if (!att || member.role === "owner") continue;
+          const plan = planLateLedger(member, att, state.meta || {}, tz());
+          if (!Object.keys(plan.changes).length) continue;
+          const updates = {};
+          Object.entries(plan.changes).forEach(([day, rec]) => { updates[`attendance/${member.uid}/lateLedger/${day}`] = rec; });
+          const oldLc = member.leaveConfig || {};
+          ["annualUsed", "monthlyUsed", "yearlyCarriedOver", "monthlyCarriedOver"].forEach(k => {
+            if (plan.leaveConfig[k] !== undefined && plan.leaveConfig[k] !== oldLc[k]) updates[`members/${member.uid}/leaveConfig/${k}`] = plan.leaveConfig[k];
+          });
+          await withTimeout(update(ref(db, `commercial_stores/${state.storeId}`), updates));
+          att.lateLedger = plan.ledger;
+          member.leaveConfig = plan.leaveConfig;
+        }
+      } catch (err) { console.warn("applyLateLedger", err); } finally { applyingLate = false; }
+    };
+    setInterval(() => window.applyLateLedger(), 15000);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) setTimeout(() => window.applyLateLedger(), 3000); });
+
     window.openLateModal = function() {
       if (!canManageStorePolicy()) return showToast(t("noPermission"), "error");
       const ar = isAr(), cfg = state.meta?.lateDeduction || {};
-      openModal(ar ? "خصم التأخير" : "Late deduction", `<form onsubmit="saveLateDeduction(event)" class="space-y-3 text-xs"><label class="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200 font-bold"><span>${ar ? "خصم التأخير من الراتب" : "Deduct lateness from salary"}</span><input type="checkbox" id="late-enabled" ${cfg.enabled ? "checked" : ""} class="w-5 h-5 accent-indigo-600" /></label>
-        <label class="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200 font-bold"><span>${ar ? "مدة السماح" : "Grace period"}</span><select id="late-grace" class="p-2 rounded-lg border border-slate-300 bg-white">${[10, 15].map(n => `<option value="${n}" ${Number(cfg.graceMinutes || 10) === n ? "selected" : ""}>${n} ${ar ? "دقايق" : "min"}</option>`).join("")}</select></label>
-        <ul class="p-3 rounded-xl bg-amber-50 text-amber-900 space-y-1.5 leading-relaxed"><li>• ${ar ? "وقت ما تشغّلها، مدة السماح هاي بتمشي على الكل" : "While on, this grace period applies to everyone"}</li><li>• ${ar ? "إذا تعدّى السماح بتنحسب الدقايق من بداية الدوام" : "Past the grace period, minutes count from shift start"}</li><li>• ${ar ? "صاحب الأجر بالساعة ما عليه خصم إضافي" : "Hourly employees get no extra deduction"}</li><li>• ${ar ? "بينحسب من يوم التفعيل وطالع" : "Applies from the day you turn it on"}${cfg.enabled && cfg.since ? ` (<span dir="ltr">${cfg.since}</span>)` : ""}</li></ul>
+      const box = "p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5", field = "w-full p-2.5 rounded-lg border border-slate-300 bg-white font-bold";
+      const select = (id, label, value, options, extra = "") => `<label class="block ${box}" ${extra}><span class="block font-bold">${label}</span><select id="${id}" onchange="syncLateForm()" class="${field}">${options.map(([v, text]) => `<option value="${v}" ${String(value) === String(v) ? "selected" : ""}>${text}</option>`).join("")}</select></label>`;
+      openModal(ar ? "خصم التأخير" : "Late deduction", `<form onsubmit="saveLateDeduction(event)" class="space-y-3 text-xs">
+        <label class="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200 font-bold"><span>${ar ? "تشغيل خصم التأخير" : "Enable late deduction"}</span><input type="checkbox" id="late-enabled" ${cfg.enabled ? "checked" : ""} class="w-5 h-5 accent-indigo-600" /></label>
+        <label class="block ${box}"><span class="block font-bold">${ar ? "مدة السماح (دقيقة)" : "Grace period (minutes)"}</span><input type="number" id="late-grace" min="0" max="180" inputmode="numeric" value="${cfg.graceMinutes ?? 10}" class="${field}" /></label>
+        ${select("late-source", ar ? "من وين ينخصم" : "Deduct from", cfg.source || "salary", [["salary", ar ? "الراتب" : "Salary"], ["annual", ar ? "الإجازة السنوية" : "Annual leave"], ["monthly", ar ? "الإجازة الشهرية" : "Monthly leave"], ["balance", ar ? "رصيد الموظف (حسب نوعه)" : "Employee's own leave type"]])}
+        ${select("late-fallback", ar ? "إذا خلص الرصيد" : "When balance runs out", cfg.fallback || "salary", [["salary", ar ? "الباقي من الراتب" : "Take the rest from salary"], ["none", ar ? "ما ينخصم إشي" : "No deduction"]], 'data-late="leave"')}
+        ${select("late-method", ar ? "كيف تنحسب المدة" : "How much", cfg.method || "actual", [["actual", ar ? "دقايق التأخير بالزبط" : "Exact minutes late"], ["round", ar ? "تقريب لأعلى" : "Round up"], ["fixed", ar ? "قيمة ثابتة لكل مرة" : "Fixed per lateness"]])}
+        ${select("late-round", ar ? "التقريب لأقرب" : "Round up to", cfg.roundMinutes || 30, [[15, ar ? "ربع ساعة" : "15 min"], [30, ar ? "نص ساعة" : "30 min"], [60, ar ? "ساعة" : "1 hour"]], 'data-late="round"')}
+        ${select("late-fixed", ar ? "كل تأخير بيساوي" : "Each lateness counts as", cfg.fixedDays || 0.25, [[0.25, ar ? "ربع يوم" : "Quarter day"], [0.5, ar ? "نص يوم" : "Half day"], [1, ar ? "يوم كامل" : "Full day"]], 'data-late="fixed"')}
+        ${select("late-multiplier", ar ? "مضاعفة الخصم" : "Multiplier", cfg.multiplier || 1, [[1, ar ? "بدون مضاعفة" : "None"], [1.5, "×1.5"], [2, "×2"]])}
+        <label class="block ${box}"><span class="block font-bold">${ar ? "مرات تأخير مسموحة بالشهر بدون خصم" : "Free late arrivals per month"}</span><input type="number" id="late-free" min="0" max="31" inputmode="numeric" value="${cfg.freePerMonth || 0}" class="${field}" /></label>
+        <ul class="p-3 rounded-xl bg-amber-50 text-amber-900 space-y-1.5 leading-relaxed"><li>• ${ar ? "إذا تعدّى السماح بتنحسب الدقايق من بداية الدوام" : "Past the grace period, minutes count from shift start"}</li><li>• ${ar ? "الخصم بيتسجّل مرة وحدة، وتغيير الإعدادات ما بيغيّر الأيام المسجّلة" : "Each day is recorded once; later setting changes do not alter it"}</li><li>• ${ar ? "صاحب الأجر بالساعة ما عليه خصم إضافي" : "Hourly employees get no extra deduction"}</li><li>• ${ar ? "بينحسب من يوم التفعيل وطالع" : "Applies from the day you turn it on"}${cfg.enabled && cfg.since ? ` (<span dir="ltr">${cfg.since}</span>)` : ""}</li></ul>
         <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-extrabold text-sm">${t("saveBtn")}</button></form>`);
+      window.syncLateForm();
+    };
+    window.syncLateForm = function() {
+      const val = id => document.getElementById(id)?.value;
+      const show = { leave: val("late-source") !== "salary", round: val("late-method") === "round", fixed: val("late-method") === "fixed" };
+      document.querySelectorAll("[data-late]").forEach(el => el.classList.toggle("hidden", !show[el.dataset.late]));
     };
     window.saveLateDeduction = async function(e) {
       e.preventDefault(); if (!canManageStorePolicy()) return showToast(t("noPermission"), "error");
+      const val = id => document.getElementById(id)?.value, clamp = (n, max, d) => Number.isFinite(n) ? Math.min(max, Math.max(0, Math.round(n))) : d;
       const enabled = Boolean(document.getElementById("late-enabled")?.checked), old = state.meta?.lateDeduction || {};
-      const graceMinutes = Number(document.getElementById("late-grace")?.value) === 15 ? 15 : 10;
-      const lateDeduction = { enabled, graceMinutes, since: enabled ? (old.enabled && old.since ? old.since : getDateKeyFromTs(Date.now(), tz())) : null };
+      const lateDeduction = {
+        enabled, since: enabled ? (old.enabled && old.since ? old.since : getDateKeyFromTs(Date.now(), tz())) : null,
+        graceMinutes: clamp(parseFloat(val("late-grace")), 180, 10), freePerMonth: clamp(parseFloat(val("late-free")), 31, 0),
+        source: val("late-source"), fallback: val("late-fallback"), method: val("late-method"),
+        roundMinutes: Number(val("late-round")), fixedDays: Number(val("late-fixed")), multiplier: Number(val("late-multiplier"))
+      };
       setLoading(true);
       try {
         await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { lateDeduction, updatedAt: Date.now() }));
         state.meta = { ...(state.meta || {}), lateDeduction };
         setActiveLatePolicy(lateDeduction);
-        try { await writeAuditLog("late_policy_update", state.storeId, enabled ? "on" : "off"); } catch (_) {}
+        try { await writeAuditLog("late_policy_update", state.storeId, enabled ? lateDeduction.source : "off"); } catch (_) {}
         closeModal(); renderApp();
         showToast(t("savedToast"), "success");
+        await window.applyLateLedger();
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
     window.toggleLateForgive = async function(uid, memberName, entryId, forgive) {
@@ -1113,6 +1241,7 @@ export function createAttendanceModule(ctx) {
       try {
         await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/attendance/${uid}/entries/${entryId}`), { lateForgiven: forgive }));
         entry.lateForgiven = forgive;
+        await window.applyLateLedger();
         try { await writeAuditLog(forgive ? "late_forgiven" : "late_restored", memberName || uid, entryId); } catch (_) {}
         showToast(t("savedToast"), "success"); renderApp(); window.openTimesheetModal(uid, memberName);
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
@@ -1344,9 +1473,12 @@ export function createAttendanceModule(ctx) {
             return `<div id="early-leave-info" class="mt-4 p-3 rounded-2xl text-xs border ${fromSalary > 0 ? "bg-rose-50 border-rose-200 text-rose-800" : "bg-amber-50 border-amber-200 text-amber-800"}"><p class="font-extrabold">${ar ? "مغادرة مبكرة الساعة" : "Early leave at"} <span dir="ltr">${el.requestedExitTime || ""}</span></p><p class="mt-1">${ar ? "من الرصيد" : "From balance"}: <b>${fromBalance}</b> ${ar ? "يوم" : "day"} • ${ar ? "من الراتب" : "From salary"}: <b>${fromSalary}</b> ${ar ? "يوم" : "day"}</p>${fromSalary > 0 ? `<p class="mt-1 font-bold">${ar ? "السبب: رصيد الإجازات ما بيكفي" : "Reason: not enough leave balance"}</p>` : ""}</div>`;
           })()}
           ${(() => {
-            const late = computeLate(member, att, day, state.meta || {}, storeTz); if (!late) return "";
-            const hourly = member.payType === "hourly";
-            const text = late.forgiven ? (ar ? "تمت المسامحة، ما في خصم" : "Forgiven, no deduction") : hourly ? (ar ? "أجره بالساعة، ما في خصم إضافي" : "Hourly pay, no extra deduction") : (ar ? `من الراتب: ${Math.round(late.days * 100)}% من أجر اليوم` : `From salary: ${Math.round(late.days * 100)}% of the day`);
+            const late = planLateLedger(member, att, state.meta || {}, storeTz).ledger[day]; if (!late) return "";
+            const hourly = member.payType === "hourly", num = n => Number(Number(n).toFixed(2));
+            const parts = [];
+            if (late.leaveDays > 0) parts.push(ar ? `${num(late.leaveDays)} يوم من الرصيد ${late.kind === "annual" ? "السنوي" : "الشهري"}` : `${num(late.leaveDays)} d from ${late.kind} leave`);
+            if (late.salaryDays > 0) parts.push(ar ? `من الراتب: ${Math.round(late.salaryDays * 100)}% من أجر اليوم` : `From salary: ${Math.round(late.salaryDays * 100)}% of the day`);
+            const text = late.forgiven ? (ar ? "تمت المسامحة، ما في خصم" : "Forgiven, no deduction") : hourly ? (ar ? "أجره بالساعة، ما في خصم إضافي" : "Hourly pay, no extra deduction") : late.free ? (ar ? "من المرات المسموحة بالشهر، ما في خصم" : "Within the free allowance, no deduction") : parts.join(" + ") || (ar ? "الرصيد خالص، ما في خصم" : "No balance left, no deduction");
             return `<div id="late-info" class="mt-4 p-3 rounded-2xl text-xs border ${late.forgiven || hourly ? "bg-slate-50 border-slate-200 text-slate-700" : "bg-rose-50 border-rose-200 text-rose-800"}"><p class="font-extrabold">${ar ? `تأخير ${late.minutes} دقيقة` : `Late ${late.minutes} min`}</p><p class="mt-1">${text}</p>${canEdit && !hourly ? `<button type="button" onclick="toggleLateForgive('${uid}', '${safeName}', '${late.entryId}', ${!late.forgiven})" class="mt-2 px-4 py-2 rounded-xl font-bold ${late.forgiven ? "bg-white border border-slate-300 text-slate-700" : "bg-rose-600 text-white"}">${late.forgiven ? (ar ? "رجّع الخصم" : "Restore") : (ar ? "سامح" : "Forgive")}</button>` : ""}</div>`;
           })()}
           ${held.map(x => `<div class="mt-4 p-3 rounded-2xl bg-amber-50 border border-amber-200 text-xs"><p class="font-bold text-amber-800">⚠️ ${ar ? `دوام أطول من ${MAX_SHIFT_HOURS} ساعة، لسا مش محسوب` : `Shift over ${MAX_SHIFT_HOURS}h, not counted yet`}</p><button type="button" onclick="approveLongShift('${uid}', '${x.outId}').then(() => openTimesheetModal('${uid}', '${safeName}'))" class="mt-2 px-3 py-2 rounded-xl bg-amber-600 text-white font-bold">${ar ? "اعتمد الساعات" : "Approve hours"}</button></div>`).join("")}
@@ -1598,7 +1730,7 @@ export function createAttendanceModule(ctx) {
         const dayNum = d.dateKey.slice(-2);
         const isDed = d.status === "absent_unpaid" || d.status === "off_unpaid" || d.earlyLeaveDeductDays > 0 || d.lateDeductDays > 0;
         const req = earlyLeaveOf(uid, d.dateKey);
-        const fromBalance = Number(req?.salaryDays !== undefined ? req.deductedDays || 0 : 0);
+        const fromBalance = Number(req?.salaryDays !== undefined ? req.deductedDays || 0 : 0) + Number(d.lateLeaveDays || 0);
         const salaryShare = d.earlyLeaveDeductDays + d.lateDeductDays;
         const leaveShare = salaryShare > 0 ? salaryShare : fromBalance;
         const leaveTag = leaveShare > 0 ? `<span dir="ltr">-${Math.round(leaveShare * 100)}%</span>` : "";
@@ -1687,6 +1819,7 @@ export function createAttendanceModule(ctx) {
         <div class="flex justify-between text-[11px] text-slate-600"><span>${ar ? "رصيد الإجازات (ممنوح / مستخدم / متبقي)" : "Leave (allow/used/rem)"}</span><b>${calc.annualAllowance} / ${calc.annualUsed.toFixed(2)} / ${calc.annualRemaining.toFixed(2)}</b></div>
         <div class="flex justify-between"><span>${ar ? "أيام الحضور / العطلة" : "Present / Off"}</span><b>${calc.attendedDays} / ${calc.offDaysCount}</b></div>
         <div class="flex justify-between"><span>${ar ? "إجازة / غياب مخصوم" : "Leave / Absent"}</span><b>${calc.leaveDays} / ${calc.absentDays}</b></div>
+        ${calc.lateLeaveDays > 0 ? `<div class="flex justify-between text-amber-700 font-bold"><span>${ar ? "تأخير من رصيد الإجازات" : "Lateness from leave balance"}</span><b>${Number(calc.lateLeaveDays.toFixed(2))} ${ar ? "يوم" : "d"}</b></div>` : ""}
         ${calc.lateDeductDays > 0 ? `<div class="flex justify-between text-rose-700 font-bold"><span>${ar ? `تأخير (${calc.lateMinutes} دقيقة)` : `Late (${calc.lateMinutes} min)`}</span><b>-${formatMoney(Number(calc.lateDeduction))}</b></div>` : ""}
         ${calc.earlyLeaveDeductDays > 0 ? `<div class="flex justify-between text-amber-700 font-bold"><span>${ar ? `مغادرة مبكرة (${policyLabel}: ${calc.earlyLeaveDeductDays.toFixed(2)}ي)` : `Early leave (${calc.earlyLeaveDeductDays.toFixed(2)}d)`}</span><b>${calc.payType === "fixed" ? "-" + formatMoney(earlyLeaveDeduction) : (ar ? "مخصوم بالساعة" : "Hourly")}</b></div>` : ""}
         ${calc.payType === "fixed" && deductionAmount > 0 ? `<div class="flex justify-between text-rose-700 font-bold"><span>${ar ? "إجمالي خصم الغياب/المغادرة" : "Total deduction"}</span><b>-${formatMoney(deductionAmount)}</b></div>` : ""}
