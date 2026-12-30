@@ -175,7 +175,7 @@ function syncLeaveSectionUI() {
 }
 
 // رقم الإصدار الظاهر للمستخدم (نفس رقم الكاش بملف sw.js)
-const APP_VERSION = "1.55";
+const APP_VERSION = "1.56";
 const versionLabel = document.getElementById("app-version");
 if (versionLabel) versionLabel.textContent = `v${APP_VERSION}`;
 
@@ -320,7 +320,7 @@ async function fetchStoreBootstrapSnaps(uid, storeId) {
 async function bootWorkspace(uid, storeId) {
   detachListeners();
   const [memberSnap, metaSnap] = await fetchStoreBootstrapSnaps(uid, storeId);
-  if (!memberSnap.exists()) { await signOut(auth); throw new Error(ui("هذا الحساب غير مسجل في هذا المتجر", "Account not registered in this store")); }
+  if (!memberSnap.exists() || memberSnap.val().status === "deleted") { await signOut(auth); throw new Error(ui("هذا الحساب غير مسجل في هذا المتجر", "Account not registered in this store")); }
   state.profile = memberSnap.val(); state.meta = metaSnap.val() || { storeName: storeId, currency: "USD", timezone: DEFAULT_STORE_TIMEZONE, plan: "trial", staffLimit: 5 };
   saveFullCache();
   const storeTz = setStoreTimeZone(state.meta.timezone || DEFAULT_STORE_TIMEZONE);
@@ -368,7 +368,7 @@ async function bootWorkspace(uid, storeId) {
   state.listeners.push(metaRef);
 
   const selfRef = ref(db, `commercial_stores/${storeId}/members/${uid}`);
-  onValue(selfRef, snap => { if (snap.exists()) { state.profile = snap.val(); if (state.members?.[uid]) state.members[uid] = state.profile; saveFullCache(); renderFromData(); syncLeaveSectionUI(); } });
+  onValue(selfRef, snap => { if (snap.val()?.status === "deleted") { detachListeners(); signOut(auth); showToast(ui("تم حذف حسابك من هذا المتجر", "Your account was removed from this store"), "error"); return; } if (snap.exists()) { state.profile = snap.val(); if (state.members?.[uid]) state.members[uid] = state.profile; saveFullCache(); renderFromData(); syncLeaveSectionUI(); } });
   state.listeners.push(selfRef);
 
   if (!(can("canManageStaff") || can("canViewTimesheets") || can("canViewPayroll"))) {
@@ -381,7 +381,8 @@ async function bootWorkspace(uid, storeId) {
   if (can("canManageStaff") || can("canViewTimesheets") || can("canViewPayroll")) {
     const membersRef = ref(db, `commercial_stores/${storeId}/members`);
     onValue(membersRef, snap => {
-      state.members = snap.val() || {};
+      // الموظف المحذوف ما بيظهر بأي قائمة
+      state.members = Object.fromEntries(Object.entries(snap.val() || {}).filter(([, m]) => m.status !== "deleted"));
       syncFreeSeats();
       tasksLeaveMod.runLeaveRolloverForStore(false).catch(() => {});
       saveFullCache();
