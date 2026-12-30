@@ -130,10 +130,10 @@ document.addEventListener("click", e => {
 });
 
 const getStaffLimitByPlan = (meta = {}) => isExpired(meta) ? 5 : typeof meta.staffLimit === "number" ? meta.staffLimit : ({ unlimited: 9999, scale: 9999, enterprise: 9999, team30: 30, team15: 15, growth: 15, pro: 15, starter: 5 }[String(meta.plan || "trial").toLowerCase()] ?? 5);
-// أقدم 5 موظفين هم اللي بضلوا شغالين إذا انتهى الاشتراك
+// إذا انتهى الاشتراك بضلوا شغالين أقدم 5 موظفين بالفرع الرئيسي بس
 function syncFreeSeats() {
   if (!isStoreOwner() || !state.meta) return;
-  const seats = Object.entries(state.members || {}).filter(([, m]) => m.role !== "owner" && m.status !== "deleted")
+  const seats = Object.entries(state.members || {}).filter(([, m]) => m.role !== "owner" && m.status !== "deleted" && !state.branches?.[m.branchId])
     .sort(([a, x], [b, y]) => (x.createdAt || 0) - (y.createdAt || 0) || a.localeCompare(b)).slice(0, 5).map(([id]) => id);
   if (!seats.length || Object.values(state.meta.freeSeats || {}).join() === seats.join()) return;
   update(ref(db, `commercial_stores/${state.storeId}/meta`), { freeSeats: seats }).catch(() => {});
@@ -175,7 +175,7 @@ function syncLeaveSectionUI() {
 }
 
 // رقم الإصدار الظاهر للمستخدم (نفس رقم الكاش بملف sw.js)
-const APP_VERSION = "1.50";
+const APP_VERSION = "1.51";
 const versionLabel = document.getElementById("app-version");
 if (versionLabel) versionLabel.textContent = `v${APP_VERSION}`;
 
@@ -323,7 +323,7 @@ async function bootWorkspace(uid, storeId) {
   if (!state.tabChosen) state.activeTab = hasManagerAccess() ? "overview" : "shift";
 
   const branchesRef = ref(db, `commercial_stores/${storeId}/branches`);
-  onValue(branchesRef, snap => { state.branches = snap.val() || {}; saveFullCache(); renderFromData(); });
+  onValue(branchesRef, snap => { state.branches = snap.val() || {}; syncFreeSeats(); saveFullCache(); renderFromData(); });
   state.listeners.push(branchesRef);
 
   const fullRenderPaths = ["inventory"]; if (can("canViewLogs")) fullRenderPaths.push("logs", "auditLogs");
