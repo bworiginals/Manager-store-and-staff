@@ -175,7 +175,7 @@ function syncLeaveSectionUI() {
 }
 
 // رقم الإصدار الظاهر للمستخدم (نفس رقم الكاش بملف sw.js)
-const APP_VERSION = "1.52";
+const APP_VERSION = "1.53";
 const versionLabel = document.getElementById("app-version");
 if (versionLabel) versionLabel.textContent = `v${APP_VERSION}`;
 
@@ -257,7 +257,7 @@ window.handleCreateStore = async function(e) {
     newUser = cred.user;
     // المتجر وصاحبه بينحفظوا مرة وحدة، لأن قواعد قاعدة البيانات بترفض الحفظ على خطوتين
     const owner = { uid, name: ownerName, jobTitle: t("ownerRole"), email: cred.user.email, role: "owner", branchId: "", status: "active", canAccessInventory: true, permissions: buildPermissionsPreset("full_manager", true), shiftStart: "09:00", shiftEnd: "17:00", graceMinutes: 10, createdAt: now };
-    const meta = { storeId, storeName, currency, timezone: DEFAULT_STORE_TIMEZONE, ownerUid: uid, plan: "trial", staffLimit: 5, branchLimit: 1, billingStatus: "trialing", trialEndsAt: now + 14 * 86400000, weeklyOffDays: [5], createdAt: now };
+    const meta = { storeId, storeName, currency, timezone: DEFAULT_STORE_TIMEZONE, ownerUid: uid, plan: "trial", staffLimit: 5, branchLimit: 1, billingStatus: "trialing", trialEndsAt: now + 14 * 86400000, weeklyOffDays: [5], createdAt: now, termsAcceptedAt: now };
     await withTimeout(set(ref(db, `commercial_stores/${storeId}`), { meta, members: { [uid]: owner } }), 35000);
     newUser = null;
     localStorage.setItem("almudeer_store_id", storeId); state.storeId = storeId; state.user = cred.user; await bootWorkspace(uid, storeId);
