@@ -29,8 +29,8 @@ function saveFullCache() {
       branches: state.branches || {},
       members: state.members || {},
       attendance: state.attendance || {},
-      inventory: state.inventory || {},
-      tasks: state.tasks || {},
+      inventory: state.allInventory || {},
+      tasks: state.allTasks || {},
       leaveRequests: state.leaveRequests || {}
     }));
   } catch (_) {}
@@ -45,8 +45,9 @@ function loadFullCache() {
     state.branches = cached.branches || {};
     state.members = cached.members || {};
     state.attendance = cached.attendance || {};
-    state.inventory = cached.inventory || {};
-    state.tasks = cached.tasks || {};
+    state.allInventory = cached.inventory || {};
+    state.allTasks = cached.tasks || {};
+    applyBranchScope();
     state.leaveRequests = cached.leaveRequests || {};
     return true;
   } catch (_) {
@@ -106,6 +107,19 @@ const getScopedMembers = () => {
   }
   return all.filter(m => m.uid === state.profile?.uid);
 };
+// كل فرع إله مخزونه ومهامه. القيمة الفاضية = الفرع الرئيسي
+const viewBranch = () => isStoreOwner() ? state.selectedBranchFilter : (can("fullManagerView") ? "all" : (state.profile?.branchId || ""));
+const branchOf = id => (id && state.branches?.[id] ? id : "");
+function applyBranchScope() {
+  const view = viewBranch(), inv = state.allInventory || {}, tasks = state.allTasks || {};
+  if (view === "all") { state.inventory = inv; state.tasks = tasks; return; }
+  state.inventory = Object.fromEntries(Object.entries(inv).filter(([, i]) => branchOf(i.branchId) === view));
+  state.tasks = Object.fromEntries(Object.entries(tasks).filter(([, tk]) => {
+    const person = tk.assignedTo === state.profile?.uid ? state.profile : state.members?.[tk.assignedTo];
+    if (person) return branchOf(person.branchId) === view;
+    return tk.branchId === undefined || branchOf(tk.branchId) === view; // مهمة "للكل" قديمة بتظهر بكل الفروع
+  }));
+}
 window.setBranchFilter = val => {
   const nextVal = val == null ? "all" : String(val);
   if (!isStoreOwner() && nextVal !== (getMyBranchId() || "")) return showToast(t("noPermission"), "error");
@@ -157,8 +171,8 @@ const uiShell = createUiShellModule({ state, t, ui, can, isStoreOwner, hasManage
 uiShell.registerWindowHandlers();
 const { showToast, setLoading, openModal, closeModal, syncDrawerPermissions, applyDrawerPosition } = uiShell;
 
-const tasksLeaveMod = createTasksLeaveModule({ state, t, formatTimeAMPM, formatErr, withTimeout, setLoading, showToast, writeAuditLog, openModal, closeModal, hasManagerAccess, can, syncTasksSectionUI: () => { const host = document.getElementById("tasks-host"); if (host && state.profile) { host.innerHTML = tasksLeaveMod.renderTasksSection(hasManagerAccess()); lucide.createIcons(); } } });
-const inventoryMod = createInventoryModule({ state, t, formatMoney, formatErr, withTimeout, setLoading, showToast, writeAuditLog, openModal, closeModal, renderApp: () => window.renderApp(), can, stopBarcodeScanner, setBarcodeScannerRefs: ({ stream, timer, reader }) => { if (stream) barcodeStream = stream; if (timer) barcodeScanTimer = timer; if (reader) zxingReader = reader; } });
+const tasksLeaveMod = createTasksLeaveModule({ viewBranch: () => viewBranch(), state, t, formatTimeAMPM, formatErr, withTimeout, setLoading, showToast, writeAuditLog, openModal, closeModal, hasManagerAccess, can, syncTasksSectionUI: () => { const host = document.getElementById("tasks-host"); if (host && state.profile) { host.innerHTML = tasksLeaveMod.renderTasksSection(hasManagerAccess()); lucide.createIcons(); } } });
+const inventoryMod = createInventoryModule({ isStoreOwner, getBranchOptionsHtml: (...a) => getBranchOptionsHtml(...a), isArLang: () => isArLang(), viewBranch: () => viewBranch(), state, t, formatMoney, formatErr, withTimeout, setLoading, showToast, writeAuditLog, openModal, closeModal, renderApp: () => window.renderApp(), can, stopBarcodeScanner, setBarcodeScannerRefs: ({ stream, timer, reader }) => { if (stream) barcodeStream = stream; if (timer) barcodeScanTimer = timer; if (reader) zxingReader = reader; } });
 const attendanceMod = createAttendanceModule({ state, t, formatMoney, formatErr, withTimeout, setLoading, showToast, maybeNotify, writeAuditLog, openModal, closeModal, renderApp: () => window.renderApp(), isStoreOwner, can, getLeaveInfo, renderEmployeeLeaveCard: tasksLeaveMod.renderEmployeeLeaveCard, renderOwnerLeaveRequestsSection: tasksLeaveMod.renderOwnerLeaveRequestsSection, renderTasksSection: tasksLeaveMod.renderTasksSection, setShiftStripScrollLeft: v => { shiftStripScrollLeft = v; } });
 const branchesMod = createBranchesModule({ db, state, t, ui, isArLang, isStoreOwner, can, escapeSupportHtml, getMainBranchName, getMyBranchId, setBranchFilter: window.setBranchFilter, withTimeout, formatErr, setLoading, showToast, writeAuditLog, openModal, closeModal, renderApp: () => window.renderApp() });
 const billingUiMod = createBillingUiModule({ db, billingConfig: BILLING_CONFIG, state, t, isArLang, isStoreOwner, getStaffLimitByPlan, getStaffCount, escapeSupportHtml, withTimeout, formatErr, setLoading, showToast, writeAuditLog, openModal, closeModal, renderApp: () => window.renderApp() });
@@ -175,7 +189,7 @@ function syncLeaveSectionUI() {
 }
 
 // رقم الإصدار الظاهر للمستخدم (نفس رقم الكاش بملف sw.js)
-const APP_VERSION = "1.61";
+const APP_VERSION = "1.62";
 const versionLabel = document.getElementById("app-version");
 if (versionLabel) versionLabel.textContent = `v${APP_VERSION}`;
 
@@ -339,10 +353,10 @@ async function bootWorkspace(uid, storeId) {
   state.listeners.push(branchesRef);
 
   const fullRenderPaths = ["inventory"]; if (can("canViewLogs")) fullRenderPaths.push("logs", "auditLogs");
-  fullRenderPaths.forEach(p => { const r = ref(db, `commercial_stores/${storeId}/${p}`); onValue(r, snap => { state[p] = snap.val() || {}; saveFullCache(); renderFromData(); }); state.listeners.push(r); });
+  fullRenderPaths.forEach(p => { const r = ref(db, `commercial_stores/${storeId}/${p}`); onValue(r, snap => { if (p === "inventory") { state.allInventory = snap.val() || {}; applyBranchScope(); } else state[p] = snap.val() || {}; saveFullCache(); renderFromData(); }); state.listeners.push(r); });
 
   const taskRef = ref(db, `commercial_stores/${storeId}/tasks`);
-  onValue(taskRef, snap => { state.tasks = snap.val() || {}; saveFullCache(); const host = document.getElementById("tasks-host"); if (!host) renderFromData(); else { host.innerHTML = tasksLeaveMod.renderTasksSection(hasManagerAccess()); lucide.createIcons(); } });
+  onValue(taskRef, snap => { state.allTasks = snap.val() || {}; applyBranchScope(); saveFullCache(); const host = document.getElementById("tasks-host"); if (!host) renderFromData(); else { host.innerHTML = tasksLeaveMod.renderTasksSection(hasManagerAccess()); lucide.createIcons(); } });
   state.listeners.push(taskRef);
 
   const leaveRef = ref(db, `commercial_stores/${storeId}/leaveRequests`);
@@ -423,7 +437,7 @@ window.handleLogout = async function() {
   state.user = null;
   state.profile = null;
   tabTrail.length = 0; lastTab = null; saveTrail();
-  state.meta = null; state.formerMembers = {}; state.members = {}; state.attendance = {}; state.branches = {}; state.inventory = {}; state.tasks = {}; state.leaveRequests = {}; state.logs = {}; state.auditLogs = {};
+  state.meta = null; state.formerMembers = {}; state.members = {}; state.attendance = {}; state.branches = {}; state.inventory = {}; state.tasks = {}; state.allInventory = {}; state.allTasks = {}; state.leaveRequests = {}; state.logs = {}; state.auditLogs = {};
   document.getElementById("app-shell").classList.add("hidden");
   document.getElementById("auth-screen").classList.remove("hidden");
 };
@@ -616,6 +630,7 @@ function renderApp(fromData = false) {
         { id: "tasks", label: t("navTasks"), icon: "check-square" }
       ];
   paint(document.getElementById("bottom-nav-items"), navItems.map(n => `<button type="button" onclick="switchTab('${n.id}')" class="flex flex-col items-center gap-0.5 py-1.5 px-3 rounded-2xl text-[11px] font-bold transition ${state.activeTab === n.id ? "text-indigo-600 bg-indigo-50" : "text-slate-500"}"><i data-lucide="${n.icon}" class="w-4 h-4"></i><span>${n.label}</span></button>`).join(""), fromData);
+  applyBranchScope();
   const main = document.getElementById("main-content");
   let html;
   if (state.activeTab === "overview") html = mgrMode ? renderOwnerOverview() : attendanceMod.renderEmployeeShiftTab();
@@ -630,6 +645,8 @@ function renderApp(fromData = false) {
   else if (state.activeTab === "requests") html = mgrMode && can("canViewTimesheets") ? `<div id="owner-leave-host">${tasksLeaveMod.renderOwnerLeaveRequestsSection()}</div>` : renderOwnerOverview();
   else if (state.activeTab === "tasks") html = `<div id="tasks-host">${tasksLeaveMod.renderTasksSection(mgrMode)}</div>`;
   if (html !== undefined && ["overview", "shift", "timesheets"].includes(state.activeTab)) html = attendanceMod.renderLongShiftAlerts(state.activeTab === "shift" && !isStoreOwner()) + html;
+  // اختيار الفرع بأعلى الصفحات اللي بياناتها حسب الفرع
+  if (html !== undefined && ownerStore && Object.keys(state.branches || {}).length && ["inventory", "timesheets", "tasks", "requests"].includes(state.activeTab)) html = `<select onchange="window.setBranchFilter(this.value)" class="w-full mb-2 px-3 py-2.5 rounded-xl border border-slate-200 bg-white text-xs font-bold">${getBranchOptionsHtml(state.selectedBranchFilter, true, isArLang())}</select>` + html;
   // تاريخ التنقل بين الصفحات عشان الرجوع
   if (lastTab && lastTab !== state.activeTab && !goingBack) tabTrail.push(lastTab);
   if (tabTrail.length > 30) tabTrail.shift();
