@@ -431,7 +431,19 @@ export function createStaffAdminModule(ctx) {
         ${wrapAccordionSection("acc-leaves", isAr ? "الإجازات والترحيل" : "Leave & Rollover", `${isAr ? `شهري ${cfg.monthlyAllowance} • سنوي ${cfg.annualAllowance}` : `M ${cfg.monthlyAllowance} • Y ${cfg.annualAllowance}`}`, renderLeavesBalanceHtml("edit-staff", m, isAr), false)}
         ${isStoreOwner() ? wrapAccordionSection("acc-perms", isAr ? "الصلاحيات" : "Permissions", isAr ? "اضغط لعرض أو تعديل الصلاحيات" : "Tap to view or edit permissions", renderPermissionsEditorHtml("edit-staff", { ...perms, _role: m.role }), false) : ""}
         <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">${t("saveBtn")}</button>
+        ${isStoreOwner() ? `<button type="button" onclick="deleteStaffMember('${uid}')" class="w-full py-3 rounded-2xl bg-rose-50 text-rose-600 border border-rose-200 font-bold text-sm">${isAr ? "حذف الموظف" : "Delete employee"}</button>` : ""}
       </form>`);
+    };
+
+    window.deleteStaffMember = async uid => {
+      const m = state.members?.[uid]; if (!isStoreOwner() || !m || m.role === "owner") return;
+      if (!confirm(ui(`متأكد بدك تحذف ${m.name}؟ ما بيقدر يدخل على المتجر بعدها، ولا بتقدر ترجعه.`, `Delete ${m.name}? They will lose access to the store. This cannot be undone.`))) return;
+      setLoading(true);
+      try {
+        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), { status: "deleted", deletedAt: Date.now(), role: "staff", permissions: null, canAccessInventory: false }), 25000);
+        await writeAuditLog("staff_delete", m.name || uid, "");
+        closeModal({ forceAll: true }); showToast(t("savedToast"), "success");
+      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
     window.saveStaffEdit = async (e, uid) => {
