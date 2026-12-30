@@ -166,7 +166,7 @@ function syncLeaveSectionUI() {
 }
 
 // رقم الإصدار الظاهر للمستخدم (نفس رقم الكاش بملف sw.js)
-const APP_VERSION = "1.42";
+const APP_VERSION = "1.43";
 const versionLabel = document.getElementById("app-version");
 if (versionLabel) versionLabel.textContent = `v${APP_VERSION}`;
 
@@ -492,7 +492,7 @@ function renderSettingsSection(canManageCfg) {
 }
 
 window.enableBrowserNotifications = async () => { if (!isStoreOwner() || !("Notification" in window)) return showToast(ui("المتصفح لا يدعم الإشعارات", "Notifications not supported"), "error"); if ((await Notification.requestPermission()) !== "granted") return showToast(t("noPermission"), "error"); await update(ref(db, `commercial_stores/${state.storeId}/meta`), { notificationsEnabled: true }); showToast(t("savedToast"), "success"); window.renderApp(); };
-window.confirmDeleteAccount = () => { if (!isStoreOwner()) return; openModal(t("deleteAccount"), `<div class="space-y-4"><p class="text-xs text-rose-700 font-bold">${ui("سيتم حذف الحساب والبيانات نهائياً.", "Account and store data will be permanently deleted.")}</p><button type="button" onclick="executeDeleteAccount()" class="w-full py-3 rounded-2xl bg-rose-600 text-white font-bold text-sm">${t("deleteAccount")}</button></div>`); };
+window.confirmDeleteAccount = () => { if (!isStoreOwner()) return; openModal(t("deleteAccount"), `<form onsubmit="executeDeleteAccount(event)" class="space-y-3 text-xs"><p class="p-3 rounded-2xl bg-rose-50 text-rose-700 font-bold leading-relaxed">${ui("سيتم حذف حسابك والمتجر وكل بياناته نهائياً، وما في تراجع.", "Your account, the store and all its data are permanently deleted.")}</p><input type="password" id="delete-owner-pass" required autocomplete="current-password" placeholder="${ui("كلمة السر للتأكيد", "Password to confirm")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><button type="submit" class="w-full py-3 rounded-2xl bg-rose-600 text-white font-bold text-sm">${t("deleteAccount")}</button></form>`); };
 // حذف حساب الموظف: بينحذف الدخول والإيميل والصلاحيات، وسجلات الشغل بتضل عند المتجر
 window.openDeleteMyAccount = () => { if (isStoreOwner()) return; openModal(ui("حذف حسابي", "Delete my account"), `<form onsubmit="deleteMyAccount(event)" class="space-y-3 text-xs"><div class="p-3 rounded-2xl bg-rose-50 text-rose-700 font-bold leading-relaxed space-y-1"><p>${ui("• بينحذف دخولك وإيميلك نهائياً، وما في تراجع.", "• Your login and email are deleted permanently.")}</p><p>${ui("• اسمك وسجلات دوامك وراتبك بتضل عند صاحب المتجر كسجلات عمل.", "• Your name, attendance and pay records stay with the store owner as work records.")}</p></div><input type="password" id="delete-my-pass" required autocomplete="current-password" placeholder="${ui("كلمة السر للتأكيد", "Password to confirm")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><button type="submit" class="w-full py-3 rounded-2xl bg-rose-600 text-white font-bold text-sm">${ui("احذف حسابي", "Delete my account")}</button></form>`); };
 window.deleteMyAccount = async e => {
@@ -516,7 +516,28 @@ window.deleteMyAccount = async e => {
     if (!wrong) setTimeout(() => location.reload(), 2500);
   } finally { setLoading(false); }
 };
-window.executeDeleteAccount = async () => { if (!isStoreOwner()) return; const user = auth.currentUser; if (!user) return; setLoading(true); try { detachListeners(); try { localStorage.removeItem(SESSION_CACHE_KEY); } catch (_) {} await withTimeout(remove(ref(db, `commercial_stores/${state.storeId}`)), 35000); await withTimeout(deleteUser(user), 35000); localStorage.removeItem("almudeer_store_id"); closeModal({ forceAll: true }); document.getElementById("app-shell").classList.add("hidden"); document.getElementById("auth-screen").classList.remove("hidden"); showToast(t("deletedToast"), "info"); } catch (err) { showToast(formatErr(err, ui("أعد تسجيل الدخول ثم حاول", "Please re-authenticate and retry")), "error"); } finally { setLoading(false); } };
+window.executeDeleteAccount = async e => {
+  e.preventDefault();
+  const user = auth.currentUser, pass = document.getElementById("delete-owner-pass")?.value;
+  if (!isStoreOwner() || !user || !pass) return;
+  if (!navigator.onLine) return showToast(ui("لازم يكون في إنترنت", "You need to be online"), "error");
+  setLoading(true);
+  let started = false;
+  try {
+    // كلمة السر أولاً: ما بينحذف أي إشي قبل ما تتأكد
+    await withTimeout(reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, pass)));
+    started = true; detachListeners();
+    await withTimeout(remove(ref(db, `commercial_stores/${state.storeId}`)), 35000);
+    await withTimeout(deleteUser(user), 35000);
+    try { localStorage.removeItem(SESSION_CACHE_KEY); localStorage.removeItem("almudeer_store_id"); } catch (_) {}
+    closeModal({ forceAll: true }); showToast(t("deletedToast"), "info");
+    setTimeout(() => location.reload(), 1200);
+  } catch (err) {
+    const wrong = /wrong-password|invalid-credential/.test(err?.code || "");
+    showToast(wrong ? ui("كلمة السر غلط", "Wrong password") : formatErr(err), "error");
+    if (started) setTimeout(() => location.reload(), 2500);
+  } finally { setLoading(false); }
+};
 
 // ما بنعيد رسم جزء إلا إذا تغيّر فعلاً، حتى ما تنسكّر القوائم تحت إصبع المستخدم
 function paint(el, html, fromData) {
