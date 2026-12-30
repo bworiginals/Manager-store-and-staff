@@ -277,9 +277,9 @@ export function createInventoryModule(ctx) {
             <input type="text" id="prod-cat" placeholder="${ui("القسم", "Category")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
           </div>
           <div class="grid grid-cols-3 gap-2">
-            <input type="number" id="prod-qty" required min="0" value="10" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
-            <input type="number" step="0.01" id="prod-cost" required min="0" value="5" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
-            <input type="number" step="0.01" id="prod-sell" required min="0" value="10" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+            <label class="flex flex-col justify-end text-[11px] font-bold text-slate-600"><span class="mb-1">${ui("الكمية", "Quantity")}</span><input type="number" id="prod-qty" required min="0" placeholder="0" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /></label>
+            <label class="flex flex-col justify-end text-[11px] font-bold text-slate-600"><span class="mb-1">${ui("سعر التكلفة", "Cost price")}</span><input type="number" step="0.01" id="prod-cost" min="0" placeholder="0" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /></label>
+            <label class="flex flex-col justify-end text-[11px] font-bold text-slate-600"><span class="mb-1">${ui("سعر البيع", "Selling price")}</span><input type="number" step="0.01" id="prod-sell" min="0" placeholder="0" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /></label>
           </div>
           <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">${t("saveBtn")}</button>
         </form>
@@ -313,9 +313,9 @@ export function createInventoryModule(ctx) {
             <input type="text" id="edit-prod-cat" value="${escapeAttr(item.category || "General")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
           </div>
           <div class="grid grid-cols-3 gap-2">
-            <input type="number" id="edit-prod-qty" required min="0" value="${item.qty || 0}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
-            <input type="number" step="0.01" id="edit-prod-cost" required min="0" value="${item.cost || 0}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
-            <input type="number" step="0.01" id="edit-prod-sell" required min="0" value="${item.sellPrice || 0}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />
+            <label class="flex flex-col justify-end text-[11px] font-bold text-slate-600"><span class="mb-1">${ui("الكمية", "Quantity")}</span><input type="number" id="edit-prod-qty" required min="0" value="${item.qty || 0}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /></label>
+            <label class="flex flex-col justify-end text-[11px] font-bold text-slate-600"><span class="mb-1">${ui("سعر التكلفة", "Cost price")}</span><input type="number" step="0.01" id="edit-prod-cost" required min="0" value="${item.cost || 0}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /></label>
+            <label class="flex flex-col justify-end text-[11px] font-bold text-slate-600"><span class="mb-1">${ui("سعر البيع", "Selling price")}</span><input type="number" step="0.01" id="edit-prod-sell" required min="0" value="${item.sellPrice || 0}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /></label>
           </div>
           <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">${t("saveBtn")}</button>
         </form>
