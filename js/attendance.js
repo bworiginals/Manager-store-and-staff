@@ -1,6 +1,6 @@
 import { ref, set, push, update, get } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { db, isExpired } from "./firebase.js";
-import { getLeaveInfo as leaveInfoOf } from "./tasks-leave.js";
+import { getLeaveInfo as leaveInfoOf, policyMeta } from "./tasks-leave.js";
 import { notify } from "./push.js";
 
 const DEFAULT_LABELS = {
@@ -368,7 +368,7 @@ export function evaluatePunctuality(member, firstInTs, dateKey, tFn = null, time
   const [y, m, d] = String(dateKey).split("-").map(Number);
   const shiftStartMs = zonedWallTimeToMs(y || 1970, m || 1, d || 1, hh, mm, 0, 0, timeZone);
   const diffMin = Math.round((firstInTs - shiftStartMs) / 60000);
-  const graceMin = Number((ACTIVE_LATE?.enabled ? ACTIVE_LATE.graceMinutes : undefined) ?? member?.graceMinutes ?? 10);
+  const graceMin = Number((!member?.lateDeduction && ACTIVE_LATE?.enabled ? ACTIVE_LATE.graceMinutes : undefined) ?? member?.graceMinutes ?? 10);
   if (diffMin > graceMin) {
     const label = tFn ? tFn("lateMinutesShort", { mins: diffMin }) : DEFAULT_LABELS.lateShort(diffMin);
     return { status: "late", diffMin, label };
@@ -501,6 +501,7 @@ function computeEarlyLeaveDaysForDay(member = {}, dayEntries = [], workedHours =
 }
 // خصم التأخير: بيشتغل إذا فعّله المالك، ومن تاريخ التفعيل وطالع
 export function computeLate(member = {}, att = {}, dateKey, meta = {}, timeZone = ACTIVE_TIMEZONE) {
+  meta = policyMeta(member, meta);
   const cfg = meta?.lateDeduction;
   if (!cfg?.enabled || !cfg.since || dateKey < cfg.since) return null;
   if (new Set(getEffectiveOffDays(member, meta)).has(new Date(`${dateKey}T12:00:00Z`).getUTCDay())) return null;
@@ -521,6 +522,7 @@ export function computeLate(member = {}, att = {}, dateKey, meta = {}, timeZone 
 
 // سجل خصومات التأخير: كل يوم بينحسب مرة وحدة وبينقفل، وما بينعاد حسابه إلا إذا تغيّر وقت الدخول أو المسامحة
 export function planLateLedger(member = {}, att = {}, meta = {}, timeZone = ACTIVE_TIMEZONE, todayKey = getDateKeyFromTs(Date.now(), timeZone)) {
+  meta = policyMeta(member, meta);
   const cfg = meta?.lateDeduction || {}, r4 = n => Number(n.toFixed(4));
   const ledger = { ...(att.lateLedger || {}) }, changes = {}, lc = { ...(member.leaveConfig || {}) };
   const result = () => ({ ledger, changes, leaveConfig: lc });
@@ -711,7 +713,7 @@ export function buildPayrollDaysBreakdown(member, att = {}, startStr, endStr, ov
         deductionReason = "مغطاة من رصيد الإجازة السنوية";
       }
     } else if (!isFuture) {
-      if (options.storeMeta?.leaveOverdraft && approvedLeaves().some(r => r.uid === member.uid && r.type === "leave" && r.status === "approved" && r.fromDate <= dk && dk <= r.toDate)) {
+      if (policyMeta(member, options.storeMeta).leaveOverdraft && approvedLeaves().some(r => r.uid === member.uid && r.type === "leave" && r.status === "approved" && r.fromDate <= dk && dk <= r.toDate)) {
         status = "leave_covered";
         deductionReason = "إجازة مقبولة من الرصيد";
       } else if (remainingLeave > 0) {
@@ -811,7 +813,7 @@ export function calcMemberPayrollForRange(member, att = {}, startMs, endMs, over
   const leaveCfg = member?.leaveConfig || {};
   const annualAllowance = Math.max(0, Number(leaveCfg.annualAllowance || 0));
   const annualUsed = Math.max(0, Number(leaveCfg.annualUsed || 0));
-  const annualRemaining = options.storeMeta?.leaveOverdraft ? annualAllowance + Number(leaveCfg.yearlyCarriedOver || 0) - annualUsed : Math.max(0, annualAllowance - annualUsed);
+  const annualRemaining = policyMeta(member, options.storeMeta).leaveOverdraft ? annualAllowance + Number(leaveCfg.yearlyCarriedOver || 0) - annualUsed : Math.max(0, annualAllowance - annualUsed);
   const chargeableAbsentDays = totalDeductibleDays;
 
   let regularHours = 0, overtimeHours = 0;
@@ -1263,7 +1265,7 @@ export function createAttendanceModule(ctx) {
       const lc = member.leaveConfig || {}, days = Number(r.deductedDays || 0), round = n => Number(n.toFixed(2));
       const annualBefore = round(Math.max(0, Number(lc.annualUsed ?? lc.yearlyUsed ?? 0) - days));
       const info = getLeaveInfo({ ...member, leaveConfig: { ...lc, annualUsed: annualBefore } }, state.meta || {});
-      const covered = state.meta?.leaveOverdraft ? days : round(Math.min(days, info.remaining)), salaryDays = round(days - covered);
+      const covered = policyMeta(member, state.meta).leaveOverdraft ? days : round(Math.min(days, info.remaining)), salaryDays = round(days - covered);
       const leaveConfig = { ...lc, annualUsed: round(annualBefore + (info.mode === "annual" ? covered : 0)) };
       if (info.mode === "monthly") leaveConfig.monthlyUsed = round(Number(lc.monthlyUsed || 0) + covered);
       const changes = { [`members/${r.uid}/leaveConfig`]: leaveConfig, [`leaveRequests/${reqId}/salaryDays`]: salaryDays, [`leaveRequests/${reqId}/deductedDays`]: covered };
@@ -1345,68 +1347,6 @@ export function createAttendanceModule(ctx) {
     setInterval(() => window.applyLateLedger(), 15000);
     document.addEventListener("visibilitychange", () => { if (!document.hidden) setTimeout(() => window.applyLateLedger(), 3000); });
 
-    window.openLeaveOverdraftModal = function() {
-      if (!canManageStorePolicy()) return showToast(t("noPermission"), "error");
-      const ar = isAr(), on = Boolean(state.meta?.leaveOverdraft);
-      const option = (val, checked, title, hint) => `<label class="flex items-start gap-3 p-3 rounded-2xl bg-slate-50 border border-slate-200 cursor-pointer"><input type="radio" name="leave-overdraft" value="${val}" ${checked ? "checked" : ""} class="mt-1 w-4 h-4 accent-indigo-600" /><span><b class="block">${title}</b><span class="text-[11px] text-slate-500">${hint}</span></span></label>`;
-      openModal(ar ? "عند انتهاء رصيد الإجازات" : "When leave balance runs out", `<form onsubmit="saveLeaveOverdraft(event)" class="space-y-3 text-xs">${option("salary", !on, ar ? "يخصم من الراتب" : "Deduct from salary", ar ? "الزيادة عن الرصيد بتنخصم من الراتب" : "Anything above the balance is taken from salary")}${option("negative", on, ar ? "الرصيد ينزل للسالب" : "Let the balance go negative", ar ? "الإجازات المقبولة والتأخير بينخصموا من الرصيد حتى لو صار بالسالب، وبيترحل السالب. الغياب بدون طلب بعد ما يخلص الرصيد بيضل من الراتب" : "Approved leave and lateness keep using the balance below zero. Unapproved absence with no balance left is still taken from salary")}<button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-extrabold text-sm">${t("saveBtn")}</button></form>`);
-    };
-    window.saveLeaveOverdraft = async function(e) {
-      e.preventDefault(); if (!canManageStorePolicy()) return;
-      const leaveOverdraft = document.querySelector('input[name="leave-overdraft"]:checked')?.value === "negative";
-      setLoading(true);
-      try {
-        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { leaveOverdraft }));
-        state.meta = { ...(state.meta || {}), leaveOverdraft };
-        closeModal(); showToast(t("savedToast"), "success"); renderApp();
-      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
-    };
-
-    window.openLateModal = function() {
-      if (!canManageStorePolicy()) return showToast(t("noPermission"), "error");
-      const ar = isAr(), cfg = state.meta?.lateDeduction || {};
-      const box = "p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5", field = "w-full p-2.5 rounded-lg border border-slate-300 bg-white font-bold";
-      const select = (id, label, value, options, extra = "") => `<label class="block ${box}" ${extra}><span class="block font-bold">${label}</span><select id="${id}" onchange="syncLateForm()" class="${field}">${options.map(([v, text]) => `<option value="${v}" ${String(value) === String(v) ? "selected" : ""}>${text}</option>`).join("")}</select></label>`;
-      openModal(ar ? "خصم التأخير" : "Late deduction", `<form onsubmit="saveLateDeduction(event)" class="space-y-3 text-xs">
-        <label class="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200 font-bold"><span>${ar ? "تشغيل خصم التأخير" : "Enable late deduction"}</span><input type="checkbox" id="late-enabled" ${cfg.enabled ? "checked" : ""} class="w-5 h-5 accent-indigo-600" /></label>
-        <label class="block ${box}"><span class="block font-bold">${ar ? "مدة السماح (دقيقة)" : "Grace period (minutes)"}</span><input type="number" id="late-grace" min="0" max="180" inputmode="numeric" value="${cfg.graceMinutes ?? 10}" class="${field}" /></label>
-        ${select("late-source", ar ? "من وين ينخصم" : "Deduct from", cfg.source || "salary", [["salary", ar ? "الراتب" : "Salary"], ["annual", ar ? "الإجازة السنوية" : "Annual leave"], ["monthly", ar ? "الإجازة الشهرية" : "Monthly leave"], ["balance", ar ? "رصيد الموظف (حسب نوعه)" : "Employee's own leave type"]])}
-        ${select("late-fallback", ar ? "إذا خلص الرصيد" : "When balance runs out", cfg.fallback || "salary", [["salary", ar ? "الباقي من الراتب" : "Take the rest from salary"], ["none", ar ? "ما ينخصم إشي" : "No deduction"]], 'data-late="leave"')}
-        ${select("late-method", ar ? "كيف تنحسب المدة" : "How much", cfg.method || "actual", [["actual", ar ? "دقايق التأخير بالزبط" : "Exact minutes late"], ["round", ar ? "تقريب لأعلى" : "Round up"], ["fixed", ar ? "قيمة ثابتة لكل مرة" : "Fixed per lateness"]])}
-        ${select("late-round", ar ? "التقريب لأقرب" : "Round up to", cfg.roundMinutes || 30, [[15, ar ? "ربع ساعة" : "15 min"], [30, ar ? "نص ساعة" : "30 min"], [60, ar ? "ساعة" : "1 hour"]], 'data-late="round"')}
-        ${select("late-fixed", ar ? "كل تأخير بيساوي" : "Each lateness counts as", cfg.fixedDays || 0.25, [[0.25, ar ? "ربع يوم" : "Quarter day"], [0.5, ar ? "نص يوم" : "Half day"], [1, ar ? "يوم كامل" : "Full day"]], 'data-late="fixed"')}
-        ${select("late-multiplier", ar ? "مضاعفة الخصم" : "Multiplier", cfg.multiplier || 1, [[1, ar ? "بدون مضاعفة" : "None"], [1.5, "×1.5"], [2, "×2"]])}
-        <label class="block ${box}"><span class="block font-bold">${ar ? "مرات تأخير مسموحة بالشهر بدون خصم" : "Free late arrivals per month"}</span><input type="number" id="late-free" min="0" max="31" inputmode="numeric" value="${cfg.freePerMonth || 0}" class="${field}" /></label>
-        <ul class="p-3 rounded-xl bg-amber-50 text-amber-900 space-y-1.5 leading-relaxed"><li>• ${ar ? "إذا تعدّى السماح بتنحسب الدقايق من بداية الدوام" : "Past the grace period, minutes count from shift start"}</li><li>• ${ar ? "الخصم بيتسجّل مرة وحدة، وتغيير الإعدادات ما بيغيّر الأيام المسجّلة" : "Each day is recorded once; later setting changes do not alter it"}</li><li>• ${ar ? "صاحب الأجر بالساعة ما عليه خصم إضافي" : "Hourly employees get no extra deduction"}</li><li>• ${ar ? "بينحسب من يوم التفعيل وطالع" : "Applies from the day you turn it on"}${cfg.enabled && cfg.since ? ` (<span dir="ltr">${cfg.since}</span>)` : ""}</li></ul>
-        <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-extrabold text-sm">${t("saveBtn")}</button></form>`);
-      window.syncLateForm();
-    };
-    window.syncLateForm = function() {
-      const val = id => document.getElementById(id)?.value;
-      const show = { leave: val("late-source") !== "salary", round: val("late-method") === "round", fixed: val("late-method") === "fixed" };
-      document.querySelectorAll("[data-late]").forEach(el => el.classList.toggle("hidden", !show[el.dataset.late]));
-    };
-    window.saveLateDeduction = async function(e) {
-      e.preventDefault(); if (!canManageStorePolicy()) return showToast(t("noPermission"), "error");
-      const val = id => document.getElementById(id)?.value, clamp = (n, max, d) => Number.isFinite(n) ? Math.min(max, Math.max(0, Math.round(n))) : d;
-      const enabled = Boolean(document.getElementById("late-enabled")?.checked), old = state.meta?.lateDeduction || {};
-      const lateDeduction = {
-        enabled, since: enabled ? (old.enabled && old.since ? old.since : getDateKeyFromTs(Date.now(), tz())) : null,
-        graceMinutes: clamp(parseFloat(val("late-grace")), 180, 10), freePerMonth: clamp(parseFloat(val("late-free")), 31, 0),
-        source: val("late-source"), fallback: val("late-fallback"), method: val("late-method"),
-        roundMinutes: Number(val("late-round")), fixedDays: Number(val("late-fixed")), multiplier: Number(val("late-multiplier"))
-      };
-      setLoading(true);
-      try {
-        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { lateDeduction, updatedAt: Date.now() }));
-        state.meta = { ...(state.meta || {}), lateDeduction };
-        setActiveLatePolicy(lateDeduction);
-        try { await writeAuditLog("late_policy_update", state.storeId, enabled ? lateDeduction.source : "off"); } catch (_) {}
-        closeModal(); renderApp();
-        showToast(t("savedToast"), "success");
-        await window.applyLateLedger();
-      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
-    };
     window.toggleLateForgive = async function(uid, memberName, entryId, forgive) {
       if (!can("canEditAttendance") || (uid !== state.profile?.uid && !isMemberInMyBranch(state.members?.[uid]))) return showToast(t("noPermission"), "error");
       const entry = state.attendance?.[uid]?.entries?.[entryId]; if (!entry) return;
