@@ -26,3 +26,7 @@ body {
   background: #f1f5f9;
   color: #64748b;
 }
+
+/* حقول التاريخ على الآيفون كانت تطلع برا المربع */
+input[type="date"], input[type="month"] { -webkit-appearance: none; appearance: none; display: block; box-sizing: border-box; min-width: 0; max-width: 100%; min-height: 2.4em; }
+input[type="date"]::-webkit-date-and-time-value { margin: 0; min-height: 1.4em; }
