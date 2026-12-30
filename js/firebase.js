@@ -16,55 +16,31 @@ export const firebaseConfig = {
 export const BILLING_CONFIG = {
   provider: "pending_store_iap",
   autoActivateOnWebhook: true,
-  annualDiscountMonths: 2,
+  // كل الميزات مفتوحة بكل الخطط، والفرق بعدد الموظفين والفروع
   plans: [
     {
-      id: "starter",
-      nameAr: "فريق صغير",
-      nameEn: "Starter",
-      badgeAr: "أساسي",
-      badgeEn: "Starter",
-      staffLimit: 5,
-      branchLimit: 1,
-      productIdIos: "com.almudeer.seats.5",
-      productIdIosAnnual: "com.almudeer.seats.5.annual",
-      productIdAndroid: "seats_5",
-      productIdAndroidAnnual: "seats_5_annual",
-      featuresAr: ["فرع واحد", "حضور وانصراف وتايم شيت", "إجازات ومهام", "مخزون كامل وباركود"],
-      featuresEn: ["1 branch", "Attendance & timesheets", "Leave & tasks", "Full inventory & barcode"]
+      id: "free", nameAr: "المجانية", nameEn: "Free", staffLimit: 5, branchLimit: 1, monthlyUsd: 0, annualUsd: 0,
     },
     {
-      id: "growth",
-      nameAr: "فريق متوسط",
-      nameEn: "Growth",
-      badgeAr: "الأكثر شيوعاً",
-      badgeEn: "Popular",
-      staffLimit: 15,
-      branchLimit: 3,
-      productIdIos: "com.almudeer.seats.15",
-      productIdIosAnnual: "com.almudeer.seats.15.annual",
-      productIdAndroid: "seats_15",
-      productIdAndroidAnnual: "seats_15_annual",
-      featuresAr: ["حتى 3 فروع ومديرو فروع", "حساب الرواتب وتصدير CSV", "تقييد الموقع (GPS)", "سجل حركات كامل"],
-      featuresEn: ["Up to 3 branches & managers", "Payroll & CSV export", "GPS geofencing", "Full activity logs"]
+      id: "team15", nameAr: "الصغيرة", nameEn: "Small", staffLimit: 15, branchLimit: 3, monthlyUsd: 14.99, annualUsd: 149.99,
+      productIdIos: "com.tillcrew.seats.15", productIdIosAnnual: "com.tillcrew.seats.15.annual",
+      productIdAndroid: "seats_15", productIdAndroidAnnual: "seats_15_annual",
     },
     {
-      id: "scale",
-      nameAr: "فريق كبير",
-      nameEn: "Scale",
-      badgeAr: "مؤسسات",
-      badgeEn: "Enterprise",
-      staffLimit: 9999,
-      branchLimit: 9999,
-      productIdIos: "com.almudeer.seats.unlimited",
-      productIdIosAnnual: "com.almudeer.seats.unlimited.annual",
-      productIdAndroid: "seats_unlimited",
-      productIdAndroidAnnual: "seats_unlimited_annual",
-      featuresAr: ["موظفون وفروع غير محدودة", "صلاحيات متقدمة", "سجل تدقيق ونسخ احتياطي", "دعم أولوية"],
-      featuresEn: ["Unlimited staff & branches", "Advanced RBAC", "Audit log & backups", "Priority support"]
+      id: "team30", nameAr: "المتوسطة", nameEn: "Medium", staffLimit: 30, branchLimit: 6, monthlyUsd: 29.99, annualUsd: 299.99,
+      productIdIos: "com.tillcrew.seats.30", productIdIosAnnual: "com.tillcrew.seats.30.annual",
+      productIdAndroid: "seats_30", productIdAndroidAnnual: "seats_30_annual",
+    },
+    {
+      id: "unlimited", nameAr: "غير المحدودة", nameEn: "Unlimited", staffLimit: 9999, branchLimit: 9999, monthlyUsd: 49.99, annualUsd: 499.99,
+      productIdIos: "com.tillcrew.seats.unlimited", productIdIosAnnual: "com.tillcrew.seats.unlimited.annual",
+      productIdAndroid: "seats_unlimited", productIdAndroidAnnual: "seats_unlimited_annual",
     }
   ]
 };
+
+// الخطة بتتحدد من حد الموظفين (ما بيقدر العميل يغيّره)
+export const planForLimit = limit => BILLING_CONFIG.plans.find(p => Number(limit) <= p.staffLimit) || BILLING_CONFIG.plans[BILLING_CONFIG.plans.length - 1];
 
 export const app = initializeApp(firebaseConfig);
 export const auth = (() => {
