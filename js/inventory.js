@@ -1,5 +1,6 @@
 import { ref, push, update, remove } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { db } from "./firebase.js";
+import { notifyLowStock } from "./push.js";
 
 export function createInventoryModule(ctx) {
   const { state, t, formatMoney, formatErr, withTimeout, setLoading, showToast, writeAuditLog, openModal, closeModal, renderApp, can, stopBarcodeScanner, setBarcodeScannerRefs } = ctx;
@@ -234,6 +235,7 @@ export function createInventoryModule(ctx) {
             const diff = actualQty - oldQty;
             diffs.push(`${item.name} (${diff > 0 ? "+" : ""}${diff})`);
             await update(ref(db, `commercial_stores/${state.storeId}/inventory/${id}`), { qty: actualQty, updatedAt: Date.now() });
+            notifyLowStock(item, actualQty);
             await push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "stocktake", itemName: item.name, delta: diff, user: state.profile?.name || "", note: `${oldQty} -> ${actualQty}`, ts: Date.now() });
           }
         }
@@ -326,12 +328,14 @@ export function createInventoryModule(ctx) {
       const name = document.getElementById("edit-prod-name").value.trim();
       const skuOrBarcode = (document.getElementById("edit-prod-sku")?.value || "").trim();
       const qty = Number(document.getElementById("edit-prod-qty").value || 0);
+      const before = { ...(state.inventory?.[itemId] || {}), name };
       setLoading(true);
       try {
         await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/inventory/${itemId}`), {
           name, sku: skuOrBarcode, barcode: skuOrBarcode, category: document.getElementById("edit-prod-cat").value.trim() || "General",
           qty, cost: Number(document.getElementById("edit-prod-cost").value || 0), sellPrice: Number(document.getElementById("edit-prod-sell").value || 0), updatedAt: Date.now()
         }));
+        notifyLowStock(before, qty);
         await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "edit_item", itemName: name, user: state.profile?.name || "", note: `qty=${qty}`, ts: Date.now() }));
         closeModal(); showToast(t("savedToast"), "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
@@ -356,7 +360,9 @@ export function createInventoryModule(ctx) {
       try {
         if (can("canManageInventory")) {
           const nextQty = type === "in" ? Number(item.qty || 0) + delta : Math.max(0, Number(item.qty || 0) - delta);
+          const before = { ...item };
           await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/inventory/${itemId}`), { qty: nextQty, updatedAt: Date.now() }));
+          notifyLowStock(before, nextQty);
         }
         await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type, itemName: item.name, delta, user: state.profile.name, note: document.getElementById("adj-note").value.trim(), ts: Date.now() }));
         closeModal(); showToast(t("savedToast"), "success");
