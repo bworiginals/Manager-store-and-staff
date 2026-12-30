@@ -1305,7 +1305,7 @@ export function createAttendanceModule(ctx) {
     window.setShiftAction = async function(action) {
       const uid = state.profile?.uid; if (!uid || isStoreOwner()) return;
       const storeTz = tz();
-      if (action === "start_work" && isExpired(state.meta) && state.meta.freeSeats && !Object.values(state.meta.freeSeats).includes(uid)) {
+      if (action === "start_work" && isExpired(state.meta) && (state.branches?.[state.profile.branchId] || (state.meta.freeSeats && !Object.values(state.meta.freeSeats).includes(uid)))) {
         // اللي على البريك بقدر يكمل ورديته
         const last = Object.values(state.attendance[uid]?.entries || {}).sort((a, b) => a.ts - b.ts).pop()?.type;
         if (last !== "break") return showToast(state.lang === "ar" ? "اشتراك المتجر منتهي. راجع صاحب المتجر" : "The store subscription has expired. Ask the store owner", "error");
