@@ -13,8 +13,8 @@ const ARABIC_CURRENCY_SYMBOLS = {
 
 export const I18N = {
   ar: {
-    appName: "المدير", appSub: "إدارة المتاجر والموظفين", iconChar: "م",
-    saasBadge: "منصة سحابية متعددة المتاجر", welcomeTitle: "مرحباً بك في المدير",
+    appName: "Tillcrew", appSub: "إدارة المتاجر والموظفين", iconChar: "T",
+    saasBadge: "منصة سحابية متعددة المتاجر", welcomeTitle: "مرحباً بك في Tillcrew",
     welcomeSubtitle: "أدر مخزونك، ورديات موظفيك، ومهامك اليومية من مكان واحد",
     loginTab: "تسجيل الدخول", createStoreTab: "إنشاء متجر جديد",
     storeIdLabel: "رمز المتجر (Store ID)", emailLabel: "البريد الإلكتروني",
@@ -119,8 +119,8 @@ export const I18N = {
     selectAtLeastOne: "اختر موظفاً واحداً على الأقل",
   },
   en: {
-    appName: "Manager - Store & Staff", appSub: "Inventory, Shifts & Team Ops", iconChar: "M",
-    saasBadge: "Multi-Tenant Cloud SaaS", welcomeTitle: "Welcome to Manager",
+    appName: "Tillcrew", appSub: "Inventory, Shifts & Team Ops", iconChar: "T",
+    saasBadge: "Multi-Tenant Cloud SaaS", welcomeTitle: "Welcome to Tillcrew",
     welcomeSubtitle: "Control your inventory, staff shifts, and daily tasks in one place",
     loginTab: "Sign In", createStoreTab: "Create New Store",
     storeIdLabel: "Store ID", emailLabel: "Email Address", passwordLabel: "Password",
@@ -224,8 +224,8 @@ export const I18N = {
     selectAtLeastOne: "Select at least one staff member",
   },
   tr: {
-    appName: "Manager - Mağaza ve Personel", appSub: "Stok, Vardiya ve Ekip Yönetimi", iconChar: "M",
-    saasBadge: "Çoklu Mağaza Bulut SaaS", welcomeTitle: "Manager'a Hoş Geldiniz",
+    appName: "Tillcrew", appSub: "Stok, Vardiya ve Ekip Yönetimi", iconChar: "T",
+    saasBadge: "Çoklu Mağaza Bulut SaaS", welcomeTitle: "Tillcrew'a Hoş Geldiniz",
     welcomeSubtitle: "Stoklarınızı, personel vardiyalarınızı ve günlük görevlerinizi tek yerden yönetin",
     loginTab: "Giriş Yap", createStoreTab: "Yeni Mağaza Oluştur",
     storeIdLabel: "Mağaza Kodu (Store ID)", emailLabel: "E-posta Adresi", passwordLabel: "Şifre",
@@ -329,8 +329,8 @@ export const I18N = {
     selectAtLeastOne: "En az bir personel seçin",
   },
   es: {
-    appName: "Manager - Tienda y Personal", appSub: "Inventario, Turnos y Equipo", iconChar: "M",
-    saasBadge: "SaaS en la Nube Multitienda", welcomeTitle: "Bienvenido a Manager",
+    appName: "Tillcrew", appSub: "Inventario, Turnos y Equipo", iconChar: "T",
+    saasBadge: "SaaS en la Nube Multitienda", welcomeTitle: "Bienvenido a Tillcrew",
     welcomeSubtitle: "Controla tu inventario, turnos del personal y tareas diarias en un solo lugar",
     loginTab: "Iniciar Sesión", createStoreTab: "Crear Nueva Tienda",
     storeIdLabel: "ID de Tienda", emailLabel: "Correo Electrónico", passwordLabel: "Contraseña",
@@ -434,8 +434,8 @@ export const I18N = {
     selectAtLeastOne: "Selecciona al menos un miembro",
   },
   fr: {
-    appName: "Manager - Boutique & Équipe", appSub: "Stock, Services & Opérations", iconChar: "M",
-    saasBadge: "SaaS Cloud Multi-Boutiques", welcomeTitle: "Bienvenue sur Manager",
+    appName: "Tillcrew", appSub: "Stock, Services & Opérations", iconChar: "T",
+    saasBadge: "SaaS Cloud Multi-Boutiques", welcomeTitle: "Bienvenue sur Tillcrew",
     welcomeSubtitle: "Gérez votre stock, les horaires du personnel et les tâches au même endroit",
     loginTab: "Connexion", createStoreTab: "Créer une Boutique",
     storeIdLabel: "ID Boutique", emailLabel: "Adresse E-mail", passwordLabel: "Mot de passe",
