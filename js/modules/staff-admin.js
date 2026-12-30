@@ -465,14 +465,15 @@ export function createStaffAdminModule(ctx) {
       if (applyRolloverNow) {
         const info = getLeaveInfo({ ...m, leaveConfig }, state.meta || {});
         if (leaveConfig.rolloverYearly !== false) {
-          const remY = Math.max(0, Number(info.yearlyRemaining || 0));
+          const remY = Number(info.annualRemaining || 0);
           const capY = leaveConfig.yearlyRolloverCap;
           finalLeaveConfig.yearlyCarriedOver = capY != null ? Math.min(remY, capY) : remY;
           finalLeaveConfig.yearlyUsed = 0;
+          finalLeaveConfig.annualUsed = 0;
           finalLeaveConfig.lastYearlyPeriodKey = info.yearlyPeriodKey || finalLeaveConfig.lastYearlyPeriodKey;
         }
         if (leaveConfig.rolloverMonthly !== false) {
-          const remM = Math.max(0, Number(info.monthlyRemaining || 0));
+          const remM = Number(info.monthlyRemaining || 0);
           const capM = leaveConfig.monthlyRolloverCap;
           finalLeaveConfig.monthlyCarriedOver = capM != null ? Math.min(remM, capM) : remM;
           finalLeaveConfig.monthlyUsed = 0;
