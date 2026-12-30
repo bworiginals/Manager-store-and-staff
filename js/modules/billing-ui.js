@@ -1,5 +1,5 @@
 import { ref, update } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
-import { planForLimit } from "../firebase.js";
+import { planForLimit, daysLeft } from "../firebase.js";
 import { notify } from "../push.js";
 
 export function createBillingUiModule(ctx) {
@@ -20,6 +20,18 @@ export function createBillingUiModule(ctx) {
   const billingCycle = () => state.billingCycle === "annual" ? "annual" : "monthly";
   const legalLinks = () => `<a href="privacy.html" target="_blank" rel="noopener noreferrer" class="underline hover:text-indigo-700">${L("سياسة الخصوصية", "Privacy Policy")}</a><a href="terms.html" target="_blank" rel="noopener noreferrer" class="underline hover:text-indigo-700">${L("شروط الاستخدام", "Terms of Use")}</a>`;
 
+  const expiringSoon = () => { const d = daysLeft(state.meta); return d !== null && d >= 0 && d <= 5; };
+
+  function renderExpiryBanner() {
+    const d = daysLeft(state.meta);
+    if (!isStoreOwner() || d === null || d > 5) return "";
+    const text = d < 0
+      ? L("انتهى اشتراكك ورجعت للخطة المجانية. أقدم 5 موظفين بس بقدروا يسجلوا دوام. بياناتك محفوظة.", "Your subscription ended and you are on the free plan. Only your 5 longest-standing staff can clock in. Your data is safe.")
+      : d === 0 ? L("اشتراكك بينتهي اليوم. جدّده عشان ما يتوقف إشي.", "Your subscription ends today. Renew to keep everything running.")
+      : L(`باقي على انتهاء اشتراكك ${d === 1 ? "يوم واحد" : d === 2 ? "يومين" : `${d} أيام`}. جدّده عشان ما يتوقف إشي.`, `Your subscription ends in ${d} day(s). Renew to keep everything running.`);
+    return `<button type="button" onclick="switchTab('subscriptions')" class="w-full text-start p-3.5 mb-3 rounded-2xl border text-xs font-bold ${d < 0 ? "bg-rose-50 border-rose-200 text-rose-900" : "bg-amber-50 border-amber-200 text-amber-900"}">${text}</button>`;
+  }
+
   function renderSubscriptionsSection() {
     if (!isStoreOwner()) return "";
     const cycle = billingCycle(), current = currentPlan();
@@ -27,7 +39,7 @@ export function createBillingUiModule(ctx) {
     const pending = plans().find(p => p.id === state.meta?.pendingPlan && p.id !== current.id);
     const tab = (id, label) => `<button type="button" onclick="window.setBillingCycle('${id}')" class="py-2 rounded-xl text-xs font-extrabold ${cycle === id ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"}">${label}</button>`;
 
-    return `
+    return `${renderExpiryBanner()}
       <div class="bg-white rounded-3xl border border-slate-100 p-5 shadow-sm space-y-4">
         <div>
           <h3 class="text-sm font-extrabold text-slate-900">${t("navSubscriptions")}</h3>
@@ -50,7 +62,7 @@ export function createBillingUiModule(ctx) {
                 <span class="text-xs font-extrabold text-indigo-700 shrink-0">${priceText(p, cycle)}</span>
               </div>
               ${p.id === current.id
-                ? `<p class="text-center py-2 rounded-xl bg-slate-800 text-white text-xs font-extrabold">${L("خطتك الحالية", "Your current plan")}</p>`
+                ? `<p class="text-center py-2 rounded-xl bg-slate-800 text-white text-xs font-extrabold">${L("خطتك الحالية", "Your current plan")}</p>${p.monthlyUsd && expiringSoon() ? `<button type="button" onclick="prepareSubscriptionPlan('${p.id}')" class="w-full py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-extrabold">${L("تجديد الاشتراك", "Renew")}</button>` : ""}`
                 : p.monthlyUsd ? `<button type="button" onclick="prepareSubscriptionPlan('${p.id}')" class="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold">${L("اختيار الخطة", "Choose plan")}</button>` : ""}
             </div>`).join("")}
         </div>
@@ -104,5 +116,5 @@ export function createBillingUiModule(ctx) {
     };
   }
 
-  return { renderSubscriptionsSection, registerWindowHandlers };
+  return { renderSubscriptionsSection, renderExpiryBanner, registerWindowHandlers };
 }
