@@ -175,7 +175,7 @@ function syncLeaveSectionUI() {
 }
 
 // رقم الإصدار الظاهر للمستخدم (نفس رقم الكاش بملف sw.js)
-const APP_VERSION = "1.51";
+const APP_VERSION = "1.52";
 const versionLabel = document.getElementById("app-version");
 if (versionLabel) versionLabel.textContent = `v${APP_VERSION}`;
 
@@ -238,7 +238,6 @@ window.setLanguage = function(lang) {
   const drawer = document.getElementById("side-drawer"); if (drawer) applyDrawerPosition(drawer, !document.getElementById("drawer-backdrop").classList.contains("hidden"));
   document.getElementById("page-title").textContent = t("appName"); document.getElementById("apple-app-title").setAttribute("content", t("appName"));
   document.getElementById("brand-name-auth").textContent = t("appName"); document.getElementById("brand-sub-auth").textContent = t("appSub");
-  document.getElementById("brand-badge-auth").textContent = t("iconChar"); document.getElementById("brand-badge-app").textContent = t("iconChar");
   document.getElementById("lang-select-auth").value = lang; document.getElementById("lang-select-app").value = lang;
   document.querySelectorAll("[data-i18n]").forEach(el => { const key = el.getAttribute("data-i18n"); const val = t(key); if (val && val !== key) el.textContent = val; });
   document.querySelectorAll("[data-i18n-placeholder]").forEach(el => { const key = el.getAttribute("data-i18n-placeholder"); const val = t(key); if (val && val !== key) el.setAttribute("placeholder", val); });
@@ -250,13 +249,23 @@ function generateStoreId() { const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; l
 
 window.handleCreateStore = async function(e) {
   e.preventDefault(); setLoading(true, ui("جاري إنشاء المتجر...", "Creating store..."));
+  let newUser = null;
   try {
+    state.storeId = ""; // حتى ما يحاول المتصفح يفتح متجر قديم أثناء الإنشاء
     const cred = await withTimeout(createUserWithEmailAndPassword(auth, document.getElementById("reg-email").value.trim(), document.getElementById("reg-password").value), 35000);
     const uid = cred.user.uid, storeId = generateStoreId(), now = Date.now(), storeName = document.getElementById("reg-store-name").value.trim(), ownerName = document.getElementById("reg-owner-name").value.trim(), currency = document.getElementById("reg-currency").value;
-    await withTimeout(set(ref(db, `commercial_stores/${storeId}/members/${uid}`), { uid, name: ownerName, jobTitle: t("ownerRole"), email: cred.user.email, role: "owner", branchId: "", status: "active", canAccessInventory: true, permissions: buildPermissionsPreset("full_manager", true), shiftStart: "09:00", shiftEnd: "17:00", graceMinutes: 10, createdAt: now }), 35000);
-    await withTimeout(set(ref(db, `commercial_stores/${storeId}/meta`), { storeId, storeName, currency, timezone: DEFAULT_STORE_TIMEZONE, ownerUid: uid, plan: "trial", staffLimit: 5, branchLimit: 1, billingStatus: "trialing", trialEndsAt: now + 14 * 86400000, weeklyOffDays: [5], createdAt: now }), 35000);
+    newUser = cred.user;
+    // المتجر وصاحبه بينحفظوا مرة وحدة، لأن قواعد قاعدة البيانات بترفض الحفظ على خطوتين
+    const owner = { uid, name: ownerName, jobTitle: t("ownerRole"), email: cred.user.email, role: "owner", branchId: "", status: "active", canAccessInventory: true, permissions: buildPermissionsPreset("full_manager", true), shiftStart: "09:00", shiftEnd: "17:00", graceMinutes: 10, createdAt: now };
+    const meta = { storeId, storeName, currency, timezone: DEFAULT_STORE_TIMEZONE, ownerUid: uid, plan: "trial", staffLimit: 5, branchLimit: 1, billingStatus: "trialing", trialEndsAt: now + 14 * 86400000, weeklyOffDays: [5], createdAt: now };
+    await withTimeout(set(ref(db, `commercial_stores/${storeId}`), { meta, members: { [uid]: owner } }), 35000);
+    newUser = null;
     localStorage.setItem("almudeer_store_id", storeId); state.storeId = storeId; state.user = cred.user; await bootWorkspace(uid, storeId);
-  } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
+  } catch (err) {
+    // إذا ما انحفظ المتجر، منمسح الحساب حتى ما يضل الإيميل محجوز
+    if (newUser) await deleteUser(newUser).catch(() => {});
+    showToast(err?.code === "auth/email-already-in-use" ? ui("هذا الإيميل مسجل من قبل. جرّب تسجيل الدخول أو استخدم إيميل ثاني", "This email is already registered. Sign in or use another email") : formatErr(err), "error");
+  } finally { setLoading(false); }
 };
 window.handleLogin = async function(e) {
   e.preventDefault(); const storeId = document.getElementById("login-store-id").value.trim().toUpperCase(); setLoading(true, ui("جاري التحقق من الحساب...", "Signing in..."));
