@@ -406,6 +406,7 @@ export function createTasksLeaveModule(ctx) {
     const reqs = Object.entries(state.leaveRequests || {})
       .map(([id, v]) => ({ id, ...v }))
       .filter(r => canReviewRequestForMember(r))
+      .filter(r => ctx.viewBranch() === "all" || (r.branchId || state.members?.[r.uid]?.branchId || "") === ctx.viewBranch())
       .sort((a, b) => (a.status === "pending" ? -1 : 1) - (b.status === "pending" ? -1 : 1) || (b.createdAt || 0) - (a.createdAt || 0));
     const pendingCount = reqs.filter(r => r.status === "pending").length;
 
@@ -860,7 +861,7 @@ export function createTasksLeaveModule(ctx) {
     };
 
     window.openAssignTaskModal = function() {
-      const staffOptions = Object.values(state.members || {}).filter(m => m.role !== "owner").map(m => `<option value="${escapeAttr(m.uid)}">${escapeAttr(m.name)}${m.jobTitle ? " (" + escapeAttr(m.jobTitle) + ")" : ""}</option>`).join("");
+      const staffOptions = Object.values(state.members || {}).filter(m => m.role !== "owner" && (ctx.viewBranch() === "all" || (m.branchId || "") === ctx.viewBranch())).map(m => `<option value="${escapeAttr(m.uid)}">${escapeAttr(m.name)}${m.jobTitle ? " (" + escapeAttr(m.jobTitle) + ")" : ""}</option>`).join("");
       const today = getLocalDateKey();
       openModal(t("assignTask"), `
         <form onsubmit="createTask(event)" class="space-y-3 text-xs">
@@ -885,6 +886,7 @@ export function createTasksLeaveModule(ctx) {
           repeat: document.getElementById("task-repeat")?.value || "none",
           dueDate: document.getElementById("task-due")?.value || "",
           done: false,
+          ...(ctx.viewBranch() === "all" ? {} : { branchId: ctx.viewBranch() }),
           createdBy: state.profile?.uid || "",
           createdAt: Date.now()
         }));
@@ -963,6 +965,7 @@ export function createTasksLeaveModule(ctx) {
           await push(ref(db, `commercial_stores/${state.storeId}/tasks`), {
             title: tk.title,
             assignedTo: tk.assignedTo || "all",
+            ...(tk.branchId === undefined ? {} : { branchId: tk.branchId }),
             repeat: tk.repeat,
             dueDate: baseDate.toISOString().slice(0, 10),
             done: false,
