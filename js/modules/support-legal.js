@@ -1,3 +1,4 @@
+import { notify } from "../push.js";
 import { ref, push, set } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
 const FALLBACK_SUPPORT_CATEGORIES = [
@@ -89,7 +90,7 @@ export function createSupportLegalModule(ctx) {
         const mod = await loadSupportModule();
         if (mod?.submitSupportTicket) {
           const ok = await mod.submitSupportTicket({ category, subject, message, user });
-          if (ok) closeModal({ forceAll: true });
+          if (ok) { notify("ticket", { category, subject, message }); closeModal({ forceAll: true }); }
           return;
         }
         const ticketRef = push(ref(db, "platform_support_tickets"));
@@ -102,6 +103,7 @@ export function createSupportLegalModule(ctx) {
           storeName: state.meta?.storeName || state.storeId || "",
           category, subject, message, status: "open", adminReply: "", createdAt: Date.now(), updatedAt: Date.now(),
         });
+        notify("ticket", { category, subject, message });
         showToast(ui("تم إرسال تذكرة الدعم بنجاح.", "Support ticket submitted."), "success");
         closeModal({ forceAll: true });
       } catch (err) {
