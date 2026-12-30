@@ -1,0 +1,36 @@
+workflows:
+  ios-test:
+    name: iOS test build
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      node: 24
+      xcode: latest
+    scripts:
+      - name: Copy web files into the app
+        script: |
+          mkdir -p mobile/www
+          cp -R index.html privacy.html terms.html manifest.webmanifest sw.js css js mobile/www/
+      - name: Create the iOS project
+        script: |
+          cd mobile
+          npm install
+          npx cap add ios
+          /usr/libexec/PlistBuddy -c "Add :NSLocationWhenInUseUsageDescription string 'Tillcrew uses your location to confirm you are at the store when you clock in or out.'" ios/App/App/Info.plist
+          npx cap sync ios
+      - name: Build for the simulator
+        script: |
+          cd mobile
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -sdk iphonesimulator -configuration Debug -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+      - name: Take a screenshot
+        script: |
+          cd mobile
+          ID=$(xcrun simctl list devices available | grep -m1 "iPhone" | grep -oE "[0-9A-F-]{36}")
+          xcrun simctl boot "$ID"
+          xcrun simctl bootstatus "$ID" -b
+          xcrun simctl install "$ID" build/Build/Products/Debug-iphonesimulator/App.app
+          xcrun simctl launch "$ID" app.tillcrew
+          sleep 30
+          xcrun simctl io "$ID" screenshot screen.png
+    artifacts:
+      - mobile/screen.png
