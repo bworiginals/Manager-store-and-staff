@@ -1050,7 +1050,8 @@ export function createAttendanceModule(ctx) {
   };
 
   const getScopedMembers = () =>
-    Object.values(state.members || {}).filter(m => m.role !== "owner" && isMemberInMyBranch(m));
+    Object.values(state.members || {}).filter(m => m.role !== "owner" && isMemberInMyBranch(m)
+      && (!isStoreOwner() || (state.selectedBranchFilter ?? "all") === "all" || (m.branchId || "") === state.selectedBranchFilter));
 
   let lastCalendarContext = null;
   let lastPayrollModalContext = null;
