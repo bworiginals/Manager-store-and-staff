@@ -38,8 +38,8 @@ export function normalizeLeaveConfig(member = {}, storeMeta = {}) {
   const annualAllowance = Math.max(0, Number(lc.annualAllowance ?? lc.yearlyAllowance ?? 0));
   const annualUsed = Math.max(0, Number(lc.annualUsed ?? lc.yearlyUsed ?? 0));
 
-  const yearlyCarriedOver = Math.max(0, Number(lc.yearlyCarriedOver ?? 0));
-  const monthlyCarriedOver = Math.max(0, Number(lc.monthlyCarriedOver ?? 0));
+  const yearlyCarriedOver = Number(lc.yearlyCarriedOver ?? 0) || 0 /* سالب = دين من السنة الماضية */;
+  const monthlyCarriedOver = Number(lc.monthlyCarriedOver ?? 0) || 0;
 
   return {
     mode,
@@ -122,7 +122,7 @@ export function computeLeaveRollover(member = {}, storeMeta = {}, refDate = new 
   let changed = false;
 
   if (cfg.lastYearlyPeriodKey && cfg.lastYearlyPeriodKey !== currentYearKey) {
-    const prevRem = Math.max(0, cfg.yearlyCarriedOver + cfg.annualAllowance - cfg.annualUsed);
+    const rawY = cfg.yearlyCarriedOver + cfg.annualAllowance - cfg.annualUsed, prevRem = storeMeta?.leaveOverdraft ? rawY : Math.max(0, rawY);
     const carried = cfg.yearlyRolloverCap === null ? prevRem : Math.min(prevRem, cfg.yearlyRolloverCap);
     nextCfg.yearlyCarriedOver = Number(carried.toFixed(2));
     nextCfg.annualUsed = 0;
@@ -134,10 +134,10 @@ export function computeLeaveRollover(member = {}, storeMeta = {}, refDate = new 
     changed = true;
   }
 
-  const hasMonthlyActivity = cfg.monthlyAllowance > 0 || cfg.monthlyCarriedOver > 0 || cfg.monthlyUsed > 0;
+  const hasMonthlyActivity = cfg.monthlyAllowance > 0 || cfg.monthlyCarriedOver !== 0 || cfg.monthlyUsed > 0;
   if (hasMonthlyActivity) {
     if (cfg.lastMonthlyPeriodKey && cfg.lastMonthlyPeriodKey !== currentMonthKey) {
-      const prevRem = Math.max(0, cfg.monthlyCarriedOver + cfg.monthlyAllowance - cfg.monthlyUsed);
+      const rawM = cfg.monthlyCarriedOver + cfg.monthlyAllowance - cfg.monthlyUsed, prevRem = storeMeta?.leaveOverdraft ? rawM : Math.max(0, rawM);
       const carried = cfg.monthlyRolloverCap === null ? prevRem : Math.min(prevRem, cfg.monthlyRolloverCap);
       nextCfg.monthlyCarriedOver = Number(carried.toFixed(2));
       nextCfg.monthlyUsed = 0;
@@ -154,6 +154,8 @@ export function computeLeaveRollover(member = {}, storeMeta = {}, refDate = new 
 }
 
 export function getLeaveInfo(member = {}, storeMeta = {}) {
+  // إذا المالك سمح بالرصيد السالب، المتبقي ممكن ينزل تحت الصفر
+  const floor = v => (storeMeta?.leaveOverdraft ? v : Math.max(0, v));
   const lc = normalizeLeaveConfig(member, storeMeta);
   const mode = lc.mode;
 
@@ -173,18 +175,18 @@ export function getLeaveInfo(member = {}, storeMeta = {}) {
     monthlyRolloverCap: lc.monthlyRolloverCap,
     monthlyTotal,
     monthlyUsed: lc.monthlyUsed,
-    monthlyRemaining: Math.max(0, Number((monthlyTotal - lc.monthlyUsed).toFixed(2))),
+    monthlyRemaining: floor(Number((monthlyTotal - lc.monthlyUsed).toFixed(2))),
 
     annualAllowance: lc.annualAllowance,
     yearlyCarriedOver: lc.yearlyCarriedOver,
     yearlyRolloverCap: lc.yearlyRolloverCap,
     annualTotal,
     annualUsed: lc.annualUsed,
-    annualRemaining: Math.max(0, Number((annualTotal - lc.annualUsed).toFixed(2))),
+    annualRemaining: floor(Number((annualTotal - lc.annualUsed).toFixed(2))),
 
     allowance,
     used,
-    remaining: Math.max(0, Number((allowance - used).toFixed(2)))
+    remaining: floor(Number((allowance - used).toFixed(2)))
   };
 }
 
@@ -601,13 +603,13 @@ export function createTasksLeaveModule(ctx) {
         const currentYearKey = getCurrentYearlyPeriodKey(nextConfig, state.meta || {}, new Date());
         const currentMonthKey = getCurrentMonthlyPeriodKey(nextConfig, state.meta || {}, new Date());
 
-        const prevYearRem = Math.max(0, nextConfig.yearlyCarriedOver + nextConfig.annualAllowance - nextConfig.annualUsed);
+        const rawY = nextConfig.yearlyCarriedOver + nextConfig.annualAllowance - nextConfig.annualUsed, prevYearRem = state.meta?.leaveOverdraft ? rawY : Math.max(0, rawY);
         nextConfig.yearlyCarriedOver = Number((yearlyRolloverCap === null ? prevYearRem : Math.min(prevYearRem, yearlyRolloverCap)).toFixed(2));
         nextConfig.annualUsed = 0;
         nextConfig.lastYearlyPeriodKey = currentYearKey;
 
         if (nextConfig.monthlyAllowance > 0 || nextConfig.monthlyCarriedOver > 0 || nextConfig.monthlyUsed > 0) {
-          const prevMonthRem = Math.max(0, nextConfig.monthlyCarriedOver + nextConfig.monthlyAllowance - nextConfig.monthlyUsed);
+          const rawM = nextConfig.monthlyCarriedOver + nextConfig.monthlyAllowance - nextConfig.monthlyUsed, prevMonthRem = state.meta?.leaveOverdraft ? rawM : Math.max(0, rawM);
           nextConfig.monthlyCarriedOver = Number((monthlyRolloverCap === null ? prevMonthRem : Math.min(prevMonthRem, monthlyRolloverCap)).toFixed(2));
           nextConfig.monthlyUsed = 0;
           nextConfig.lastMonthlyPeriodKey = currentMonthKey;
@@ -808,7 +810,7 @@ export function createTasksLeaveModule(ctx) {
       const info = getLeaveInfo(member, state.meta || {});
       let salaryDays = 0;
       if (isEarly && approve) {
-        const covered = Number(Math.min(days, info.remaining).toFixed(2));
+        const covered = state.meta?.leaveOverdraft ? days : Number(Math.min(days, info.remaining).toFixed(2));
         salaryDays = Number((days - covered).toFixed(2));
         days = covered;
       }
