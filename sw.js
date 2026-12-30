@@ -1,5 +1,5 @@
 // غيّر الرقم مع كل تحديث تنشره
-const CACHE = "tillcrew-1.46";
+const CACHE = "tillcrew-1.47";
 const LOCAL = ["./","index.html","css/styles.css","js/modules/staff-admin.js","js/modules/billing-ui.js","js/modules/support-legal.js","js/modules/ui-shell.js","js/modules/support.js","js/modules/branches.js","js/i18n.js","js/app.js","js/attendance.js","js/tasks-leave.js","js/firebase.js","js/inventory.js","js/net.js","js/permissions.js","js/push.js",];
 const HOSTS = ["cdn.tailwindcss.com","cdn.jsdelivr.net","www.gstatic.com","fonts.googleapis.com","fonts.gstatic.com"];
 self.addEventListener("install", e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(LOCAL.map(u => new Request(u, { cache: "reload" })))).then(() => self.skipWaiting())));
@@ -15,7 +15,7 @@ self.addEventListener("fetch", e => {
 self.addEventListener("push", e => {
   let m = {};
   try { m = e.data.json(); } catch (_) {}
-  e.waitUntil(self.registration.showNotification(m.title || "Tillcrew", { body: m.body || "", tag: m.tag }));
+  e.waitUntil(self.registration.showNotification(m.title || "Tillcrew", { body: m.body || "", tag: m.tag, icon: "icons/192.png" }));
 });
 self.addEventListener("notificationclick", e => {
   e.notification.close();
