@@ -1,6 +1,7 @@
 import { ref, push, update, get } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { db } from "./firebase.js";
 import { getLeaveInfo as leaveInfoOf } from "./tasks-leave.js";
+import { notify } from "./push.js";
 
 const DEFAULT_LABELS = {
   lateShort: (mins) => `Late ${mins}m`,
@@ -1323,7 +1324,14 @@ export function createAttendanceModule(ctx) {
         const saving = recomputeAndSaveAttendance(uid, entries, { history, cycleResetAt, breakCycleResetAt });
         saving.catch(err => showToast(formatErr(err), "error"));
         renderApp();
-        if (action === "start_work" && evaluatePunctuality(state.profile, now, todayKey, t, storeTz).status === "late") maybeNotify(t("lateAlertTitle"), `${state.profile.name}: ${evaluatePunctuality(state.profile, now, todayKey, t, storeTz).label}`);
+        const lastType = Object.values(current.entries || {}).sort((a, b) => a.ts - b.ts).pop()?.type;
+        // الرجوع من البريك مش دخول دوام
+        if (action === "start_work" && lastType !== "break") {
+          const punct = evaluatePunctuality(state.profile, now, todayKey, t, storeTz);
+          // التأخير بنحسب على أول دخول باليوم بس
+          const firstToday = !Object.values(current.entries || {}).some(e => e.type === "in" && getDateKeyFromTs(e.ts, storeTz) === todayKey);
+          if (firstToday && punct.status === "late") notify("late", { minutes: punct.diffMin }); else notify("clock_in");
+        } else if (action === "end_work") notify("clock_out");
         showToast(action === "start_break" ? t("breakStartedToast") : action === "end_work" ? t("shiftEndedToast") : t("shiftStartedToast"), action === "start_break" ? "info" : "success");
       } catch (err) { showToast(formatErr(err), "error"); }
     };
@@ -1577,6 +1585,7 @@ export function createAttendanceModule(ctx) {
       setLoading(true);
       try {
         await recomputeAndSaveAttendance(uid, entries);
+        if (uid !== state.profile?.uid) notify("att_edit", { target: uid });
         try { await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "attendance_edit", itemName: memberName || uid, user: state.profile.name, note, ts: Date.now() })); await writeAuditLog("attendance_edit", memberName || uid, note); } catch (_) {}
         showToast(t("savedToast"), "success"); renderApp(); window.openTimesheetModal(uid, memberName);
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
