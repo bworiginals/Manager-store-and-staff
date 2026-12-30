@@ -392,7 +392,13 @@ export function normalizePayrollSchedule(raw = {}) {
     : 4;
   const paydayDayOfMonth = Math.min(28, Math.max(1, Number(raw?.paydayDayOfMonth || 5)));
   const periodStartDayOfMonth = Math.min(28, Math.max(1, Number(raw?.periodStartDayOfMonth || 1)));
+  // نهاية الفترة: إذا ما انحددت، بتكون قبل البداية بيوم (0 بالشهري = آخر الشهر)
+  const endW = Number(raw?.periodEndWeekday ?? NaN), endD = Number(raw?.periodEndDayOfMonth ?? NaN);
+  const periodEndWeekday = Number.isInteger(endW) && endW >= 0 && endW <= 6 ? endW : (periodStartWeekday + 6) % 7;
+  const periodEndDayOfMonth = Number.isInteger(endD) && endD >= 0 && endD <= 28 ? endD : (periodStartDayOfMonth > 1 ? periodStartDayOfMonth - 1 : 0);
   return {
+    periodEndWeekday,
+    periodEndDayOfMonth,
     cycle,
     weeklyPayMode,
     paydayWeekday,
@@ -419,7 +425,7 @@ export function getPayrollPeriodAndNextPayday(scheduleRaw = {}, refDate = new Da
     const periodStart = new Date(now);
     periodStart.setUTCDate(now.getUTCDate() - diffSinceStart);
     const periodEnd = new Date(periodStart);
-    periodEnd.setUTCDate(periodStart.getUTCDate() + 6);
+    periodEnd.setUTCDate(periodStart.getUTCDate() + ((s.periodEndWeekday - s.periodStartWeekday + 7) % 7 || 6)); // نفس اليوم = أسبوع كامل
 
     return {
       cycle: "weekly",
@@ -442,10 +448,11 @@ export function getPayrollPeriodAndNextPayday(scheduleRaw = {}, refDate = new Da
 
   const startMonth = now.getUTCDate() >= s.periodStartDayOfMonth ? now.getUTCMonth() : now.getUTCMonth() - 1;
   const periodStart = new Date(Date.UTC(now.getUTCFullYear(), startMonth, s.periodStartDayOfMonth, 12, 0, 0));
-  const periodEnd = new Date(Date.UTC(periodStart.getUTCFullYear(), periodStart.getUTCMonth() + 1, 0, 12, 0, 0));
-  if (s.periodStartDayOfMonth > 1) {
-    periodEnd.setUTCDate(s.periodStartDayOfMonth - 1);
-  }
+  const endDay = s.periodEndDayOfMonth;
+  const endMonth = periodStart.getUTCMonth() + (endDay === 0 || endDay >= s.periodStartDayOfMonth ? 0 : 1);
+  const periodEnd = endDay === 0
+    ? new Date(Date.UTC(periodStart.getUTCFullYear(), endMonth + 1, 0, 12, 0, 0))
+    : new Date(Date.UTC(periodStart.getUTCFullYear(), endMonth, endDay, 12, 0, 0));
 
   return {
     cycle: "monthly",
@@ -1802,15 +1809,19 @@ export function createAttendanceModule(ctx) {
             </select>
           </div>
           <div id="sched-weekly-fields" class="space-y-2.5 ${s.cycle === "weekly" ? "" : "hidden"}">
+            <div><label class="block font-bold mb-1">${ar ? "يوم الدفع" : "Payday"}</label><select id="sched-pay-weekday" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold">${days.map((lbl, idx) => `<option value="${idx}" ${s.paydayWeekday === idx ? "selected" : ""}>${lbl}</option>`).join("")}</select></div>
             <div class="grid grid-cols-2 gap-2.5">
-              <div><label class="block font-bold mb-1">${ar ? "يوم الدفع" : "Payday"}</label><select id="sched-pay-weekday" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold">${days.map((lbl, idx) => `<option value="${idx}" ${s.paydayWeekday === idx ? "selected" : ""}>${lbl}</option>`).join("")}</select></div>
-              <div><label class="block font-bold mb-1">${ar ? "بداية فترة الحساب" : "Period Start"}</label><select id="sched-start-weekday" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold">${days.map((lbl, idx) => `<option value="${idx}" ${s.periodStartWeekday === idx ? "selected" : ""}>${lbl}</option>`).join("")}</select></div>
+              <div><label class="block font-bold mb-1">${ar ? "بداية فترة الحساب" : "Period Start"}</label><select id="sched-start-weekday" onchange="document.getElementById('sched-end-weekday').value = (Number(this.value) + 6) % 7" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold">${days.map((lbl, idx) => `<option value="${idx}" ${s.periodStartWeekday === idx ? "selected" : ""}>${lbl}</option>`).join("")}</select></div>
+              <div><label class="block font-bold mb-1">${ar ? "نهاية فترة الحساب" : "Period End"}</label><select id="sched-end-weekday" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold">${days.map((lbl, idx) => `<option value="${idx}" ${s.periodEndWeekday === idx ? "selected" : ""}>${lbl}</option>`).join("")}</select></div>
             </div>
             <div><label class="block font-bold mb-1">${ar ? "طريقة احتساب الأسبوع" : "Weekly Calculation"}</label><select id="sched-weekly-mode" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="monthly_div_4" ${s.weeklyPayMode === "monthly_div_4" ? "selected" : ""}>${ar ? "الراتب الشهري ÷ 4" : "Monthly ÷ 4"}</option><option value="hourly" ${s.weeklyPayMode === "hourly" ? "selected" : ""}>${ar ? "بالساعة" : "Hourly"}</option></select></div>
           </div>
-          <div id="sched-monthly-fields" class="grid grid-cols-2 gap-2.5 ${s.cycle === "monthly" ? "" : "hidden"}">
+          <div id="sched-monthly-fields" class="space-y-2.5 ${s.cycle === "monthly" ? "" : "hidden"}">
             <div><label class="block font-bold mb-1">${ar ? "يوم الدفع من الشهر" : "Payday Day"}</label><input type="number" min="1" max="28" id="sched-pay-day" value="${s.paydayDayOfMonth}" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
-            <div><label class="block font-bold mb-1">${ar ? "بداية الفترة من الشهر" : "Period Start Day"}</label><input type="number" min="1" max="28" id="sched-start-day" value="${s.periodStartDayOfMonth}" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
+            <div class="grid grid-cols-2 gap-2.5">
+              <div><label class="block font-bold mb-1">${ar ? "بداية فترة الحساب (يوم)" : "Period Start Day"}</label><input type="number" min="1" max="28" id="sched-start-day" value="${s.periodStartDayOfMonth}" oninput="const d = Number(this.value); if (d >= 1 && d <= 28) document.getElementById('sched-end-day').value = d > 1 ? d - 1 : 0" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
+              <div><label class="block font-bold mb-1">${ar ? "نهاية فترة الحساب (يوم)" : "Period End Day"}</label><select id="sched-end-day" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="0" ${s.periodEndDayOfMonth === 0 ? "selected" : ""}>${ar ? "آخر الشهر" : "End of month"}</option>${Array.from({ length: 28 }, (_, i) => `<option value="${i + 1}" ${s.periodEndDayOfMonth === i + 1 ? "selected" : ""}>${i + 1}</option>`).join("")}</select></div>
+            </div>
           </div>
           <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm">${t("saveBtn")}</button>
         </form>
@@ -1828,6 +1839,8 @@ export function createAttendanceModule(ctx) {
         weeklyPayMode: document.getElementById("sched-weekly-mode")?.value,
         paydayWeekday: Number(document.getElementById("sched-pay-weekday")?.value),
         periodStartWeekday: Number(document.getElementById("sched-start-weekday")?.value),
+        periodEndWeekday: Number(document.getElementById("sched-end-weekday")?.value),
+        periodEndDayOfMonth: Number(document.getElementById("sched-end-day")?.value),
         paydayDayOfMonth: Number(document.getElementById("sched-pay-day")?.value),
         periodStartDayOfMonth: Number(document.getElementById("sched-start-day")?.value),
       });
