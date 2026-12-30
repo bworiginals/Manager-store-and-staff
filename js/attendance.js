@@ -1,2116 +1,730 @@
-import { ref, set, push, update, get } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
-import { db, isExpired } from "./firebase.js";
-import { getLeaveInfo as leaveInfoOf } from "./tasks-leave.js";
-import { notify } from "./push.js";
+import { createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged, deleteUser, updateEmail, updatePassword, EmailAuthProvider, reauthenticateWithCredential } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { ref, set, get, push, update, remove, off, query, orderByChild, equalTo } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { onValue, resetNet } from "./net.js";
+import { auth, db, secondaryAuth, BILLING_CONFIG, CURRENCIES, planForLimit, isExpired } from "./firebase.js";
+import { createT, createFormatMoney } from "./i18n.js";
+import { pushSupported, pushEnabled, enablePush, disablePush, syncPush } from "./push.js";
+import { PERMISSION_KEYS, buildPermissionsPreset, normalizeMemberPermissions, createPermissionHelpers } from "./permissions.js";
+import { createTasksLeaveModule, getLeaveInfo, normalizeLeaveConfig, getCurrentYearlyPeriodKey, getCurrentMonthlyPeriodKey } from "./tasks-leave.js";
+import { createInventoryModule } from "./inventory.js";
+import { createAttendanceModule, formatTimeAMPM, formatHM, getDateKeyFromTs, groupEntriesByDate, computeDaySummary, computeTimesheetSummary, evaluatePunctuality, setActiveLatePolicy, DEFAULT_STORE_TIMEZONE, getStoreTimeZone, setStoreTimeZone } from "./attendance.js";
+import { createUiShellModule } from "./modules/ui-shell.js";
+import { createBranchesModule } from "./modules/branches.js";
+import { createBillingUiModule } from "./modules/billing-ui.js";
+import { createSupportLegalModule } from "./modules/support-legal.js";
+import { createStaffAdminModule } from "./modules/staff-admin.js";
 
-const DEFAULT_LABELS = {
-  lateShort: (mins) => `Late ${mins}m`,
-  earlyShort: (mins) => `Early ${mins}m`,
-  onTime: "On time",
-};
+const BRANCH_FILTER_STORAGE_KEY = "almudeer_branch_filter";
+const WORKER_BOOTSTRAP_URL = "https://api.tillcrew.app/bootstrap";
+const SESSION_CACHE_KEY = "almudeer_session_cache_v1";
 
-const OVERTIME_POLICY_LABELS = {
-  daily: { ar: "يومي (سقف ساعات كل يوم)", en: "Daily cap" },
-  attended_days: { ar: "حسب أيام الحضور الفعلية", en: "Attended days" },
-  period_days: { ar: "حسب أيام الفترة كاملة", en: "Period days" },
-};
-
-const WEEKDAY_LABELS = {
-  ar: ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"],
-  en: ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
-};
-
-export const DEFAULT_STORE_TIMEZONE = "Asia/Amman";
-
-let ACTIVE_TIMEZONE = DEFAULT_STORE_TIMEZONE;
-let ACTIVE_LATE = null;
-export function setActiveLatePolicy(cfg) { ACTIVE_LATE = cfg || null; }
-
-export function normalizeTimeZone(tz) {
-  const candidate = String(tz || "").trim();
-  if (!candidate) return DEFAULT_STORE_TIMEZONE;
+function saveFullCache() {
+  if (!state.storeId || !state.profile) return;
   try {
-    Intl.DateTimeFormat("en-US", { timeZone: candidate }).format(0);
-    return candidate;
+    localStorage.setItem(SESSION_CACHE_KEY, JSON.stringify({
+      uid: state.user?.uid || state.profile.uid,
+      storeId: state.storeId,
+      profile: state.profile,
+      meta: state.meta,
+      branches: state.branches || {},
+      members: state.members || {},
+      attendance: state.attendance || {},
+      inventory: state.inventory || {},
+      tasks: state.tasks || {},
+      leaveRequests: state.leaveRequests || {}
+    }));
+  } catch (_) {}
+}
+
+function loadFullCache() {
+  try {
+    const cached = JSON.parse(localStorage.getItem(SESSION_CACHE_KEY) || "null");
+    if (!cached || cached.storeId !== state.storeId || !cached.profile) return false;
+    state.profile = cached.profile;
+    state.meta = cached.meta || state.meta;
+    state.branches = cached.branches || {};
+    state.members = cached.members || {};
+    state.attendance = cached.attendance || {};
+    state.inventory = cached.inventory || {};
+    state.tasks = cached.tasks || {};
+    state.leaveRequests = cached.leaveRequests || {};
+    return true;
   } catch (_) {
-    return DEFAULT_STORE_TIMEZONE;
+    return false;
   }
 }
 
-export function setStoreTimeZone(tz) {
-  ACTIVE_TIMEZONE = normalizeTimeZone(tz);
-  return ACTIVE_TIMEZONE;
-}
+const STORE_TIMEZONES = [
+  { id: "Asia/Amman", labelAr: "عمان / الأردن (UTC+3)", labelEn: "Amman / Jordan (Asia/Amman)" },
+  { id: "Asia/Riyadh", labelAr: "الرياض / السعودية (UTC+3)", labelEn: "Riyadh / Saudi Arabia (Asia/Riyadh)" },
+  { id: "Asia/Dubai", labelAr: "دبي / الإمارات (UTC+4)", labelEn: "Dubai / UAE (Asia/Dubai)" },
+  { id: "Asia/Jerusalem", labelAr: "القدس (Asia/Jerusalem)", labelEn: "Jerusalem (Asia/Jerusalem)" },
+  { id: "Africa/Cairo", labelAr: "القاهرة / مصر (Africa/Cairo)", labelEn: "Cairo / Egypt (Africa/Cairo)" },
+  { id: "Europe/Istanbul", labelAr: "إسطنبول / تركيا (Europe/Istanbul)", labelEn: "Istanbul / Turkey (Europe/Istanbul)" },
+  { id: "Europe/London", labelAr: "لندن (Europe/London)", labelEn: "London (Europe/London)" },
+  { id: "America/New_York", labelAr: "نيويورك (America/New_York)", labelEn: "New York (America/New_York)" },
+  { id: "UTC", labelAr: "التوقيت العالمي (UTC)", labelEn: "UTC" },
+];
 
-export function getStoreTimeZone(meta = null) {
-  if (meta && meta.timezone) return normalizeTimeZone(meta.timezone);
-  return ACTIVE_TIMEZONE;
-}
+const state = {
+  lang: localStorage.getItem("almudeer_lang") || "ar", user: null, storeId: localStorage.getItem("almudeer_store_id") || "",
+  profile: null, meta: null, branches: {}, inventory: {}, logs: {}, auditLogs: {}, members: {}, attendance: {}, tasks: {}, leaveRequests: {},
+  activeTab: "overview", selectedBranchFilter: localStorage.getItem(BRANCH_FILTER_STORAGE_KEY) ?? "all",
+  billingCycle: "monthly",
+  selectedShiftDate: getDateKeyFromTs(Date.now(), DEFAULT_STORE_TIMEZONE), timesheetViewMode: "daily",
+  timesheetSearch: "", timesheetMonth: getDateKeyFromTs(Date.now(), DEFAULT_STORE_TIMEZONE).slice(0, 7), searchQuery: "", expandedInventoryId: null, listeners: [], unsubscribers: []
+};
+window.state = state;
+window.auth = auth;
 
-function getZonedParts(ms, timeZone = ACTIVE_TIMEZONE) {
-  const tz = normalizeTimeZone(timeZone);
-  const d = new Date(Number(ms || Date.now()));
-  if (isNaN(d.getTime())) return null;
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: tz,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  }).formatToParts(d);
-  const map = {};
-  for (const p of parts) {
-    if (p.type !== "literal") map[p.type] = p.value;
+const t = createT(() => state.lang);
+const formatMoney = createFormatMoney(() => state, t);
+const isArLang = () => state.lang === "ar";
+const ui = (ar, en) => (isArLang() ? ar : en);
+const { isStoreOwner, hasManagerAccess, can, isOwner, hasInventoryAccess } = createPermissionHelpers(() => state);
+window.isOwner = isOwner;
+
+const escapeSupportHtml = (str = "") => String(str).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+const getMyBranchId = () => state.profile?.branchId || "";
+const isBranchManager = () => !isStoreOwner() && state.profile?.role === "branch_manager";
+const getMainBranchName = () => (state.meta?.mainBranchName || "").trim() || ui("الفرع الرئيسي / غير محدد", "Main / Unassigned");
+const getBranchName = branchId => (!branchId ? getMainBranchName() : (state.branches?.[branchId]?.name || branchId));
+const getBranchOptionsHtml = (selectedId = "", includeAll = false, isAr = isArLang()) => {
+  const list = Object.entries(state.branches || {}).map(([id, b]) => ({ id, name: b?.name || id }));
+  const allOpt = includeAll ? `<option value="all" ${selectedId === "all" ? "selected" : ""}>${isAr ? "كل الفروع" : "All branches"}</option>` : "";
+  const emptyOpt = `<option value="" ${selectedId === "" ? "selected" : ""}>${escapeSupportHtml(getMainBranchName())}</option>`;
+  return allOpt + emptyOpt + list.map(b => `<option value="${b.id}" ${selectedId === b.id ? "selected" : ""}>${escapeSupportHtml(b.name)}</option>`).join("");
+};
+const getScopedMembers = () => {
+  const all = Object.values(state.members || {}).filter(m => m.role !== "owner");
+  // القيمة الفاضية معناها الفرع الرئيسي، مش "كل الفروع"
+  if (isStoreOwner()) return (state.selectedBranchFilter !== "all") ? all.filter(m => (m.branchId || "") === state.selectedBranchFilter) : all;
+  if (isBranchManager()) return all.filter(m => (m.branchId || "") === getMyBranchId());
+  if (can("canManageStaff") || can("canViewTimesheets") || can("canViewPayroll") || can("canEditAttendance")) {
+    const myBranch = getMyBranchId();
+    return all.filter(m => can("fullManagerView") || (can("canViewPayroll") && !can("canManageStaff")) || !myBranch || (m.branchId || "") === myBranch);
   }
-  const hour = map.hour === "24" ? "00" : map.hour;
-  return {
-    year: Number(map.year),
-    month: Number(map.month),
-    day: Number(map.day),
-    hour: Number(hour),
-    minute: Number(map.minute),
-    second: Number(map.second),
-    dateKey: `${map.year}-${map.month}-${map.day}`,
-  };
-}
+  return all.filter(m => m.uid === state.profile?.uid);
+};
+window.setBranchFilter = val => {
+  const nextVal = val == null ? "all" : String(val);
+  if (!isStoreOwner() && nextVal !== (getMyBranchId() || "")) return showToast(t("noPermission"), "error");
+  state.selectedBranchFilter = nextVal;
+  try { localStorage.setItem(BRANCH_FILTER_STORAGE_KEY, state.selectedBranchFilter); } catch (_) {}
+  window.renderApp?.();
+};
 
-function getTimeZoneOffsetMs(dateUtcMs, timeZone) {
-  const tz = normalizeTimeZone(timeZone);
-  const d = new Date(dateUtcMs);
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: tz,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  }).formatToParts(d);
-  const map = {};
-  for (const p of parts) {
-    if (p.type !== "literal") map[p.type] = p.value;
+window.closeStaffActionsMenus = function() {
+  document.querySelectorAll('[id^="staff-menu-"]').forEach(el => el.classList.add("hidden"));
+};
+window.toggleStaffActionsMenu = function(uid) {
+  const target = document.getElementById(`staff-menu-${uid}`);
+  const wasOpen = target && !target.classList.contains("hidden");
+  window.closeStaffActionsMenus();
+  if (target && !wasOpen) target.classList.remove("hidden");
+};
+document.addEventListener("click", e => {
+  if (!e.target.closest('[id^="staff-menu-"]') && !e.target.closest("[data-staff-menu-btn]")) {
+    window.closeStaffActionsMenus?.();
   }
-  const hour = map.hour === "24" ? "00" : map.hour;
-  const asUtc = Date.UTC(
-    Number(map.year),
-    Number(map.month) - 1,
-    Number(map.day),
-    Number(hour),
-    Number(map.minute),
-    Number(map.second)
-  );
-  return asUtc - dateUtcMs;
+});
+
+const getStaffLimitByPlan = (meta = {}) => isExpired(meta) ? 5 : typeof meta.staffLimit === "number" ? meta.staffLimit : ({ unlimited: 9999, scale: 9999, enterprise: 9999, team30: 30, team15: 15, growth: 15, pro: 15, starter: 5 }[String(meta.plan || "trial").toLowerCase()] ?? 5);
+// إذا انتهى الاشتراك بضلوا شغالين أقدم 5 موظفين بالفرع الرئيسي بس
+function syncFreeSeats() {
+  if (!isStoreOwner() || !state.meta) return;
+  const seats = Object.entries(state.members || {}).filter(([, m]) => m.role !== "owner" && m.status !== "deleted" && !state.branches?.[m.branchId])
+    .sort(([a, x], [b, y]) => (x.createdAt || 0) - (y.createdAt || 0) || a.localeCompare(b)).slice(0, 5).map(([id]) => id);
+  if (!seats.length || Object.values(state.meta.freeSeats || {}).join() === seats.join()) return;
+  update(ref(db, `commercial_stores/${state.storeId}/meta`), { freeSeats: seats }).catch(() => {});
+}
+const getStaffCount = () => Object.values(state.members || {}).filter(m => m.role !== "owner" && m.status !== "deleted").length;
+const withTimeout = (promise, ms = 25000) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(t("timeoutError"))), ms))]);
+const formatErr = (err, fallback = "") => `${err?.code ? `[${err.code}] ` : ""}${err?.message || fallback || ui("حدث خطأ", "Error")}`;
+const maybeNotify = (title, body) => { if (state.meta?.notificationsEnabled && "Notification" in window && Notification.permission === "granted") { try { new Notification(title, { body }); } catch (_) {} } };
+async function writeAuditLog(action, target, details = "") { if (!state.storeId) return; try { await push(ref(db, `commercial_stores/${state.storeId}/auditLogs`), { action, target, details, byUid: state.profile?.uid || "", byName: state.profile?.name || "", ts: Date.now() }); } catch (_) {} }
+
+let shiftStripScrollLeft = 0, shiftUserInteractingUntil = 0;
+let barcodeStream = null, barcodeScanTimer = null, zxingReader = null, isStoppingBarcode = false;
+function stopBarcodeScanner() {
+  if (isStoppingBarcode) return; isStoppingBarcode = true;
+  try { if (barcodeScanTimer) { clearInterval(barcodeScanTimer); barcodeScanTimer = null; } if (zxingReader) { try { zxingReader.reset(); } catch (_) {} zxingReader = null; } if (barcodeStream) { barcodeStream.getTracks().forEach(tr => { try { tr.stop(); } catch (_) {} }); barcodeStream = null; } } finally { isStoppingBarcode = false; }
+}
+window.__appStopBarcode = stopBarcodeScanner;
+window.__setShiftStrip = (left, holdMs) => { shiftStripScrollLeft = left; if (holdMs) shiftUserInteractingUntil = Date.now() + holdMs; };
+
+const uiShell = createUiShellModule({ state, t, ui, can, isStoreOwner, hasManagerAccess, isBranchManager, getBranchName, getMyBranchId, stopBarcodeScanner });
+uiShell.registerWindowHandlers();
+const { showToast, setLoading, openModal, closeModal, syncDrawerPermissions, applyDrawerPosition } = uiShell;
+
+const tasksLeaveMod = createTasksLeaveModule({ state, t, formatTimeAMPM, formatErr, withTimeout, setLoading, showToast, writeAuditLog, openModal, closeModal, hasManagerAccess, can, syncTasksSectionUI: () => { const host = document.getElementById("tasks-host"); if (host && state.profile) { host.innerHTML = tasksLeaveMod.renderTasksSection(hasManagerAccess()); lucide.createIcons(); } } });
+const inventoryMod = createInventoryModule({ state, t, formatMoney, formatErr, withTimeout, setLoading, showToast, writeAuditLog, openModal, closeModal, renderApp: () => window.renderApp(), can, stopBarcodeScanner, setBarcodeScannerRefs: ({ stream, timer, reader }) => { if (stream) barcodeStream = stream; if (timer) barcodeScanTimer = timer; if (reader) zxingReader = reader; } });
+const attendanceMod = createAttendanceModule({ state, t, formatMoney, formatErr, withTimeout, setLoading, showToast, maybeNotify, writeAuditLog, openModal, closeModal, renderApp: () => window.renderApp(), isStoreOwner, can, getLeaveInfo, renderEmployeeLeaveCard: tasksLeaveMod.renderEmployeeLeaveCard, renderOwnerLeaveRequestsSection: tasksLeaveMod.renderOwnerLeaveRequestsSection, renderTasksSection: tasksLeaveMod.renderTasksSection, setShiftStripScrollLeft: v => { shiftStripScrollLeft = v; } });
+const branchesMod = createBranchesModule({ db, state, t, ui, isArLang, isStoreOwner, can, escapeSupportHtml, getMainBranchName, getMyBranchId, setBranchFilter: window.setBranchFilter, withTimeout, formatErr, setLoading, showToast, writeAuditLog, openModal, closeModal, renderApp: () => window.renderApp() });
+const billingUiMod = createBillingUiModule({ db, billingConfig: BILLING_CONFIG, state, t, isArLang, isStoreOwner, getStaffLimitByPlan, getStaffCount, escapeSupportHtml, withTimeout, formatErr, setLoading, showToast, writeAuditLog, openModal, closeModal, renderApp: () => window.renderApp() });
+const supportLegalMod = createSupportLegalModule({ auth, db, state, t, ui, isArLang, can, escapeSupportHtml, withTimeout, formatErr, setLoading, showToast, writeAuditLog, openModal, closeModal });
+const staffAdminMod = createStaffAdminModule({ db, secondaryAuth, state, t, ui, isArLang, isStoreOwner, isBranchManager, can, escapeSupportHtml, getBranchName, getBranchOptionsHtml, getMyBranchId, getStaffLimitByPlan, getStaffCount, permissionKeys: PERMISSION_KEYS, buildPermissionsPreset, normalizeMemberPermissions, normalizeLeaveConfig, getLeaveInfo, getCurrentYearlyPeriodKey, getCurrentMonthlyPeriodKey, withTimeout, formatErr, setLoading, showToast, writeAuditLog, openModal, closeModal });
+
+tasksLeaveMod.registerWindowHandlers(); inventoryMod.registerWindowHandlers(); attendanceMod.registerWindowHandlers();
+branchesMod.registerWindowHandlers(); billingUiMod.registerWindowHandlers(); supportLegalMod.registerWindowHandlers(); staffAdminMod.registerWindowHandlers();
+
+function syncLeaveSectionUI() {
+  if (!state.profile) return;
+  const ownerHost = document.getElementById("owner-leave-host"); if (ownerHost && can("canViewTimesheets")) { ownerHost.innerHTML = tasksLeaveMod.renderOwnerLeaveRequestsSection(); lucide.createIcons(); }
+  const empHost = document.getElementById("employee-leave-host"); if (empHost && !hasManagerAccess()) { empHost.innerHTML = tasksLeaveMod.renderEmployeeLeaveCard(state.profile); lucide.createIcons(); }
 }
 
-function zonedWallTimeToMs(year, month, day, hour = 0, minute = 0, second = 0, ms = 0, timeZone = ACTIVE_TIMEZONE) {
-  const tz = normalizeTimeZone(timeZone);
-  // الأجزاء من الثانية بتنضاف بعدين، وإلا 23:59:59.999 بتقلب على اليوم اللي بعده
-  const utcGuess = Date.UTC(year, month - 1, day, hour, minute, second);
-  const offset1 = getTimeZoneOffsetMs(utcGuess, tz);
-  const candidate1 = utcGuess - offset1;
-  const offset2 = getTimeZoneOffsetMs(candidate1, tz);
-  return utcGuess - offset2 + ms;
+// رقم الإصدار الظاهر للمستخدم (نفس رقم الكاش بملف sw.js)
+const APP_VERSION = "1.60";
+const versionLabel = document.getElementById("app-version");
+if (versionLabel) versionLabel.textContent = `v${APP_VERSION}`;
+
+function getTimezoneOptionsHtml(selectedTz = DEFAULT_STORE_TIMEZONE) {
+  const active = getStoreTimeZone({ timezone: selectedTz });
+  const hasCustom = !STORE_TIMEZONES.some(item => item.id === active);
+  const customOpt = hasCustom ? `<option value="${escapeSupportHtml(active)}" selected>${escapeSupportHtml(active)}</option>` : "";
+  return customOpt + STORE_TIMEZONES.map(tzItem => `<option value="${tzItem.id}" ${active === tzItem.id ? "selected" : ""}>${escapeSupportHtml(ui(tzItem.labelAr, tzItem.labelEn))}</option>`).join("");
 }
 
-export function getOvertimePolicyLabel(mode, isAr = true) {
-  const m = normalizeOvertimeMode(mode);
-  const item = OVERTIME_POLICY_LABELS[m] || OVERTIME_POLICY_LABELS.daily;
-  return isAr ? item.ar : item.en;
-}
-
-export function formatTimeAMPM(ms, timeZone = ACTIVE_TIMEZONE) {
-  if (!ms) return "—";
-  const d = new Date(Number(ms));
-  if (isNaN(d.getTime())) return "—";
-  return d.toLocaleTimeString("en-US", {
-    timeZone: normalizeTimeZone(timeZone),
-    hour: "numeric",
-    minute: "2-digit",
-    hour12: true,
-  }).toLowerCase();
-}
-export function formatTime24(ms, timeZone = ACTIVE_TIMEZONE) {
-  if (!ms) return "—";
-  const p = getZonedParts(ms, timeZone);
-  if (!p) return "—";
-  return `${String(p.hour).padStart(2, "0")}:${String(p.minute).padStart(2, "0")}`;
-}
-export function formatHM(sec) {
-  const s = Math.max(0, Math.floor(Number(sec) || 0));
-  return `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}m`;
-}
-export function formatHMS(sec) {
-  const s = Math.max(0, Math.floor(Number(sec) || 0));
-  return `${String(Math.floor(s / 3600)).padStart(2, "0")}:${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
-}
-export function toDatetimeLocalValue(ms, timeZone = ACTIVE_TIMEZONE) {
-  const p = getZonedParts(ms || Date.now(), timeZone);
-  if (!p) return "";
-  const pad = n => String(n).padStart(2, "0");
-  return `${p.year}-${pad(p.month)}-${pad(p.day)}T${pad(p.hour)}:${pad(p.minute)}`;
-}
-export function getDateKeyFromTs(ms, timeZone = ACTIVE_TIMEZONE) {
-  const p = getZonedParts(ms || Date.now(), timeZone);
-  return p ? p.dateKey : "1970-01-01";
-}
-export function getLastNDaysKeys(days = 7, timeZone = ACTIVE_TIMEZONE) {
-  const out = [];
-  const todayKey = getDateKeyFromTs(Date.now(), timeZone);
-  const [y, m, d] = todayKey.split("-").map(Number);
-  const base = new Date(Date.UTC(y, (m || 1) - 1, d || 1, 12, 0, 0));
-  for (let i = 0; i < days; i++) {
-    const cur = new Date(base);
-    cur.setUTCDate(base.getUTCDate() - i);
-    const pad = n => String(n).padStart(2, "0");
-    out.push(`${cur.getUTCFullYear()}-${pad(cur.getUTCMonth() + 1)}-${pad(cur.getUTCDate())}`);
-  }
-  return out;
-}
-export function getMonthCalendarCells(yearMonth) {
-  const [yStr, mStr] = String(yearMonth || "").split("-");
-  const nowP = getZonedParts(Date.now());
-  const year = Number(yStr) || nowP.year;
-  const monthIdx = (Number(mStr) || nowP.month) - 1;
-  const startOffset = new Date(Date.UTC(year, monthIdx, 1, 12, 0, 0)).getUTCDay();
-  const daysInMonth = new Date(Date.UTC(year, monthIdx + 1, 0, 12, 0, 0)).getUTCDate();
-  const p = n => String(n).padStart(2, "0");
-  const cells = [];
-  for (let i = 0; i < startOffset; i++) cells.push(null);
-  for (let day = 1; day <= daysInMonth; day++) cells.push({ day, key: `${year}-${p(monthIdx + 1)}-${p(day)}` });
-  return cells;
-}
-export function getWeekDaysForDate(dateStr) {
-  const [y, m, d] = String(dateStr || "").split("-").map(Number);
-  const base = new Date(Date.UTC(y || 2026, (m || 1) - 1, d || 1, 12, 0, 0));
-  const day = base.getUTCDay();
-  const monday = new Date(base);
-  monday.setUTCDate(base.getUTCDate() + (day === 0 ? -6 : 1 - day));
-  const labels = ["M", "T", "W", "T", "F", "S", "S"];
-  return labels.map((lbl, idx) => {
-    const cur = new Date(monday);
-    cur.setUTCDate(monday.getUTCDate() + idx);
-    const p = n => String(n).padStart(2, "0");
-    return { key: `${cur.getUTCFullYear()}-${p(cur.getUTCMonth() + 1)}-${p(cur.getUTCDate())}`, label: lbl, dayNum: cur.getUTCDate() };
-  });
-}
-export function groupEntriesByDate(att = {}, timeZone = ACTIVE_TIMEZONE) {
-  const entries = Object.entries(att.entries || {}).map(([id, v]) => ({ id, ...v, ts: Number(v.ts || 0) })).filter(e => e.ts > 0).sort((a, b) => a.ts - b.ts);
-  const grouped = {};
-  for (const e of entries) { const k = getDateKeyFromTs(e.ts, timeZone); (grouped[k] ||= []).push(e); }
-  return grouped;
-}
-export function getDayStartEndMs(dateKey, timeZone = ACTIVE_TIMEZONE) {
-  const [y, m, d] = String(dateKey || "").split("-").map(Number);
-  const start = zonedWallTimeToMs(y || 1970, m || 1, d || 1, 0, 0, 0, 0, timeZone);
-  const end = zonedWallTimeToMs(y || 1970, m || 1, d || 1, 23, 59, 59, 999, timeZone);
-  return { start, end };
-}
-// أي وردية أطول من هيك ما بتنحسب إلا بعد موافقة المدير (غالباً نسي يطفي)
-export const MAX_SHIFT_HOURS = 16;
-export function findLongShifts(att = {}, now = Date.now()) {
-  const all = Object.entries(att.entries || {}).map(([id, v]) => ({ id, ...v, ts: Number(v.ts || 0) })).filter(e => e.ts > 0).sort((a, b) => a.ts - b.ts);
-  const found = [];
-  let shift = null;
-  const close = (outEntry) => {
-    const end = outEntry ? outEntry.ts : null;
-    if (((end ?? now) - shift.start) > MAX_SHIFT_HOURS * 3600000 && !outEntry?.longApproved) found.push({ start: shift.start, end, outId: outEntry?.id || null, ids: shift.ids });
-    shift = null;
-  };
-  for (const e of all) {
-    if (!shift) { if (e.type === "in") shift = { start: e.ts, ids: [e.id] }; continue; }
-    shift.ids.push(e.id);
-    if (e.type === "out") close(e);
-  }
-  if (shift) close(null);
-  return found;
-}
-export function getEffectiveEntriesForDate(att = {}, dateKey, timeZone = ACTIVE_TIMEZONE) {
-  const { start, end } = getDayStartEndMs(dateKey, timeZone);
-  const all = Object.entries(att.entries || {})
-    .map(([id, v]) => ({ id, ...v, ts: Number(v.ts || 0) }))
-    .filter(e => e.ts > 0)
-    .sort((a, b) => a.ts - b.ts);
-
-  let carryStatus = "off";
-  let carrySource = null;
-  const dayEntries = [];
-  const heldIds = new Set(findLongShifts(att).flatMap(x => x.ids));
-  for (const e of all) if (heldIds.has(e.id)) e.held = true;
-
-  for (const e of all) {
-    if (e.ts < start) {
-      if (e.type === "in") { carryStatus = "working"; carrySource = e; }
-      else if (e.type === "break") { carryStatus = "break"; carrySource = e; }
-      else if (e.type === "out") { carryStatus = "off"; carrySource = null; }
-      continue;
+window.openMyInfoModal = function() {
+  const canEditStore = isStoreOwner() && can("canManageSettings"), curr = state.meta?.currency || "JOD", storeTz = getStoreTimeZone(state.meta), displayEmail = auth.currentUser?.email || state.profile?.email || "";
+  openModal(t("myInfo"), `<form onsubmit="saveMyInfo(event)" class="space-y-3 text-xs">${canEditStore ? "" : `<div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2 text-[11px]"><div class="flex justify-between"><span class="text-slate-500">${t("storeNameLabel")}:</span><b class="text-slate-900">${state.meta?.storeName || state.storeId}</b></div><div class="flex justify-between"><span class="text-slate-500">${t("ownerNameLabel")}:</span><b class="text-slate-900">${state.profile?.name || ""}</b></div><div class="flex justify-between"><span class="text-slate-500">${ui("المنطقة الزمنية", "Timezone")}:</span><b class="text-slate-900 font-mono" dir="ltr">${escapeSupportHtml(storeTz)}</b></div></div>`}<div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">${canEditStore ? `<div class="grid grid-cols-2 gap-2"><input type="text" id="my-name" value="${escapeSupportHtml(state.profile?.name || "")}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" /><input type="text" id="my-job-title" value="${escapeSupportHtml(state.profile?.jobTitle || "")}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" /></div>` : ""}<input type="email" id="my-email" value="${escapeSupportHtml(displayEmail)}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" dir="ltr" /></div><div class="p-3 rounded-2xl bg-amber-50/60 border border-amber-200 space-y-2.5"><input type="password" id="my-current-pass" placeholder="${ui("كلمة السر الحالية", "Current password")}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" /><input type="password" id="my-new-pass" minlength="6" placeholder="${ui("كلمة السر الجديدة (6 أحرف+)", "New password (6+ chars)")}" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" /></div><button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm">${t("saveBtn")}</button></form>`);
+};
+window.openStoreInfoModal = function() {
+  if (!(isStoreOwner() && can("canManageSettings"))) return showToast(t("noPermission"), "error");
+  const curr = state.meta?.currency || "JOD", storeTz = getStoreTimeZone(state.meta);
+  openModal(ui("بيانات المتجر", "Store details"), `<form onsubmit="saveStoreInfo(event)" class="space-y-3 text-xs"><div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5"><p class="font-extrabold text-slate-800">${ui("بيانات الشركة / المتجر", "Store Details")}</p><input type="text" id="my-store-name" value="${escapeSupportHtml(state.meta?.storeName || "")}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white" /><select id="my-store-currency" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold">${CURRENCIES.map(c => `<option value="${c.code}" ${curr === c.code ? "selected" : ""}>${c.name}</option>`).join("")}</select><div><label class="block font-bold text-slate-600 mb-1">${ui("المنطقة الزمنية للمتجر (موحّدة لكل الأجهزة)", "Store Timezone (Synced for all devices)")}</label><select id="my-store-timezone" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold font-mono" dir="ltr">${getTimezoneOptionsHtml(storeTz)}</select></div></div><button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-extrabold text-sm">${t("saveBtn")}</button></form>`);
+};
+window.saveStoreInfo = async function(e) {
+  e.preventDefault(); if (!(isStoreOwner() && can("canManageSettings"))) return showToast(t("noPermission"), "error");
+  setLoading(true, ui("جاري حفظ المعلومات...", "Saving..."));
+  try {
+    const nextTz = setStoreTimeZone(document.getElementById("my-store-timezone")?.value || DEFAULT_STORE_TIMEZONE);
+    const updates = { storeName: document.getElementById("my-store-name").value.trim(), currency: document.getElementById("my-store-currency").value, timezone: nextTz };
+    await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { ...updates, updatedAt: Date.now() }));
+    state.meta = { ...(state.meta || {}), ...updates };
+    const todayKey = getDateKeyFromTs(Date.now(), nextTz);
+    state.selectedShiftDate = todayKey;
+    state.timesheetMonth = todayKey.slice(0, 7);
+    await writeAuditLog("store_update", state.storeId, "store");
+    saveFullCache();
+    closeModal({ forceAll: true }); showToast(t("savedToast"), "success"); window.renderApp();
+  } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
+};
+window.saveMyInfo = async function(e) {
+  e.preventDefault(); const user = auth.currentUser, uid = state.profile?.uid; if (!user || !uid) return;
+  const canEditStore = isStoreOwner() && can("canManageSettings"), newEmail = document.getElementById("my-email").value.trim(), currentPass = document.getElementById("my-current-pass").value, newPass = document.getElementById("my-new-pass").value;
+  if ((newEmail !== (user.email || "") || Boolean(newPass)) && !currentPass) return showToast(ui("أدخل كلمة السر الحالية لتغيير البريد أو كلمة السر", "Enter current password first"), "error");
+  setLoading(true, ui("جاري حفظ المعلومات...", "Saving..."));
+  try {
+    if (newEmail !== (user.email || "") || Boolean(newPass)) { await withTimeout(reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, currentPass))); if (newEmail !== (user.email || "")) await withTimeout(updateEmail(user, newEmail)); if (newPass) await withTimeout(updatePassword(user, newPass)); }
+    const memberUpdates = { email: newEmail };
+    if (canEditStore) {
+      memberUpdates.name = document.getElementById("my-name").value.trim();
+      memberUpdates.jobTitle = document.getElementById("my-job-title").value.trim();
     }
-    if (e.ts <= end) {
-      dayEntries.push(e);
-    }
-  }
+    await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), memberUpdates));
+    await writeAuditLog("profile_update", state.profile?.name || uid, "profile");
+    saveFullCache();
+    closeModal({ forceAll: true }); showToast(t("savedToast"), "success"); window.renderApp();
+  } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
+};
 
-  if (carryStatus !== "off") {
-    if (dayEntries.length > 0) {
-      const first = dayEntries[0];
-      if (first.type === "out" || first.type === "break") {
-        dayEntries.unshift({
-          id: `midnight_in_${dateKey}`,
-          type: "in",
-          ts: start,
-          location: carrySource?.location || "",
-          note: "carry_from_prev_day",
-          synthetic: true
-        });
-        if (carryStatus === "break" && first.type === "out") {
-          dayEntries.splice(1, 0, {
-            id: `midnight_break_${dateKey}`,
-            type: "break",
-            ts: start + 1,
-            location: carrySource?.location || "",
-            note: "carry_break_from_prev_day",
-            synthetic: true
-          });
-        }
-      }
-    } else if (dateKey === getDateKeyFromTs(Date.now(), timeZone) || (start < Date.now() && all.some(e => e.ts > end))) {
-      // يوم كامل داخل وردية ممتدة: ما فيه ولا حركة بس الدوام شغال
-      dayEntries.push({
-        id: `midnight_in_${dateKey}`,
-        type: "in",
-        ts: start,
-        location: carrySource?.location || "",
-        note: "carry_from_prev_day",
-        synthetic: true
+window.setLanguage = function(lang) {
+  state.lang = lang; localStorage.setItem("almudeer_lang", lang); const isAr = lang === "ar";
+  document.documentElement.lang = lang; document.documentElement.dir = isAr ? "rtl" : "ltr";
+  document.body.classList.toggle("font-ar", isAr); document.body.classList.toggle("font-en", !isAr);
+  shiftStripScrollLeft = 0;
+  const drawer = document.getElementById("side-drawer"); if (drawer) applyDrawerPosition(drawer, !document.getElementById("drawer-backdrop").classList.contains("hidden"));
+  document.getElementById("page-title").textContent = t("appName"); document.getElementById("apple-app-title").setAttribute("content", t("appName"));
+  document.getElementById("brand-name-auth").textContent = t("appName"); document.getElementById("brand-sub-auth").textContent = t("appSub");
+  document.getElementById("lang-select-auth").value = lang; document.getElementById("lang-select-app").value = lang;
+  document.querySelectorAll("[data-i18n]").forEach(el => { const key = el.getAttribute("data-i18n"); const val = t(key); if (val && val !== key) el.textContent = val; });
+  document.querySelectorAll("[data-i18n-placeholder]").forEach(el => { const key = el.getAttribute("data-i18n-placeholder"); const val = t(key); if (val && val !== key) el.setAttribute("placeholder", val); });
+  if (state.profile) window.renderApp();
+};
+window.switchAuthTab = tab => { const isLogin = tab === "login"; document.getElementById("login-form").classList.toggle("hidden", !isLogin); document.getElementById("register-form").classList.toggle("hidden", isLogin); document.getElementById("tab-login-btn").className = isLogin ? "py-2.5 text-xs font-bold rounded-xl bg-white text-indigo-600 shadow-sm transition" : "py-2.5 text-xs font-bold rounded-xl text-slate-600 transition"; document.getElementById("tab-register-btn").className = !isLogin ? "py-2.5 text-xs font-bold rounded-xl bg-white text-indigo-600 shadow-sm transition" : "py-2.5 text-xs font-bold rounded-xl text-slate-600 transition"; };
+function populateCurrencies() { document.getElementById("reg-currency").innerHTML = CURRENCIES.map(c => `<option value="${c.code}">${c.code} (${c.symbol})</option>`).join(""); }
+function generateStoreId() { const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; let code = ""; for (let i = 0; i < 6; i++) code += chars.charAt(Math.floor(Math.random() * chars.length)); return `ST-${code}`; }
+
+window.handleCreateStore = async function(e) {
+  e.preventDefault(); setLoading(true, ui("جاري إنشاء المتجر...", "Creating store..."));
+  let newUser = null;
+  try {
+    state.storeId = ""; // حتى ما يحاول المتصفح يفتح متجر قديم أثناء الإنشاء
+    const cred = await withTimeout(createUserWithEmailAndPassword(auth, document.getElementById("reg-email").value.trim(), document.getElementById("reg-password").value), 35000);
+    const uid = cred.user.uid, storeId = generateStoreId(), now = Date.now(), storeName = document.getElementById("reg-store-name").value.trim(), ownerName = document.getElementById("reg-owner-name").value.trim(), currency = document.getElementById("reg-currency").value;
+    newUser = cred.user;
+    // المتجر وصاحبه بينحفظوا مرة وحدة، لأن قواعد قاعدة البيانات بترفض الحفظ على خطوتين
+    const owner = { uid, name: ownerName, jobTitle: t("ownerRole"), email: cred.user.email, role: "owner", branchId: "", status: "active", canAccessInventory: true, permissions: buildPermissionsPreset("full_manager", true), shiftStart: "09:00", shiftEnd: "17:00", graceMinutes: 10, createdAt: now };
+    const meta = { storeId, storeName, currency, timezone: DEFAULT_STORE_TIMEZONE, ownerUid: uid, plan: "trial", staffLimit: 5, branchLimit: 1, billingStatus: "trialing", trialEndsAt: now + 14 * 86400000, weeklyOffDays: [5], createdAt: now, termsAcceptedAt: now };
+    await withTimeout(set(ref(db, `commercial_stores/${storeId}`), { meta, members: { [uid]: owner } }), 35000);
+    newUser = null;
+    localStorage.setItem("almudeer_store_id", storeId); state.storeId = storeId; state.user = cred.user; await bootWorkspace(uid, storeId);
+  } catch (err) {
+    // إذا ما انحفظ المتجر، منمسح الحساب حتى ما يضل الإيميل محجوز
+    if (newUser) await deleteUser(newUser).catch(() => {});
+    showToast(err?.code === "auth/email-already-in-use" ? ui("هذا الإيميل مسجل من قبل. جرّب تسجيل الدخول أو استخدم إيميل ثاني", "This email is already registered. Sign in or use another email") : formatErr(err), "error");
+  } finally { setLoading(false); }
+};
+window.handleLogin = async function(e) {
+  e.preventDefault(); const storeId = document.getElementById("login-store-id").value.trim().toUpperCase(); setLoading(true, ui("جاري التحقق من الحساب...", "Signing in..."));
+  try {
+    const email = document.getElementById("login-email").value.trim(), password = document.getElementById("login-password").value;
+    // كلمة المرور زي ما انكتبت، وإذا فشلت منجرب بدون الفراغات اللي بالأطراف
+    const cred = await withTimeout(signInWithEmailAndPassword(auth, email, password).catch(err => { if (password === password.trim()) throw err; return signInWithEmailAndPassword(auth, email, password.trim()); }), 35000);
+    localStorage.setItem("almudeer_store_id", storeId); state.storeId = storeId; state.user = cred.user; setLoading(true, ui("جاري تحميل بيانات المتجر...", "Loading workspace...")); await bootWorkspace(cred.user.uid, storeId);
+  } catch (err) { showToast(err?.code === "auth/invalid-credential" ? ui("الإيميل أو كلمة المرور غلط", "Wrong email or password") : formatErr(err, ui("فشل الدخول", "Login failed")), "error"); } finally { setLoading(false); }
+};
+
+function detachListeners() {
+  resetNet();
+  state.listeners.forEach(r => off(r)); state.listeners = [];
+  if (Array.isArray(state.unsubscribers)) { state.unsubscribers.forEach(fn => { try { fn(); } catch (_) {} }); state.unsubscribers = []; }
+}
+
+async function fetchStoreBootstrapSnaps(uid, storeId) {
+  const memberRef = ref(db, `commercial_stores/${storeId}/members/${uid}`);
+  const metaRef = ref(db, `commercial_stores/${storeId}/meta`);
+
+  const sdkPromise = withTimeout(Promise.all([get(memberRef), get(metaRef)]), 12000);
+
+  const workerPromise = (async () => {
+    const token = await auth.currentUser?.getIdToken?.().catch(() => "");
+    if (!token) throw new Error("NO_TOKEN");
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 20000);
+    try {
+      const url = `${WORKER_BOOTSTRAP_URL}?storeId=${encodeURIComponent(storeId)}&uid=${encodeURIComponent(uid)}`;
+      const res = await fetch(url, {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: ctrl.signal,
+        cache: "no-store",
       });
-      if (carryStatus === "break") dayEntries.push({ id: `midnight_break_${dateKey}`, type: "break", ts: start + 1, location: carrySource?.location || "", note: "carry_break_from_prev_day", synthetic: true });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (data.member == null) throw new Error("NO_MEMBER"); // رد فاضي: منعتمد على Firebase مباشرة
+      return [
+        { exists: () => data.member !== null && data.member !== undefined, val: () => data.member },
+        { exists: () => data.meta !== null && data.meta !== undefined, val: () => data.meta },
+      ];
+    } finally {
+      clearTimeout(timer);
     }
-  }
+  })();
 
-  const nextDayStart = end + 1;
-  const hasNextDayEntry = all.some(e => e.ts >= nextDayStart);
-  if (hasNextDayEntry) {
-    const sim = computeDaySummary(dayEntries, dateKey, timeZone);
-    if (sim.status === "working" || sim.status === "break") {
-      dayEntries.push({
-        id: `midnight_out_${dateKey}`,
-        type: "out",
-        ts: end,
-        location: carrySource?.location || "",
-        note: "split_at_midnight",
-        synthetic: true
-      });
-    }
+  try {
+    return await Promise.any([workerPromise, sdkPromise]);
+  } catch (_) {
+    return await sdkPromise;
   }
-
-  if (carrySource?.held) for (const e of dayEntries) if (e.synthetic) e.held = true;
-  return dayEntries;
-}
-export function computeDaySummary(entries = [], refDateKey = null, timeZone = ACTIVE_TIMEZONE) {
-  const sorted = [...entries].sort((a, b) => Number(a.ts) - Number(b.ts));
-  let grossWorkedSec = 0, breakSec = 0, workStart = null, breakStart = null, status = "off", workHeld = false, breakHeld = false;
-  const breaksList = [];
-  for (const e of sorted) {
-    if (e.type === "in") {
-      if (breakStart !== null) { breakSec += breakHeld ? 0 : Math.max(0, Math.floor((e.ts - breakStart) / 1000)); breaksList[breaksList.length - 1].end = e.ts; breakStart = null; }
-      workStart = e.ts; workHeld = e.held; status = "working";
-    } else if (e.type === "break") {
-      if (workStart !== null) { grossWorkedSec += workHeld ? 0 : Math.max(0, Math.floor((e.ts - workStart) / 1000)); workStart = null; }
-      breakStart = e.ts; breakHeld = e.held; breaksList.push({ start: e.ts, end: null }); status = "break";
-    } else if (e.type === "out") {
-      if (workStart !== null) { grossWorkedSec += workHeld ? 0 : Math.max(0, Math.floor((e.ts - workStart) / 1000)); workStart = null; }
-      if (breakStart !== null) { breakSec += breakHeld ? 0 : Math.max(0, Math.floor((e.ts - breakStart) / 1000)); breaksList[breaksList.length - 1].end = e.ts; breakStart = null; }
-      status = "off";
-    }
-  }
-  const now = Date.now();
-  const targetKey = refDateKey || (sorted[0] ? getDateKeyFromTs(sorted[0].ts, timeZone) : getDateKeyFromTs(now, timeZone));
-  if (targetKey === getDateKeyFromTs(now, timeZone)) {
-    if (workStart !== null && now > workStart) grossWorkedSec += workHeld ? 0 : Math.floor((now - workStart) / 1000);
-    if (breakStart !== null && now > breakStart) breakSec += breakHeld ? 0 : Math.floor((now - breakStart) / 1000);
-  }
-  const realEntries = sorted.filter(e => !e.synthetic);
-  const firstInEntry =
-    realEntries.find(e => e.type === "in") ||
-    // يوم مكمّل من امبارح: ما في دخول حقيقي، فما بنحسب تأخير
-    (sorted.some(e => e.note === "carry_from_prev_day") ? null : realEntries[0] || sorted.find(e => e.type === "in") || sorted[0]) ||
-    null;
-  const realOuts = realEntries.filter(e => e.type === "out");
-  const allOuts = sorted.filter(e => e.type === "out");
-  const lastOutEntry = realOuts.length ? realOuts[realOuts.length - 1] : (allOuts.length ? allOuts[allOuts.length - 1] : null);
-  return { entries: sorted, firstIn: firstInEntry?.ts || null, lastOut: lastOutEntry?.ts || null, grossWorkedSec, breakSec, netWorkedSec: grossWorkedSec, workedSec: grossWorkedSec, breaksList, status, breakStart, held: sorted.some(e => e.held) };
-}
-export function computeTimesheetSummary(att = {}) {
-  const entries = Object.entries(att.entries || {}).map(([id, v]) => ({ id, ...v, ts: Number(v.ts || 0) })).sort((a, b) => a.ts - b.ts);
-  let grossWorkedSec = 0, breakSec = 0, workStart = null, breakStart = null, status = "off", workHeld = false, breakHeld = false;
-  const heldIds = new Set(findLongShifts(att).flatMap(x => x.ids));
-  for (const e of entries) if (heldIds.has(e.id)) e.held = true;
-  for (const e of entries) {
-    if (e.type === "in") { if (breakStart !== null) { breakSec += breakHeld ? 0 : Math.max(0, Math.floor((e.ts - breakStart) / 1000)); breakStart = null; } workStart = e.ts; workHeld = e.held; status = "working"; }
-    else if (e.type === "break") { if (workStart !== null) { grossWorkedSec += workHeld ? 0 : Math.max(0, Math.floor((e.ts - workStart) / 1000)); workStart = null; } breakStart = e.ts; breakHeld = e.held; status = "break"; }
-    else if (e.type === "out") { if (workStart !== null) { grossWorkedSec += workHeld ? 0 : Math.max(0, Math.floor((e.ts - workStart) / 1000)); workStart = null; } if (breakStart !== null) { breakSec += breakHeld ? 0 : Math.max(0, Math.floor((e.ts - breakStart) / 1000)); breakStart = null; } status = "off"; }
-  }
-  const now = Date.now();
-  if (workStart !== null && now > workStart) grossWorkedSec += workHeld ? 0 : Math.floor((now - workStart) / 1000);
-  if (breakStart !== null && now > breakStart) breakSec += breakHeld ? 0 : Math.floor((now - breakStart) / 1000);
-  const firstInEntry = entries.find(e => e.type === "in") || entries[0] || null;
-  const outEntries = entries.filter(e => e.type === "out");
-  const lastOutEntry = outEntries.length ? outEntries[outEntries.length - 1] : null;
-  return { entries, firstInEntry, lastOutEntry, firstIn: firstInEntry?.ts || att.checkInTime || null, lastOut: lastOutEntry?.ts || att.checkOutTime || null, grossWorkedSec, breakSec, netWorkedSec: grossWorkedSec, workedSec: grossWorkedSec, regularSec: Math.min(grossWorkedSec, 8 * 3600), overtimeSec: Math.max(0, grossWorkedSec - 8 * 3600), status, workStart, breakStart };
-}
-export function evaluatePunctuality(member, firstInTs, dateKey, tFn = null, timeZone = ACTIVE_TIMEZONE) {
-  if (!firstInTs) return { status: "none", diffMin: 0, label: "" };
-  const [hh, mm] = String(member?.shiftStart || "09:00").split(":").map(Number);
-  if (isNaN(hh) || isNaN(mm)) return { status: "none", diffMin: 0, label: "" };
-  const [y, m, d] = String(dateKey).split("-").map(Number);
-  const shiftStartMs = zonedWallTimeToMs(y || 1970, m || 1, d || 1, hh, mm, 0, 0, timeZone);
-  const diffMin = Math.round((firstInTs - shiftStartMs) / 60000);
-  const graceMin = Number((ACTIVE_LATE?.enabled ? ACTIVE_LATE.graceMinutes : undefined) ?? member?.graceMinutes ?? 10);
-  if (diffMin > graceMin) {
-    const label = tFn ? tFn("lateMinutesShort", { mins: diffMin }) : DEFAULT_LABELS.lateShort(diffMin);
-    return { status: "late", diffMin, label };
-  }
-  if (diffMin < -graceMin) {
-    const absMin = Math.abs(diffMin);
-    const label = tFn ? tFn("earlyMinutesShort", { mins: absMin }) : DEFAULT_LABELS.earlyShort(absMin);
-    return { status: "early", diffMin: absMin, label };
-  }
-  const onTimeLabel = tFn ? tFn("onTimeLabel") : DEFAULT_LABELS.onTime;
-  return { status: "ontime", diffMin, label: onTimeLabel };
-}
-export function normalizePayrollSchedule(raw = {}) {
-  const cycle = raw?.cycle === "weekly" ? "weekly" : "monthly";
-  const weeklyPayMode = raw?.weeklyPayMode === "hourly" ? "hourly" : "monthly_div_4";
-  const paydayWeekday = Number.isInteger(Number(raw?.paydayWeekday))
-    ? Math.min(6, Math.max(0, Number(raw.paydayWeekday)))
-    : 4;
-  const periodStartWeekday = Number.isInteger(Number(raw?.periodStartWeekday))
-    ? Math.min(6, Math.max(0, Number(raw.periodStartWeekday)))
-    : 4;
-  const paydayDayOfMonth = Math.min(28, Math.max(1, Number(raw?.paydayDayOfMonth || 5)));
-  const periodStartDayOfMonth = Math.min(28, Math.max(1, Number(raw?.periodStartDayOfMonth || 1)));
-  // نهاية الفترة: إذا ما انحددت، بتكون قبل البداية بيوم (0 بالشهري = آخر الشهر)
-  const endW = Number(raw?.periodEndWeekday ?? NaN), endD = Number(raw?.periodEndDayOfMonth ?? NaN);
-  const periodEndWeekday = Number.isInteger(endW) && endW >= 0 && endW <= 6 ? endW : (periodStartWeekday + 6) % 7;
-  const periodEndDayOfMonth = Number.isInteger(endD) && endD >= 0 && endD <= 28 ? endD : (periodStartDayOfMonth > 1 ? periodStartDayOfMonth - 1 : 0);
-  return {
-    periodEndWeekday,
-    periodEndDayOfMonth,
-    cycle,
-    weeklyPayMode,
-    paydayWeekday,
-    periodStartWeekday,
-    paydayDayOfMonth,
-    periodStartDayOfMonth,
-  };
-}
-function formatDateKeyUtcNoon(dateObj) {
-  const p = n => String(n).padStart(2, "0");
-  return `${dateObj.getUTCFullYear()}-${p(dateObj.getUTCMonth() + 1)}-${p(dateObj.getUTCDate())}`;
-}
-export function getPayrollPeriodAndNextPayday(scheduleRaw = {}, refDate = new Date(), timeZone = ACTIVE_TIMEZONE) {
-  const s = normalizePayrollSchedule(scheduleRaw);
-  const refP = getZonedParts(refDate.getTime ? refDate.getTime() : Date.now(), timeZone);
-  const now = new Date(Date.UTC(refP.year, refP.month - 1, refP.day, 12, 0, 0));
-
-  if (s.cycle === "weekly") {
-    const diffToPay = (s.paydayWeekday - now.getUTCDay() + 7) % 7;
-    const nextPayday = new Date(now);
-    nextPayday.setUTCDate(now.getUTCDate() + diffToPay);
-
-    const diffSinceStart = (now.getUTCDay() - s.periodStartWeekday + 7) % 7;
-    const periodStart = new Date(now);
-    periodStart.setUTCDate(now.getUTCDate() - diffSinceStart);
-    const periodEnd = new Date(periodStart);
-    periodEnd.setUTCDate(periodStart.getUTCDate() + ((s.periodEndWeekday - s.periodStartWeekday + 7) % 7 || 6)); // نفس اليوم = أسبوع كامل
-
-    return {
-      cycle: "weekly",
-      weeklyPayMode: s.weeklyPayMode,
-      start: formatDateKeyUtcNoon(periodStart),
-      end: formatDateKeyUtcNoon(periodEnd),
-      nextPayday: formatDateKeyUtcNoon(nextPayday),
-      daysRemaining: diffToPay,
-    };
-  }
-
-  let payYear = now.getUTCFullYear();
-  let payMonth = now.getUTCMonth();
-  if (now.getUTCDate() > s.paydayDayOfMonth) {
-    payMonth += 1;
-    if (payMonth > 11) { payMonth = 0; payYear += 1; }
-  }
-  const nextPayday = new Date(Date.UTC(payYear, payMonth, s.paydayDayOfMonth, 12, 0, 0));
-  const daysRemaining = Math.max(0, Math.round((nextPayday.getTime() - now.getTime()) / 86400000));
-
-  const startMonth = now.getUTCDate() >= s.periodStartDayOfMonth ? now.getUTCMonth() : now.getUTCMonth() - 1;
-  const periodStart = new Date(Date.UTC(now.getUTCFullYear(), startMonth, s.periodStartDayOfMonth, 12, 0, 0));
-  const endDay = s.periodEndDayOfMonth;
-  const endMonth = periodStart.getUTCMonth() + (endDay === 0 || endDay >= s.periodStartDayOfMonth ? 0 : 1);
-  const periodEnd = endDay === 0
-    ? new Date(Date.UTC(periodStart.getUTCFullYear(), endMonth + 1, 0, 12, 0, 0))
-    : new Date(Date.UTC(periodStart.getUTCFullYear(), endMonth, endDay, 12, 0, 0));
-
-  return {
-    cycle: "monthly",
-    weeklyPayMode: s.weeklyPayMode,
-    start: formatDateKeyUtcNoon(periodStart),
-    end: formatDateKeyUtcNoon(periodEnd),
-    nextPayday: formatDateKeyUtcNoon(nextPayday),
-    daysRemaining,
-  };
-}
-export function getDefaultPayrollRange(scheduleRaw = {}, timeZone = ACTIVE_TIMEZONE) {
-  const info = getPayrollPeriodAndNextPayday(scheduleRaw, new Date(), timeZone);
-  return { start: info.start, end: info.end, info };
-}
-export function normalizePayType(payType) {
-  return payType === "hourly" ? "hourly" : "fixed";
-}
-export function normalizeOvertimeMode(mode) {
-  if (mode === "attended_days" || mode === "period_days") return mode;
-  return "daily";
-}
-export function normalizeEarlyLeavePolicy(policy) {
-  return policy === "half_day" ? "half_day" : "proportional";
-}
-function computeMemberShiftHours(member = {}) {
-  const parseMin = (hhmm) => {
-    const [h, m] = String(hhmm || "").split(":").map(Number);
-    if (!Number.isFinite(h) || !Number.isFinite(m)) return null;
-    return h * 60 + m;
-  };
-  const s = parseMin(member?.shiftStart || "09:00");
-  const e = parseMin(member?.shiftEnd || "17:00");
-  if (s === null || e === null) return 8;
-  let diff = e - s;
-  if (diff <= 0) diff += 24 * 60;
-  return Math.max(0.5, Number((diff / 60).toFixed(2)));
-}
-function computeEarlyLeaveDaysForDay(member = {}, dayEntries = [], workedHours = 0) {
-  const hasEarlyLeave = dayEntries.some(e => !e.synthetic && e.type === "out" && Boolean(e.earlyLeave));
-  if (!hasEarlyLeave) return 0;
-  const policy = normalizeEarlyLeavePolicy(member?.earlyLeavePolicy);
-  if (policy === "half_day") return 0.5;
-  const shiftHours = computeMemberShiftHours(member);
-  const missingHours = Math.max(0, shiftHours - workedHours);
-  return Math.min(1, Number((missingHours / shiftHours).toFixed(4)));
-}
-// خصم التأخير: بيشتغل إذا فعّله المالك، ومن تاريخ التفعيل وطالع
-export function computeLate(member = {}, att = {}, dateKey, meta = {}, timeZone = ACTIVE_TIMEZONE) {
-  const cfg = meta?.lateDeduction;
-  if (!cfg?.enabled || !cfg.since || dateKey < cfg.since) return null;
-  if (new Set(getEffectiveOffDays(member, meta)).has(new Date(`${dateKey}T12:00:00Z`).getUTCDay())) return null;
-  let prev = "out", first = null;
-  for (const e of getEffectiveEntriesForDate(att, dateKey, timeZone)) {
-    if (e.type === "in" && prev === "out" && !e.synthetic) { first = e; break; }
-    prev = e.type;
-  }
-  if (!first) return null;
-  const p = evaluatePunctuality({ ...member, graceMinutes: cfg.graceMinutes ?? member.graceMinutes }, first.ts, dateKey, null, timeZone);
-  if (p.status !== "late") return null;
-  // كم من اليوم بينخصم: الدقايق الفعلية، أو مقرّبة لأعلى، أو قيمة ثابتة لكل مرة
-  const shiftMin = computeMemberShiftHours(member) * 60, step = Number(cfg.roundMinutes || 30);
-  const base = cfg.method === "fixed" ? Number(cfg.fixedDays || 0.25) : (cfg.method === "round" ? Math.ceil(p.diffMin / step) * step : p.diffMin) / shiftMin;
-  const days = Math.min(1, Number((base * Number(cfg.multiplier || 1)).toFixed(4)));
-  return { minutes: p.diffMin, days, entryId: first.id, ts: first.ts, forgiven: Boolean(first.lateForgiven) };
 }
 
-// سجل خصومات التأخير: كل يوم بينحسب مرة وحدة وبينقفل، وما بينعاد حسابه إلا إذا تغيّر وقت الدخول أو المسامحة
-export function planLateLedger(member = {}, att = {}, meta = {}, timeZone = ACTIVE_TIMEZONE, todayKey = getDateKeyFromTs(Date.now(), timeZone)) {
-  const cfg = meta?.lateDeduction || {}, r4 = n => Number(n.toFixed(4));
-  const ledger = { ...(att.lateLedger || {}) }, changes = {}, lc = { ...(member.leaveConfig || {}) };
-  const result = () => ({ ledger, changes, leaveConfig: lc });
-  if (!Object.keys(att.entries || {}).length) return result();
-  const usedKey = kind => kind === "annual" ? "annualUsed" : "monthlyUsed";
-  const periodOf = kind => (kind === "annual" ? lc.lastYearlyPeriodKey : lc.lastMonthlyPeriodKey) || "";
-  const refund = rec => {
-    if (!(rec.leaveDays > 0)) return;
-    const k = usedKey(rec.kind), used = Number(lc[k] ?? (rec.kind === "annual" ? lc.yearlyUsed : 0) ?? 0);
-    // إذا الفترة اتجددت، بيرجع الرصيد على المرحّل
-    const fromUsed = (rec.period || "") === periodOf(rec.kind) ? Math.min(used, rec.leaveDays) : 0;
-    lc[k] = r4(used - fromUsed);
-    const rest = r4(rec.leaveDays - fromUsed), carry = rec.kind === "annual" ? "yearlyCarriedOver" : "monthlyCarriedOver";
-    if (rest > 0) lc[carry] = r4(Number(lc[carry] || 0) + rest);
-  };
-  const keys = new Set(Object.keys(ledger));
-  if (cfg.enabled && cfg.since) {
-    let ms = Date.parse(`${todayKey}T12:00:00Z`);
-    for (let i = 0; i < 62; i += 1, ms -= 86400000) {
-      const k = new Date(ms).toISOString().slice(0, 10);
-      if (k >= cfg.since) keys.add(k);
-    }
-  }
-  [...keys].sort().forEach(day => {
-    const have = ledger[day];
-    if (have) {
-      let prev = "out", first = null;
-      for (const e of getEffectiveEntriesForDate(att, day, timeZone)) {
-        if (e.type === "in" && prev === "out" && !e.synthetic) { first = e; break; }
-        prev = e.type;
+async function bootWorkspace(uid, storeId) {
+  detachListeners();
+  const [memberSnap, metaSnap] = await fetchStoreBootstrapSnaps(uid, storeId);
+  if (!memberSnap.exists() || memberSnap.val().status === "deleted") { await signOut(auth); throw new Error(ui("هذا الحساب غير مسجل في هذا المتجر", "Account not registered in this store")); }
+  state.profile = memberSnap.val(); state.meta = metaSnap.val() || { storeName: storeId, currency: "USD", timezone: DEFAULT_STORE_TIMEZONE, plan: "trial", staffLimit: 5 };
+  saveFullCache();
+  const storeTz = setStoreTimeZone(state.meta.timezone || DEFAULT_STORE_TIMEZONE);
+  const todayKey = getDateKeyFromTs(Date.now(), storeTz);
+  state.selectedShiftDate = todayKey;
+  state.timesheetMonth = todayKey.slice(0, 7);
+  const savedBranch = localStorage.getItem(BRANCH_FILTER_STORAGE_KEY);
+  state.selectedBranchFilter = isStoreOwner() ? (savedBranch ?? "all") : (state.profile?.branchId || "");
+  if (!state.tabChosen) state.activeTab = hasManagerAccess() ? "overview" : "shift";
+
+  const branchesRef = ref(db, `commercial_stores/${storeId}/branches`);
+  onValue(branchesRef, snap => { state.branches = snap.val() || {}; syncFreeSeats(); saveFullCache(); renderFromData(); });
+  state.listeners.push(branchesRef);
+
+  const fullRenderPaths = ["inventory"]; if (can("canViewLogs")) fullRenderPaths.push("logs", "auditLogs");
+  fullRenderPaths.forEach(p => { const r = ref(db, `commercial_stores/${storeId}/${p}`); onValue(r, snap => { state[p] = snap.val() || {}; saveFullCache(); renderFromData(); }); state.listeners.push(r); });
+
+  const taskRef = ref(db, `commercial_stores/${storeId}/tasks`);
+  onValue(taskRef, snap => { state.tasks = snap.val() || {}; saveFullCache(); const host = document.getElementById("tasks-host"); if (!host) renderFromData(); else { host.innerHTML = tasksLeaveMod.renderTasksSection(hasManagerAccess()); lucide.createIcons(); } });
+  state.listeners.push(taskRef);
+
+  const leaveRef = ref(db, `commercial_stores/${storeId}/leaveRequests`);
+  // الموظف العادي بيقرأ طلباته بس (نفس شرط قواعد Firebase بالزبط)
+  const perms = state.profile?.permissions || {};
+  const seesAllLeaves = state.profile?.role === "owner" || perms.fullManagerView === true || perms.canViewTimesheets === true || perms.canViewPayroll === true;
+  const leaveQuery = seesAllLeaves ? leaveRef : query(leaveRef, orderByChild("uid"), equalTo(uid));
+  onValue(leaveQuery, snap => { state.leaveRequests = snap.val() || {}; saveFullCache(); if (!(can("canViewTimesheets") ? document.getElementById("owner-leave-host") : document.getElementById("employee-leave-host"))) renderFromData(); else syncLeaveSectionUI(); });
+  state.listeners.push(leaveQuery);
+
+  const metaRef = ref(db, `commercial_stores/${storeId}/meta`);
+  onValue(metaRef, snap => {
+    if (snap.exists()) {
+      const prevTz = getStoreTimeZone(state.meta);
+      state.meta = snap.val(); // نسخة السيرفر كاملة، بدون بقايا قديمة
+      const nextTz = setStoreTimeZone(state.meta.timezone || DEFAULT_STORE_TIMEZONE);
+      if (prevTz !== nextTz) {
+        const nextToday = getDateKeyFromTs(Date.now(), nextTz);
+        state.selectedShiftDate = nextToday;
+        state.timesheetMonth = nextToday.slice(0, 7);
       }
-      if (first && first.ts === have.ts && Boolean(first.lateForgiven) === Boolean(have.forgiven)) return;
-      refund(have);
-      delete ledger[day];
-      changes[day] = null;
+      saveFullCache();
+      renderFromData();
     }
-    const want = computeLate(member, att, day, meta, timeZone);
-    if (!want) return;
-    const rec = { ts: want.ts, entryId: want.entryId, minutes: want.minutes, forgiven: want.forgiven, free: false, days: 0, leaveDays: 0, salaryDays: 0, kind: "", period: "" };
-    if (!want.forgiven && member.payType !== "hourly") {
-      const usedFree = Object.entries(ledger).filter(([k, v]) => k.slice(0, 7) === day.slice(0, 7) && k < day && v.free).length;
-      if (usedFree < Number(cfg.freePerMonth || 0)) rec.free = true;
-      else {
-        rec.days = want.days;
-        const source = cfg.source || "salary";
-        if (source === "salary") rec.salaryDays = want.days;
-        else {
-          const info = leaveInfoOf({ ...member, leaveConfig: lc }, meta);
-          rec.kind = source === "balance" ? info.mode : source;
-          const left = rec.kind === "annual" ? info.annualRemaining : info.monthlyRemaining;
-          rec.leaveDays = r4(Math.min(want.days, left));
-          if (rec.leaveDays > 0) {
-            const k = usedKey(rec.kind);
-            lc[k] = r4(Number(info[k] || 0) + rec.leaveDays);
-            rec.period = periodOf(rec.kind);
-          }
-          if (cfg.fallback !== "none") rec.salaryDays = r4(want.days - rec.leaveDays);
-        }
-      }
-    }
-    ledger[day] = rec;
-    changes[day] = rec;
   });
-  return result();
-}
-export function normalizeOffDays(days) {
-  if (!Array.isArray(days)) return [];
-  return [...new Set(days.map(Number).filter(d => Number.isInteger(d) && d >= 0 && d <= 6))];
-}
-export function getEffectiveOffDays(member = {}, storeMeta = {}) {
-  const mode = member?.offDayMode || "inherit";
-  if (mode === "none") return [];
-  if (mode === "custom") return normalizeOffDays(member?.weeklyOffDays);
-  return normalizeOffDays(storeMeta?.weeklyOffDays);
-}
-function parseDateKeyToUtcNoon(val, timeZone = ACTIVE_TIMEZONE) {
-  if (typeof val === "string" && /^\d{4}-\d{2}-\d{2}$/.test(val.trim())) {
-    const [y, m, d] = val.trim().split("-").map(Number);
-    return new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+  state.listeners.push(metaRef);
+
+  const selfRef = ref(db, `commercial_stores/${storeId}/members/${uid}`);
+  onValue(selfRef, snap => { if (snap.val()?.status === "deleted") { detachListeners(); signOut(auth); showToast(ui("تم حذف حسابك من هذا المتجر", "Your account was removed from this store"), "error"); return; } if (snap.exists()) { state.profile = snap.val(); if (state.members?.[uid]) state.members[uid] = state.profile; saveFullCache(); renderFromData(); syncLeaveSectionUI(); } });
+  state.listeners.push(selfRef);
+
+  if (!(can("canManageStaff") || can("canViewTimesheets") || can("canViewPayroll"))) {
+    // الموظف العادي: ما نحتفظ بنسخ قديمة من بيانات الموظفين (من حساب أو صلاحيات سابقة)
+    state.members = { [uid]: state.profile }; // بس بياناته هو، النسخة الجديدة من السيرفر
+    state.attendance = state.attendance?.[uid] ? { [uid]: state.attendance[uid] } : {};
+    saveFullCache();
   }
-  const p = getZonedParts(val || Date.now(), timeZone);
-  return new Date(Date.UTC(p.year, p.month - 1, p.day, 12, 0, 0));
-}
-function countDaysBreakdown(startMs, endMs, offDaysSet, timeZone = ACTIVE_TIMEZONE) {
-  const startDay = parseDateKeyToUtcNoon(getDateKeyFromTs(startMs, timeZone), timeZone);
-  const endDay = parseDateKeyToUtcNoon(getDateKeyFromTs(endMs, timeZone), timeZone);
-  if (endDay.getTime() < startDay.getTime()) {
-    return { totalDays: 1, offDaysCount: 0, workingDaysCount: 1 };
-  }
-  const cur = new Date(startDay);
-  let totalDays = 0, offDaysCount = 0, workingDaysCount = 0;
-  while (cur.getTime() <= endDay.getTime()) {
-    totalDays += 1;
-    if (offDaysSet.has(cur.getUTCDay())) offDaysCount += 1;
-    else workingDaysCount += 1;
-    cur.setUTCDate(cur.getUTCDate() + 1);
-  }
-  return { totalDays: Math.max(1, totalDays), offDaysCount, workingDaysCount: Math.max(0, workingDaysCount) };
-}
 
-export function buildPayrollDaysBreakdown(member, att = {}, startStr, endStr, overtimeMult = 1.5, options = {}) {
-  const tz = getStoreTimeZone(options.storeMeta);
-  const startDay = parseDateKeyToUtcNoon(startStr, tz);
-  const endDay = parseDateKeyToUtcNoon(endStr, tz);
-  const offDaysSet = new Set(getEffectiveOffDays(member, options.storeMeta || {}));
-  const schedule = normalizePayrollSchedule(options.payrollSchedule || options.storeMeta?.payrollSchedule || {});
-  const payType = (schedule.cycle === "weekly" && schedule.weeklyPayMode === "hourly") ? "hourly" : normalizePayType(member.payType);
-  const payRate = Math.max(0, Number(member.payRate || 0));
-  const dailyCapHours = Math.max(1, Number(options.dailyStandardHours ?? options.storeMeta?.dailyStandardHours ?? 8));
-  const payOffDays = typeof options.payOffDays === "boolean" ? options.payOffDays : (member?.payOffDays !== false);
-
-  const leaveCfg = member?.leaveConfig || {};
-  const annualAllowance = Math.max(0, Number(leaveCfg.annualAllowance || 0));
-  const annualUsed = Math.max(0, Number(leaveCfg.annualUsed || 0));
-  let remainingLeave = Math.max(0, annualAllowance - annualUsed);
-
-  const days = [];
-  const cur = new Date(startDay);
-  const todayKey = getDateKeyFromTs(Date.now(), tz);
-
-  const lateLedger = planLateLedger(member, att, options.storeMeta || {}, tz).ledger;
-  while (cur.getTime() <= endDay.getTime()) {
-    const dk = formatDateKeyUtcNoon(cur);
-    const dayEntries = getEffectiveEntriesForDate(att, dk, tz);
-    const sum = computeDaySummary(dayEntries, dk, tz);
-    const isOff = offDaysSet.has(cur.getUTCDay());
-    const workedH = sum.grossWorkedSec / 3600;
-    const isFuture = dk > todayKey;
-
-    let status = "absent";
-    let deductionReason = "";
-    let dayPay = 0;
-    let earlyLeaveDeductDays = 0, lateDeductDays = 0, lateLeaveDays = 0, lateMin = 0, lateTimeDays = 0;
-
-    if (workedH > 0) {
-      status = "present";
-      const regH = Math.min(workedH, dailyCapHours);
-      const otH = Math.max(0, workedH - dailyCapHours);
-      if (payType === "hourly") {
-        dayPay = regH * payRate + otH * payRate * overtimeMult;
-      } else {
-        const dailyBase = schedule.cycle === "weekly" && schedule.weeklyPayMode === "monthly_div_4"
-          ? (payRate / 4) / 7
-          : payRate / 30;
-        dayPay = dailyBase + (otH * (dailyBase / dailyCapHours) * overtimeMult);
-      }
-      // طلب مقبول: المدير خصم من الرصيد وقت القبول، واللي ما غطّاه الرصيد بس بينخصم من الراتب
-      const approved = dayEntries.find(e => !e.synthetic && e.type === "out" && typeof e.salaryDays === "number");
-      const late = payType === "hourly" ? null : lateLedger[dk];
-      if (late && dayEntries.length) {
-        lateTimeDays = late.minutes / (computeMemberShiftHours(member) * 60);
-        if (!late.forgiven && !late.free) {
-          lateDeductDays = Number(late.salaryDays || 0);
-          lateLeaveDays = Number(late.leaveDays || 0);
-          lateMin = late.minutes;
-          const base = schedule.cycle === "weekly" && schedule.weeklyPayMode === "monthly_div_4" ? (payRate / 4) / 7 : payRate / 30;
-          dayPay = Math.max(0, dayPay - lateDeductDays * base);
-        }
-      }
-      // المغادرة المحسوبة من ساعات العمل بتشمل وقت التأخير، فما بنخصمه مرتين
-      const rawEarlyDays = approved ? approved.salaryDays : Math.max(0, computeEarlyLeaveDaysForDay(member, dayEntries, workedH) - lateTimeDays);
-      if (rawEarlyDays > 0) {
-        if (!approved && remainingLeave > 0) {
-          remainingLeave = Math.max(0, remainingLeave - rawEarlyDays);
-          deductionReason = "مغادرة مبكرة مغطاة من الرصيد";
-        } else {
-          earlyLeaveDeductDays = rawEarlyDays;
-          if (payType === "fixed") {
-            const dailyBase = schedule.cycle === "weekly" && schedule.weeklyPayMode === "monthly_div_4"
-              ? (payRate / 4) / 7
-              : payRate / 30;
-            dayPay = Math.max(0, dayPay - rawEarlyDays * dailyBase);
-          }
-          deductionReason = `خصم مغادرة مبكرة (${(rawEarlyDays * 100).toFixed(0)}%)`;
-        }
-      }
-    } else if (sum.held) {
-      status = "held";
-      deductionReason = `دوام أطول من ${MAX_SHIFT_HOURS} ساعة بانتظار الموافقة`;
-    } else if (isOff) {
-      status = "off";
-      if (!payOffDays && remainingLeave <= 0) {
-        status = "off_unpaid";
-        deductionReason = "عطلة غير مدفوعة (رصيد الإجازات منتهي)";
-      } else if (!payOffDays && remainingLeave > 0) {
-        remainingLeave = Math.max(0, remainingLeave - 1);
-        deductionReason = "مغطاة من رصيد الإجازة السنوية";
-      }
-    } else if (!isFuture) {
-      if (remainingLeave > 0) {
-        remainingLeave = Math.max(0, remainingLeave - 1);
-        status = "leave_covered";
-        deductionReason = "غياب مغطى بالإجازة السنوية";
-      } else {
-        status = "absent_unpaid";
-        deductionReason = "غياب مخصوم (الرصيد السنوي منتهي)";
-      }
-    } else {
-      status = "upcoming";
-    }
-
-    days.push({
-      lateLeaveDays,
-      lateDeductDays,
-      lateMin,
-      dateKey: dk,
-      status,
-      firstIn: sum.firstIn,
-      lastOut: sum.lastOut,
-      breakSec: sum.breakSec,
-      netWorkedSec: sum.netWorkedSec,
-      workedHours: workedH,
-      dayPay,
-      earlyLeaveDeductDays,
-      deductionReason,
+  if (can("canManageStaff") || can("canViewTimesheets") || can("canViewPayroll")) {
+    const membersRef = ref(db, `commercial_stores/${storeId}/members`);
+    onValue(membersRef, snap => {
+      // الموظف المحذوف ما بيظهر بأي قائمة
+      state.members = Object.fromEntries(Object.entries(snap.val() || {}).filter(([, m]) => m.status !== "deleted"));
+      state.formerMembers = Object.fromEntries(Object.entries(snap.val() || {}).filter(([, m]) => m.status === "deleted" && m.role !== "owner"));
+      syncFreeSeats();
+      tasksLeaveMod.runLeaveRolloverForStore(false).catch(() => {});
+      saveFullCache();
+      renderFromData();
     });
-    cur.setUTCDate(cur.getUTCDate() + 1);
+    state.listeners.push(membersRef);
   }
-  return days;
-}
-
-export function calcMemberPayrollForRange(member, att = {}, startMs, endMs, overtimeMult = 1.5, options = {}) {
-  const tz = getStoreTimeZone(options.storeMeta);
-  const startStr = typeof startMs === "string" ? startMs : getDateKeyFromTs(startMs, tz);
-  const endStr = typeof endMs === "string" ? endMs : getDateKeyFromTs(endMs, tz);
-  const rangeStart = getDayStartEndMs(startStr, tz).start;
-  const rangeEnd = getDayStartEndMs(endStr, tz).end;
-
-  const entries = Object.values(att.entries || {}).filter(e => Number(e?.ts || 0) >= rangeStart && Number(e?.ts || 0) <= rangeEnd);
-  let grossSec = 0, breakSec = 0;
-  const byDay = {};
-  if (entries.length > 0) {
-    const sorted = [...entries].sort((a, b) => Number(a.ts) - Number(b.ts));
-    for (const e of sorted) {
-      const dk = getDateKeyFromTs(Number(e.ts || 0), tz);
-      (byDay[dk] ||= []).push(e);
-    }
-    let workStart = null, breakStart = null;
-    for (const e of sorted) {
-      const ts = Number(e.ts || 0);
-      if (e.type === "in") { if (breakStart !== null) { breakSec += Math.max(0, Math.floor((ts - breakStart) / 1000)); breakStart = null; } workStart = ts; }
-      else if (e.type === "break") { if (workStart !== null) { grossSec += Math.max(0, Math.floor((ts - workStart) / 1000)); workStart = null; } breakStart = ts; }
-      else if (e.type === "out") { if (workStart !== null) { grossSec += Math.max(0, Math.floor((ts - workStart) / 1000)); workStart = null; } if (breakStart !== null) { breakSec += Math.max(0, Math.floor((ts - breakStart) / 1000)); breakStart = null; } }
-    }
-    const capNow = Math.min(Date.now(), rangeEnd);
-    if (workStart !== null && capNow > workStart) grossSec += Math.floor((capNow - workStart) / 1000);
-    if (breakStart !== null && capNow > breakStart) breakSec += Math.floor((capNow - breakStart) / 1000);
-  }
-  const offDaysSet = new Set(getEffectiveOffDays(member, options.storeMeta || {}));
-  const stats = countDaysBreakdown(rangeStart, rangeEnd, offDaysSet, tz);
-  const payOffDays = typeof options.payOffDays === "boolean" ? options.payOffDays : (member?.payOffDays !== false);
-  const overtimeMode = normalizeOvertimeMode(options.overtimeMode || options.storeMeta?.overtimeMode || member?.overtimeMode);
-  const dailyCapHours = Math.max(1, Number(options.dailyStandardHours ?? options.storeMeta?.dailyStandardHours ?? 8));
-
-  const schedule = normalizePayrollSchedule(options.payrollSchedule || options.storeMeta?.payrollSchedule || {});
-  const isWeeklyFixedDiv4 = schedule.cycle === "weekly" && schedule.weeklyPayMode === "monthly_div_4";
-
-  const daysBreakdown = buildPayrollDaysBreakdown(
-    member,
-    att,
-    startStr,
-    endStr,
-    overtimeMult,
-    { ...options, payOffDays, dailyStandardHours: dailyCapHours, payrollSchedule: schedule }
-  );
-  // المجموع من تفصيل الأيام: بيشمل الأيام الكاملة داخل وردية ممتدة، وبيستثني الوردية المعلّقة
-  grossSec = daysBreakdown.reduce((n, d) => n + d.netWorkedSec, 0);
-  breakSec = daysBreakdown.reduce((n, d) => n + d.breakSec, 0);
-  const workedHours = grossSec / 3600;
-  const breakdownPresentDays = daysBreakdown.filter(d => d.status === "present").length;
-  const breakdownOffDays = daysBreakdown.filter(d => d.status === "off" || d.status === "off_unpaid").length;
-  const breakdownLeaveDays = daysBreakdown.filter(d => d.status === "leave_covered").length;
-  const breakdownAbsentDays = daysBreakdown.filter(d => d.status === "absent_unpaid").length;
-  const breakdownUnpaidOffDays = daysBreakdown.filter(d => d.status === "off_unpaid").length;
-  const earlyLeaveDeductDays = Number(daysBreakdown.reduce((acc, d) => acc + Number(d.earlyLeaveDeductDays || 0), 0).toFixed(4));
-  const lateDeductDays = Number(daysBreakdown.reduce((acc, d) => acc + Number(d.lateDeductDays || 0), 0).toFixed(4));
-  const lateMinutes = daysBreakdown.reduce((acc, d) => acc + Number(d.lateMin || 0), 0);
-  const lateLeaveDays = Number(daysBreakdown.reduce((acc, d) => acc + Number(d.lateLeaveDays || 0), 0).toFixed(4));
-  const totalDeductibleDays = breakdownAbsentDays + breakdownUnpaidOffDays + earlyLeaveDeductDays + lateDeductDays;
-
-  const attendedDays = breakdownPresentDays;
-  const absentDays = breakdownAbsentDays;
-
-  const leaveCfg = member?.leaveConfig || {};
-  const annualAllowance = Math.max(0, Number(leaveCfg.annualAllowance || 0));
-  const annualUsed = Math.max(0, Number(leaveCfg.annualUsed || 0));
-  const annualRemaining = Math.max(0, annualAllowance - annualUsed);
-  const chargeableAbsentDays = totalDeductibleDays;
-
-  let regularHours = 0, overtimeHours = 0;
-  if (workedHours > 0) {
-    if (overtimeMode === "daily") {
-      for (const d of daysBreakdown) {
-        const dayH = d.netWorkedSec / 3600;
-        regularHours += Math.min(dayH, dailyCapHours);
-        overtimeHours += Math.max(0, dayH - dailyCapHours);
-      }
-    } else if (overtimeMode === "attended_days") {
-      const standardHours = Math.max(1, attendedDays) * dailyCapHours;
-      regularHours = Math.min(workedHours, standardHours);
-      overtimeHours = Math.max(0, workedHours - standardHours);
-    } else {
-      const standardHours = Math.max(1, stats.totalDays) * dailyCapHours;
-      regularHours = Math.min(workedHours, standardHours);
-      overtimeHours = Math.max(0, workedHours - standardHours);
-    }
-  }
-
-  const payRate = Math.max(0, Number(member.payRate || 0));
-  const payType = (schedule.cycle === "weekly" && schedule.weeklyPayMode === "hourly")
-    ? "hourly"
-    : normalizePayType(member.payType);
-  const monthRefDays = 30;
-
-  let basePay = 0, overtimePay = 0, unpaidDeduction = 0, earlyLeaveDeduction = 0;
-  if (payType === "hourly") {
-    basePay = regularHours * payRate;
-    overtimePay = overtimeHours * payRate * overtimeMult;
-  } else if (workedHours > 0) {
-    const dailyRate = payRate / monthRefDays;
-    const periodBase = isWeeklyFixedDiv4
-      ? (payRate / 4)
-      : (payRate * (stats.totalDays >= 28 ? 1 : Math.min(1, stats.totalDays / monthRefDays)));
-    earlyLeaveDeduction = earlyLeaveDeductDays * dailyRate;
-    unpaidDeduction = totalDeductibleDays * dailyRate;
-    basePay = Math.max(0, periodBase - unpaidDeduction);
-
-    const hourlyRate = overtimeMode === "attended_days"
-      ? (basePay / (Math.max(1, attendedDays) * dailyCapHours))
-      : overtimeMode === "period_days"
-        ? (basePay / (Math.max(1, stats.totalDays) * dailyCapHours))
-        : (dailyRate / dailyCapHours);
-
-    overtimePay = overtimeHours * hourlyRate * overtimeMult;
-  }
-  return {
-    payType,
-    payrollCycle: schedule.cycle,
-    weeklyPayMode: schedule.weeklyPayMode,
-    overtimeMode,
-    attendedDays: breakdownPresentDays || attendedDays,
-    absentDays,
-    leaveDays: breakdownLeaveDays,
-    unpaidOffDays: breakdownUnpaidOffDays,
-    earlyLeaveDeductDays,
-    earlyLeaveDeduction: earlyLeaveDeduction.toFixed(2),
-    lateDeductDays,
-    lateLeaveDays,
-    lateMinutes,
-    lateDeduction: (payType === "hourly" ? 0 : lateDeductDays * (payRate / monthRefDays)).toFixed(2),
-    annualAllowance,
-    annualUsed,
-    annualRemaining,
-    chargeableAbsentDays,
-    deductionAmount: unpaidDeduction.toFixed(2),
-    payOffDays,
-    offDaysCount: breakdownOffDays || stats.offDaysCount,
-    workingDaysCount: stats.workingDaysCount,
-    grossHours: (grossSec / 3600).toFixed(2),
-    breakHours: (breakSec / 3600).toFixed(2),
-    workedHours: workedHours.toFixed(2),
-    regularHours: regularHours.toFixed(2),
-    overtimeHours: overtimeHours.toFixed(2),
-    basePay: basePay.toFixed(2),
-    overtimePay: overtimePay.toFixed(2),
-    totalPay: (basePay + overtimePay).toFixed(2),
-  };
-}
-function distanceMeters(lat1, lon1, lat2, lon2) {
-  const R = 6371000, toRad = d => (d * Math.PI) / 180;
-  const a = Math.sin(toRad(lat2 - lat1) / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(toRad(lon2 - lon1) / 2) ** 2;
-  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
-function getCurrentCoords(timeoutMs = 10000) {
-  return new Promise((resolve, reject) => {
-    if (!navigator.geolocation) return reject(new Error("GPS not supported"));
-    navigator.geolocation.getCurrentPosition(pos => resolve(pos.coords), () => reject(new Error("Location permission required")), { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: 0 });
-  });
-}
-function escapeCsvCell(v) { return `"${String(v ?? "").replace(/"/g, '""')}"`; }
-
-/* ===== تصدير الرواتب: PDF و Excel و CSV ===== */
-const xmlEsc = v => String(v ?? "").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-const colName = i => (i >= 26 ? String.fromCharCode(64 + Math.floor(i / 26)) : "") + String.fromCharCode(65 + (i % 26));
-function crc32(bytes) {
-  let c = ~0;
-  for (let i = 0; i < bytes.length; i++) { c ^= bytes[i]; for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xEDB88320 & -(c & 1)); }
-  return ~c >>> 0;
-}
-// ملف zip بدون ضغط (هيك بنية ملف xlsx)
-function zipStore(files) {
-  const enc = new TextEncoder(), parts = [], central = [];
-  const u16 = n => [n & 255, (n >> 8) & 255], u32 = n => [...u16(n & 65535), ...u16(n >>> 16)];
-  let offset = 0;
-  for (const [name, text] of files) {
-    const n = enc.encode(name), d = enc.encode(text);
-    const common = [...u16(20), ...u16(0x800), ...u16(0), ...u16(0), ...u16(33), ...u32(crc32(d)), ...u32(d.length), ...u32(d.length), ...u16(n.length), ...u16(0)];
-    parts.push(new Uint8Array([...u32(0x04034b50), ...common]), n, d);
-    central.push(new Uint8Array([...u32(0x02014b50), ...u16(20), ...common, ...u16(0), ...u16(0), ...u16(0), ...u32(0), ...u32(offset)]), n);
-    offset += 30 + n.length + d.length;
-  }
-  const size = central.reduce((s, a) => s + a.length, 0);
-  const end = new Uint8Array([...u32(0x06054b50), ...u16(0), ...u16(0), ...u16(files.length), ...u16(files.length), ...u32(size), ...u32(offset), ...u16(0)]);
-  return [...parts, ...central, end];
-}
-function buildXlsx(table) {
-  const sheet = table.map((row, r) => `<row r="${r + 1}">${row.map((v, c) => {
-    const ref = `${colName(c)}${r + 1}`;
-    // الأعمدة من 9 وطالع أرقام، حتى يقدر يجمعها بالإكسل
-    if (r && c >= 9 && /^-?\d+(\.\d+)?$/.test(String(v))) return `<c r="${ref}"><v>${v}</v></c>`;
-    return `<c r="${ref}" t="inlineStr"><is><t>${xmlEsc(v)}</t></is></c>`;
-  }).join("")}</row>`).join("");
-  const head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
-  const pkg = "http://schemas.openxmlformats.org/package/2006", doc = "http://schemas.openxmlformats.org/officeDocument/2006/relationships", main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
-  const type = "application/vnd.openxmlformats-officedocument.spreadsheetml";
-  return new Blob(zipStore([
-    ["[Content_Types].xml", `${head}<Types xmlns="${pkg}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${type}.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="${type}.worksheet+xml"/></Types>`],
-    ["_rels/.rels", `${head}<Relationships xmlns="${pkg}/relationships"><Relationship Id="rId1" Type="${doc}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
-    ["xl/workbook.xml", `${head}<workbook xmlns="${main}" xmlns:r="${doc}"><sheets><sheet name="Payroll" sheetId="1" r:id="rId1"/></sheets></workbook>`],
-    ["xl/_rels/workbook.xml.rels", `${head}<Relationships xmlns="${pkg}/relationships"><Relationship Id="rId1" Type="${doc}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`],
-    ["xl/worksheets/sheet1.xml", `${head}<worksheet xmlns="${main}"><cols><col min="1" max="26" width="18" customWidth="1"/></cols><sheetData>${sheet}</sheetData></worksheet>`]
-  ]), { type: `${type}.sheet` });
-}
-// PDF: كل صفحة صورة مرسومة بالمتصفح، حتى يطلع العربي مزبوط
-async function buildPayrollPdf({ ar, storeName, from, to, currency, people, total }) {
-  try { await Promise.all([document.fonts.load("700 30px Cairo", "راتب"), document.fonts.load("400 26px Cairo", "راتب")]); } catch (_) {}
-  const W = 1240, H = 1754, M = 70, CARD = 340, GAP = 24, pages = [];
-  const L = (a, e) => (ar ? a : e);
-  let canvas, g, y;
-  const text = (s, x, yy, size, color = "#0f172a", weight = 400, align = "start", max) => {
-    g.font = `${weight} ${size}px Cairo, sans-serif`; g.fillStyle = color; g.textAlign = align; g.direction = ar ? "rtl" : "ltr";
-    g.fillText(String(s), x, yy, max);
-  };
-  const sx = x => (ar ? W - x : x); // x محسوب من بداية السطر
-  const box = (x, yy, w, h, color) => { g.fillStyle = color; g.fillRect(x, yy, w, h); };
-  const newPage = () => {
-    canvas = document.createElement("canvas"); canvas.width = W; canvas.height = H; g = canvas.getContext("2d");
-    box(0, 0, W, H, "#ffffff"); box(0, 0, W, 14, "#4f46e5"); pages.push(canvas);
-    text(L("كشف الرواتب", "Payroll Report"), sx(M), 90, 44, "#0f172a", 700);
-    text(storeName, sx(M), 140, 28, "#475569", 400, "start", 620);
-    text(L(`من \u2066${from}\u2069 إلى \u2066${to}\u2069`, `${from} to ${to}`), sx(W - M), 90, 26, "#475569", 400, "end");
-    box(M, 170, W - 2 * M, 2, "#e2e8f0"); y = 200;
-  };
-  newPage();
-  for (const p of people) {
-    if (y + CARD > H - M) newPage();
-    const c = p.calc;
-    box(M, y, W - 2 * M, CARD, "#f8fafc"); box(M, y, W - 2 * M, 96, "#eef2ff");
-    text(p.name, sx(M + 30), y + 44, 32, "#0f172a", 700, "start", 640);
-    text(p.jobTitle || "", sx(M + 30), y + 80, 22, "#64748b", 400, "start", 640);
-    text(`${c.totalPay} ${currency}`, sx(W - M - 30), y + 62, 38, "#047857", 700, "end");
-    const items = [
-      [L("الراتب الأساسي", "Base pay"), `${c.basePay} ${currency}`], [L("أجر الإضافي", "Overtime pay"), `${c.overtimePay} ${currency}`], [L("ساعات العمل", "Worked hours"), c.workedHours],
-      [L("ساعات إضافية", "Overtime hours"), c.overtimeHours], [L("أيام الحضور", "Attended days"), c.attendedDays], [L("أيام الغياب", "Absent days"), c.absentDays],
-      [L("أيام العطلة", "Days off"), c.offDaysCount], [L("خصم خروج مبكر (يوم)", "Early leave deduction"), c.earlyLeaveDeductDays], [L("ساعات الاستراحة", "Break hours"), c.breakHours]
-    ];
-    items.forEach(([label, value], i) => {
-      const x = M + 30 + (i % 3) * 360, yy = y + 140 + Math.floor(i / 3) * 74;
-      text(label, sx(x), yy, 21, "#64748b", 400, "start", 330);
-      text(value, sx(x), yy + 34, 27, "#0f172a", 700, "start", 330);
+  if (can("canViewTimesheets") || can("canViewPayroll")) { const attRef = ref(db, `commercial_stores/${storeId}/attendance`); onValue(attRef, snap => { state.attendance = snap.val() || {}; saveFullCache(); renderFromData(); }); state.listeners.push(attRef); }
+  else {
+    const myAttRef = ref(db, `commercial_stores/${storeId}/attendance/${uid}`);
+    onValue(myAttRef, snap => {
+      const prev = state.attendance?.[uid] || {}, nextVal = snap.val() || {}, mergedEntries = snap.exists() ? (nextVal.entries || {}) : {}, nextAtt = { ...prev, ...nextVal, entries: mergedEntries };
+      const statusChanged = prev.status !== nextAtt.status, countChanged = Object.keys(prev.entries || {}).length !== Object.keys(mergedEntries).length;
+      state.attendance = { ...state.attendance, [uid]: nextAtt };
+      saveFullCache();
+      if (state.activeTab === "shift" && document.getElementById("shift-live-timer") && !statusChanged && !countChanged) attendanceMod.syncShiftTimerOnly();
+      else renderFromData();
     });
-    y += CARD + GAP;
+    state.listeners.push(myAttRef);
   }
-  if (people.length > 1) {
-    if (y + 110 > H - M) newPage();
-    box(M, y, W - 2 * M, 110, "#0f172a");
-    text(L("المجموع", "Total"), sx(M + 30), y + 70, 32, "#ffffff", 700);
-    text(`${total} ${currency}`, sx(W - M - 30), y + 72, 40, "#fbbf24", 700, "end");
+
+  document.getElementById("auth-screen").classList.add("hidden"); document.getElementById("app-shell").classList.remove("hidden"); renderApp(true);
+  syncPush(state.profile, state.lang);
+}
+
+window.handleLogout = async function() {
+  state.tabChosen = false;
+  try { sessionStorage.removeItem("almudeer-tab"); } catch (_) {}
+  stopBarcodeScanner();
+  await stopPushHere();
+  detachListeners();
+  try { localStorage.removeItem(SESSION_CACHE_KEY); } catch (_) {}
+  await signOut(auth);
+  state.user = null;
+  state.profile = null;
+  tabTrail.length = 0; lastTab = null; saveTrail();
+  state.meta = null; state.formerMembers = {}; state.members = {}; state.attendance = {}; state.branches = {}; state.inventory = {}; state.tasks = {}; state.leaveRequests = {}; state.logs = {}; state.auditLogs = {};
+  document.getElementById("app-shell").classList.add("hidden");
+  document.getElementById("auth-screen").classList.remove("hidden");
+};
+window.copyStoreId = function() { navigator.clipboard?.writeText(state.storeId); showToast(`${state.storeId} — ${t("copiedStoreId")}`, "success"); };
+window.switchTab = function(tab) {
+  if ((tab === "shift" || tab === "leaves") && isStoreOwner()) { state.activeTab = "overview"; return window.renderApp(); }
+  if (tab === "subscriptions" && !isStoreOwner()) return showToast(t("noPermission"), "error");
+  if (tab === "logs" && !can("canViewLogs")) return showToast(t("noPermission"), "error");
+  if (tab === "timesheets" && !can("canViewTimesheets")) return showToast(t("noPermission"), "error");
+  if (tab === "staff" && !can("canManageStaff") && !can("canViewPayroll")) return showToast(t("noPermission"), "error");
+  if (tab === "inventory" && !hasInventoryAccess()) return showToast(t("noPermission"), "error");
+  state.activeTab = tab; state.tabChosen = true; try { sessionStorage.setItem("almudeer-tab", tab); } catch (_) {} window.renderApp();
+};
+
+const tabTrail = [];
+// بيضل محفوظ لو الصفحة انعملها تحديث
+try { tabTrail.push(...JSON.parse(sessionStorage.getItem("almudeer-trail") || "[]")); } catch (_) {}
+const saveTrail = () => { try { sessionStorage.setItem("almudeer-trail", JSON.stringify(tabTrail)); } catch (_) {} };
+let lastTab = null, goingBack = false;
+
+function renderOwnerOverview() {
+  const storeTz = setStoreTimeZone(state.meta?.timezone || DEFAULT_STORE_TIMEZONE);
+  const items = Object.values(state.inventory), totalValue = items.reduce((s, i) => s + (Number(i.qty || 0) * Number(i.cost || 0)), 0), lowStockItems = items.filter(i => Number(i.qty || 0) <= Number(i.minStock || 5));
+  // نفس الطلبات اللي بتظهر بصفحة الطلبات
+  const pendingLeaves = Object.values(state.leaveRequests || {}).filter(r => r.status === "pending" && r.uid !== state.profile?.uid && (isStoreOwner() || getScopedMembers().some(m => m.uid === r.uid))).length;
+  const membersList = getScopedMembers().filter(m => m.status !== "deleted"), activeStaffCount = membersList.filter(m => state.attendance?.[m.uid]?.status === "working").length, pendingTasksCount = Object.values(state.tasks).filter(tk => !tk.done).length, todayKey = getDateKeyFromTs(Date.now(), storeTz);
+  const punctAlerts = membersList.map(m => { const p = evaluatePunctuality(m, computeDaySummary(groupEntriesByDate(state.attendance[m.uid] || {}, storeTz)[todayKey] || [], todayKey, storeTz).firstIn, todayKey, t, storeTz); return (p.status === "late" || p.status === "early") ? { name: m.name, ...p } : null; }).filter(Boolean);
+  const branchFilterHtml = isStoreOwner() ? `<div class="flex items-center justify-between gap-2 bg-white px-3.5 py-2.5 rounded-2xl border border-slate-100 shadow-sm"><span class="text-xs font-extrabold text-slate-700">${ui("فلتر الفرع", "Branch Filter")}</span><select onchange="window.setBranchFilter(this.value)" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-bold">${getBranchOptionsHtml(state.selectedBranchFilter, true, isArLang())}</select></div>` : (isBranchManager() ? `<div class="px-3.5 py-2 rounded-2xl bg-indigo-50 border border-indigo-100 text-indigo-800 text-xs font-extrabold">${ui("مدير فرع", "Branch Manager")}: ${escapeSupportHtml(getBranchName(getMyBranchId()))}</div>` : "");
+  return billingUiMod.renderExpiryBanner() + `<div class="bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white rounded-3xl p-5 shadow-xl"><div class="flex items-start justify-between gap-3"><div><span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/10 text-amber-300 text-[11px] font-bold"><i data-lucide="crown" class="w-3.5 h-3.5"></i>${ui("الخطة " + planForLimit(getStaffLimitByPlan(state.meta)).nameAr, planForLimit(getStaffLimitByPlan(state.meta)).nameEn + " plan")}</span><h2 class="text-lg font-extrabold mt-2">${state.meta.storeName}</h2><p class="text-xs text-slate-300 mt-0.5">${state.profile.name}${isBranchManager() ? " • " + getBranchName(getMyBranchId()) : ""}${state.profile.jobTitle ? " • " + state.profile.jobTitle : ""} • ${state.meta.currency}</p></div><button type="button" onclick="copyStoreId()" class="bg-white/10 hover:bg-white/20 px-3 py-2 rounded-2xl text-right transition"><span class="block text-[10px] text-slate-300">${t("storeIdLabel")}</span><span class="font-mono font-extrabold text-sm tracking-wider text-amber-300">${state.storeId}</span></button></div></div>${branchFilterHtml}<div class="grid grid-cols-2 gap-3"><button type="button" onclick="switchTab('inventory')" class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm text-start"><div class="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center mb-2"><i data-lucide="boxes" class="w-5 h-5"></i></div><p class="text-xs text-slate-500">${t("totalSkus")}</p><p class="text-xl font-extrabold text-slate-900 mt-0.5">${items.length}</p></button><button type="button" onclick="openStockValueModal()" class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm text-start"><div class="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center mb-2"><i data-lucide="wallet" class="w-5 h-5"></i></div><p class="text-xs text-slate-500">${t("stockValue")}</p><p class="text-lg font-extrabold text-slate-900 mt-0.5 truncate">${formatMoney(totalValue)}</p></button><button type="button" onclick="openActiveStaffModal()" class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm text-start"><div class="w-9 h-9 rounded-xl bg-sky-50 text-sky-600 flex items-center justify-center mb-2"><i data-lucide="user-check" class="w-5 h-5"></i></div><p class="text-xs text-slate-500">${t("activeStaff")}</p><p class="text-xl font-extrabold text-slate-900 mt-0.5" dir="ltr">${activeStaffCount} / ${membersList.length}</p></button><button type="button" onclick="openPendingTasksModal()" class="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm text-start"><div class="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center mb-2"><i data-lucide="list-todo" class="w-5 h-5"></i></div><p class="text-xs text-slate-500">${t("pendingTasks")}</p><p class="text-xl font-extrabold text-slate-900 mt-0.5">${pendingTasksCount}</p></button></div>${punctAlerts.length > 0 ? `<div class="bg-white border border-slate-200 rounded-2xl p-3.5 space-y-1.5"><p class="text-xs font-extrabold text-slate-800">${t("attendanceAlerts", { count: punctAlerts.length })}</p><div class="flex flex-wrap gap-1.5">${punctAlerts.map(a => `<span class="px-2.5 py-1 rounded-full text-[11px] font-bold ${a.status === "late" ? "bg-rose-50 text-rose-700" : "bg-sky-50 text-sky-700"}">${a.name}: ${a.label}</span>`).join("")}</div></div>` : ""}${lowStockItems.length > 0 ? `<div class="bg-amber-50 border border-amber-200 rounded-2xl p-4 space-y-2"><div class="flex items-center justify-between"><span class="text-amber-800 font-bold text-xs">${t("lowStock")} (${lowStockItems.length})</span><button type="button" onclick="openRestockListModal()" class="text-[11px] font-extrabold text-amber-900 underline">${ui("قائمة التوريد", "Restock")}</button></div>${lowStockItems.slice(0, 4).map(item => `<div class="flex items-center justify-between bg-white/80 px-3 py-2 rounded-xl text-xs"><span class="font-bold text-slate-800">${item.name}</span><span class="font-mono font-bold text-rose-600">${item.qty} pcs</span></div>`).join("")}</div>` : ""}<div class="grid grid-cols-2 gap-3">${can("canViewTimesheets") ? `<button type="button" onclick="switchTab('requests')" class="p-3.5 rounded-2xl bg-indigo-600 text-white font-bold text-xs">${ui("طلبات الإجازة والمغادرة", "Leave requests")}${pendingLeaves ? ` <span class="inline-block min-w-[18px] px-1 rounded-full bg-amber-400 text-slate-900">${pendingLeaves}</span>` : ""}</button>` : ""}<button type="button" onclick="switchTab('tasks')" class="${can("canViewTimesheets") ? "" : "col-span-2"} p-3.5 rounded-2xl bg-slate-900 text-white font-bold text-xs">${ui("إسناد مهمة", "Assign task")}</button></div>`;
+}
+window.openStockValueModal = () => { const items = Object.values(state.inventory || {}); openModal(t("stockValue"), `<div class="space-y-3 text-xs"><div class="grid grid-cols-2 gap-2.5"><div class="p-3 rounded-2xl bg-slate-50"><span class="text-slate-400 block">${ui("قيمة التكلفة", "Cost Value")}</span><b>${formatMoney(items.reduce((s, i) => s + (Number(i.qty || 0) * Number(i.cost || 0)), 0))}</b></div><div class="p-3 rounded-2xl bg-emerald-50"><span class="text-emerald-700 block">${ui("قيمة البيع", "Retail Value")}</span><b>${formatMoney(items.reduce((s, i) => s + (Number(i.qty || 0) * Number(i.sellPrice || i.cost || 0)), 0))}</b></div></div><button type="button" onclick="closeModal({ forceAll: true }); switchTab('inventory');" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold">${t("navInventory")}</button></div>`); };
+window.openActiveStaffModal = () => { const members = getScopedMembers().filter(m => m.status !== "deleted"); openModal(t("activeStaff"), `<div class="space-y-2 text-xs">${members.map(m => `<div class="flex items-center justify-between p-3 rounded-2xl bg-slate-50"><span class="font-bold">${m.name}</span><span class="font-bold">${state.attendance?.[m.uid]?.status === "working" ? t("onShift") : state.attendance?.[m.uid]?.status === "break" ? t("onBreak") : t("offShift")}</span></div>`).join("")}</div>`); };
+window.openPendingTasksModal = () => { const tasks = Object.entries(state.tasks || {}).map(([id, v]) => ({ id, ...v })).filter(tk => !tk.done); openModal(`${t("pendingTasks")} (${tasks.length})`, `<div class="space-y-2 text-xs">${tasks.map(tk => `<div class="p-3 rounded-2xl bg-slate-50 flex items-center justify-between gap-2"><span class="font-bold">${tk.title}</span><button type="button" onclick="toggleTask('${tk.id}', true).then(() => openPendingTasksModal());" class="px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white font-bold">${t("markDone")}</button></div>`).join("")}</div>`); };
+
+function renderLogsSection() {
+  if (!can("canViewLogs")) return `<div class="bg-white rounded-3xl p-8 text-center text-xs text-rose-600 font-bold">${t("noPermission")}</div>`;
+  const storeTz = setStoreTimeZone(state.meta?.timezone || DEFAULT_STORE_TIMEZONE);
+  const list = Object.values(state.logs).sort((a, b) => (b.ts || 0) - (a.ts || 0)), audits = Object.values(state.auditLogs || {}).sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, 15);
+  return `<div class="space-y-2">${list.map(l => `<div class="bg-white rounded-2xl p-3.5 border border-slate-100 flex justify-between text-xs"><span><b>${l.itemName || ""}</b> • ${l.note || ""}</span><span class="text-slate-400 font-mono">${formatTimeAMPM(l.ts, storeTz)}</span></div>`).join("")}</div>${audits.length ? `<div class="bg-white rounded-3xl p-4 border border-slate-100 space-y-2"><h3 class="text-xs font-extrabold">${ui("سجل التدقيق", "Audit Log")}</h3>${audits.map(a => `<div class="p-2.5 rounded-xl bg-slate-50 flex justify-between text-[11px]"><span><b>${a.byName || ""}</b> • ${a.action}</span><span class="text-slate-400 font-mono">${formatTimeAMPM(a.ts, storeTz)}</span></div>`).join("")}</div>` : ""}`;
+}
+
+function renderStaffAndTasksOwner() {
+  const ownerStore = isStoreOwner();
+  const members = getScopedMembers(), staffLimit = getStaffLimitByPlan(state.meta || {}), staffCount = getStaffCount();
+  const branchFilter = ownerStore ? `<select onchange="window.setBranchFilter(this.value)" class="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-bold">${getBranchOptionsHtml(state.selectedBranchFilter, true, isArLang())}</select>` : "";
+  return `<div class="bg-white rounded-3xl p-4 border border-slate-100 space-y-3"><div class="flex items-center justify-between gap-2 flex-wrap"><div><h3 class="font-extrabold text-xs">${t("navStaff")} (${members.length})</h3><p class="text-[10px] text-slate-500">${ui("حد الموظفين", "Staff limit")}: ${staffLimit >= 9999 ? "∞" : `${staffCount} / ${staffLimit}`}${isBranchManager() ? ` • ${getBranchName(getMyBranchId())}` : ""}</p></div><div class="flex items-center gap-1.5 flex-wrap">${branchFilter}${can("canViewPayroll") ? `<button type="button" onclick="openExportPayrollModal()" class="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold">${ui("تصدير", "Export")}</button>` : ""}${can("canManageStaff") ? `<button type="button" onclick="openAddStaffModal()" class="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-bold">+ ${t("addStaff")}</button>` : ""}</div></div><div class="space-y-2">${members.map(m => {
+    const isOwnerRow = m.role === "owner", sum = computeTimesheetSummary(state.attendance[m.uid] || {}), safeName = (m.name || "").replace(/'/g, "\\'"), roleBadge = (m.role === "branch_manager" ? ` • ${ui("مدير فرع", "Branch Mgr")}` : "") + (m.status === "deleted" ? ` • <span class="text-rose-600">${ui("حذف حسابه", "Account deleted")}</span>` : "");
+    const isSelfRow = Boolean(state.profile?.uid && m.uid === state.profile.uid);
+    const canEditThisRow = can("canManageStaff") && (!isSelfRow || ownerStore);
+    const hasMenuActions = !isOwnerRow && (can("canViewPayroll") || can("canViewTimesheets") || canEditThisRow);
+    return `<div class="p-3 rounded-2xl bg-slate-50 border border-slate-100 flex items-center justify-between gap-2"><div class="min-w-0"><p class="font-bold text-xs text-slate-900 truncate">${m.name}<span class="text-indigo-600">${roleBadge}</span></p><p class="text-[11px] text-slate-500 font-mono">${getBranchName(m.branchId)} • ${isOwnerRow ? t("ownerRole") : `${t("totalLabel")}: ${formatHM(sum.netWorkedSec)}`}</p></div>${hasMenuActions ? `<div class="relative shrink-0"><button type="button" data-staff-menu-btn onclick="event.stopPropagation(); toggleStaffActionsMenu('${m.uid}')" class="w-9 h-9 rounded-xl bg-white border border-slate-200 text-slate-700 flex items-center justify-center font-extrabold" aria-label="${ui("إجراءات الموظف", "Staff actions")}">•••</button><div id="staff-menu-${m.uid}" class="hidden absolute end-0 mt-1.5 w-44 rounded-2xl bg-white border border-slate-200 shadow-xl p-1.5 z-30 space-y-1 text-xs">${can("canViewPayroll") ? `<button type="button" onclick="closeStaffActionsMenus(); openStaffSalaryCalcModal('${m.uid}', '${safeName}')" class="w-full text-start px-3 py-2 rounded-xl hover:bg-emerald-50 text-emerald-700 font-bold">${t("salaryBtn")}</button>` : ""}${can("canViewTimesheets") ? `<button type="button" onclick="closeStaffActionsMenus(); openTimesheetModal('${m.uid}', '${safeName}')" class="w-full text-start px-3 py-2 rounded-xl hover:bg-indigo-50 text-indigo-700 font-bold">${t("navTimesheets")}</button>` : ""}${canEditThisRow ? `<button type="button" onclick="closeStaffActionsMenus(); openEditStaffModal('${m.uid}')" class="w-full text-start px-3 py-2 rounded-xl hover:bg-slate-100 text-slate-800 font-bold">${t("editTask")}</button>` : ""}</div></div>` : ""}</div>`;
+  }).join("")}</div>${ownerStore && Object.keys(state.formerMembers || {}).length ? `<button type="button" onclick="openFormerStaffModal()" class="w-full py-2.5 rounded-2xl bg-slate-100 text-slate-600 text-xs font-bold">${ui("الموظفين السابقين", "Former staff")} (${Object.keys(state.formerMembers).length})</button>` : ""}</div>`;
+}
+
+function settingsRow(icon, title, hint, action, tone = "text-indigo-600 bg-indigo-50") {
+  return `<button type="button" onclick="${action}" class="w-full flex items-center gap-3 px-3 py-3 text-start active:bg-slate-50"><span class="w-9 h-9 shrink-0 rounded-xl flex items-center justify-center ${tone}"><i data-lucide="${icon}" class="w-4 h-4"></i></span><span class="flex-1 min-w-0"><span class="block font-extrabold text-slate-900">${title}</span>${hint ? `<span class="block text-[11px] text-slate-500 truncate">${hint}</span>` : ""}</span><i data-lucide="${isArLang() ? "chevron-left" : "chevron-right"}" class="w-4 h-4 shrink-0 text-slate-300"></i></button>`;
+}
+function settingsGroup(title, rows) {
+  return `<section class="space-y-1.5"><h4 class="px-2 text-[11px] font-extrabold text-slate-500">${title}</h4><div class="bg-white rounded-3xl border border-slate-100 overflow-hidden divide-y divide-slate-100">${rows.join("")}</div></section>`;
+}
+
+function renderSettingsSection(canManageCfg) {
+  const ownerStore = isStoreOwner();
+  const canEditStoreCfg = ownerStore && canManageCfg;
+  const meta = state.meta || {}, storeTz = getStoreTimeZone(state.meta);
+  const header = `<div class="bg-white rounded-3xl p-4 border border-slate-100 space-y-1"><h3 class="font-extrabold text-sm">${escapeSupportHtml(meta.storeName || state.storeId)}</h3><p class="text-slate-500">${escapeSupportHtml(state.profile?.name || "")}</p><p class="text-slate-500">${t("storeIdLabel")}: <span class="font-mono text-slate-900" dir="ltr">${state.storeId}</span></p>${canEditStoreCfg ? "" : `<p class="text-slate-500">${ui("المنطقة الزمنية", "Timezone")}: <span class="font-mono" dir="ltr">${escapeSupportHtml(storeTz)}</span></p>`}</div>`;
+  const groups = [];
+  if (canEditStoreCfg) {
+    const dayNames = isArLang() ? ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"] : ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const offDays = [].concat(meta.weeklyOffDays ?? [5]).map(Number).filter(d => d >= 0 && d <= 6);
+    const off = ui("متوقف", "Off"), geo = meta.geoFence || {}, late = meta.lateDeduction || {};
+    groups.push(settingsGroup(ui("المتجر", "Store"), [
+      settingsRow("store", ui("بيانات المتجر", "Store details"), `${escapeSupportHtml(meta.currency || "JOD")} • <span dir="ltr">${escapeSupportHtml(storeTz)}</span>`, "openStoreInfoModal()"),
+      settingsRow("map-pin", ui("الفروع", "Branches"), `${Object.keys(state.branches || {}).length + 1}`, "openBranchesModal()", "text-amber-600 bg-amber-50"),
+    ]));
+    groups.push(settingsGroup(ui("الدوام والرواتب", "Attendance & payroll"), [
+      settingsRow("calendar-off", ui("أيام العطلة", "Weekly off days"), offDays.length ? offDays.map(d => dayNames[d]).join("، ") : ui("لا يوجد", "None"), "openStoreOffDaysModal()"),
+      settingsRow("locate-fixed", ui("موقع الدوام (GPS)", "Work location (GPS)"), geo.enabled ? `${ui("مفعّل", "On")} • ${Number(geo.radiusMeters || 100)} ${ui("متر", "m")}` : off, "openGeoFenceModal()"),
+      settingsRow("alarm-clock", ui("خصم التأخير", "Late deduction"), late.enabled ? `${ui("من", "From")} ${{ salary: ui("الراتب", "salary"), annual: ui("الإجازة السنوية", "annual leave"), monthly: ui("الإجازة الشهرية", "monthly leave"), balance: ui("رصيد الموظف", "leave balance") }[late.source || "salary"]} • ${ui("سماح", "Grace")} ${Number(late.graceMinutes ?? 10)} ${ui("د", "min")}` : off, "openLateModal()", "text-rose-600 bg-rose-50"),
+      settingsRow("banknote", ui("موعد دفع الرواتب", "Payroll schedule"), meta.payrollSchedule?.cycle === "weekly" ? ui("أسبوعي", "Weekly") : ui("شهري", "Monthly"), "openPayrollScheduleModal()", "text-emerald-600 bg-emerald-50"),
+    ]));
+    groups.push(settingsGroup(ui("التطبيق والبيانات", "App & data"), [
+      settingsRow("download", ui("نسخة احتياطية", "Backup"), "JSON", "exportStoreBackupJson()", "text-slate-600 bg-slate-100"),
+      `<label class="block cursor-pointer">${settingsRow("upload", ui("استعادة نسخة احتياطية", "Restore backup"), "JSON", "this.closest('label').querySelector('input').click()", "text-slate-600 bg-slate-100")}<input type="file" accept=".json,application/json" onchange="importStoreBackupJson(this.files[0]); this.value='';" class="hidden" /></label>`,
+    ]));
   }
-  const images = pages.map(cv => Uint8Array.from(atob(cv.toDataURL("image/jpeg", 0.9).split(",")[1]), ch => ch.charCodeAt(0)));
-  const enc = new TextEncoder(), chunks = [], offsets = [];
-  let length = 0;
-  const add = d => { const b = typeof d === "string" ? enc.encode(d) : d; chunks.push(b); length += b.length; };
-  const obj = (id, ...body) => { offsets[id] = length; add(`${id} 0 obj\n`); body.forEach(add); add("\nendobj\n"); };
-  add("%PDF-1.4\n");
-  obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
-  obj(2, `<< /Type /Pages /Count ${images.length} /Kids [${images.map((_, i) => `${3 + i * 3} 0 R`).join(" ")}] >>`);
-  images.forEach((img, i) => {
-    const id = 3 + i * 3, draw = "q 595 0 0 842 0 0 cm /Im0 Do Q";
-    obj(id, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /XObject << /Im0 ${id + 2} 0 R >> >> /Contents ${id + 1} 0 R >>`);
-    obj(id + 1, `<< /Length ${draw.length} >>\nstream\n${draw}\nendstream`);
-    obj(id + 2, `<< /Type /XObject /Subtype /Image /Width ${W} /Height ${H} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${img.length} >>\nstream\n`, img, "\nendstream");
-  });
-  const xref = length, count = offsets.length;
-  add(`xref\n0 ${count}\n0000000000 65535 f \n${offsets.slice(1).map(o => `${String(o).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<< /Size ${count} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`);
-  return new Blob(chunks, { type: "application/pdf" });
+  groups.push(settingsGroup(ui("الحساب", "Account"), [
+    settingsRow("bell", ui("الإشعارات على هذا الجهاز", "Notifications on this device"), pushEnabled() ? ui("مفعّلة", "On") : ui("متوقفة", "Off"), "togglePushNotifications()"),
+    settingsRow("user", t("myInfo"), ui("الاسم، البريد، كلمة السر", "Name, email, password"), "openMyInfoModal()"),
+    ...(ownerStore ? [settingsRow("credit-card", ui("الاشتراك", "Subscription"), "", "switchTab('subscriptions')")] : []),
+    settingsRow("log-out", t("logoutBtn"), "", "handleLogout()", "text-slate-600 bg-slate-100"),
+  ]));
+  return `<div class="space-y-3 text-xs">${header}${groups.join("")}${ownerStore ? `<button type="button" onclick="confirmDeleteAccount()" class="w-full py-3 rounded-2xl bg-rose-50 text-rose-600 font-bold">${t("deleteAccount")}</button>` : `<button type="button" onclick="openDeleteMyAccount()" class="w-full py-3 rounded-2xl bg-rose-50 text-rose-600 font-bold">${ui("حذف حسابي", "Delete my account")}</button>`}<p class="text-center text-[11px] text-slate-400 font-mono pt-1" dir="ltr">v${APP_VERSION}</p></div>`;
 }
-// على التلفون بنفتح قائمة المشاركة (حفظ أو واتساب)، وغير هيك تنزيل عادي
-async function saveFile(blob, filename) {
-  const file = new File([blob], filename, { type: blob.type });
-  if (window.matchMedia?.("(pointer: coarse)").matches && navigator.canShare?.({ files: [file] })) {
-    try { await navigator.share({ files: [file] }); return true; }
-    catch (err) { if (err?.name === "AbortError") return false; }
+
+window.togglePushNotifications = async () => {
+  if (pushEnabled()) { await disablePush(); showToast(ui("تم إيقاف الإشعارات على هذا الجهاز", "Notifications turned off"), "info"); return window.renderApp(); }
+  if (!pushSupported()) return showToast(ui("على الآيفون: ضيف التطبيق للشاشة الرئيسية وافتحه من الأيقونة، بعدين فعّل الإشعارات", "On iPhone: add the app to your Home Screen, open it from the icon, then turn notifications on"), "error");
+  try {
+    const result = await enablePush(state.profile, state.lang);
+    if (result === "denied") return showToast(ui("الإذن مرفوض. فعّله من إعدادات التلفون", "Permission denied. Allow it in phone settings"), "error");
+    if (result !== "ok") return showToast(ui("ما قدرنا نفعّل الإشعارات", "Could not turn notifications on"), "error");
+    showToast(ui("تم تفعيل الإشعارات", "Notifications are on"), "success"); window.renderApp();
+  } catch (err) { showToast(formatErr(err, ui("ما قدرنا نفعّل الإشعارات", "Could not turn notifications on")), "error"); }
+};
+// ما بنعلّق الخروج إذا ما في إنترنت
+const stopPushHere = () => Promise.race([disablePush().catch(() => {}), new Promise(r => setTimeout(r, 2500))]);
+window.confirmDeleteAccount = () => { if (!isStoreOwner()) return; openModal(t("deleteAccount"), `<form onsubmit="executeDeleteAccount(event)" class="space-y-3 text-xs"><p class="p-3 rounded-2xl bg-rose-50 text-rose-700 font-bold leading-relaxed">${ui("سيتم حذف حسابك والمتجر وكل بياناته نهائياً، وما في تراجع.", "Your account, the store and all its data are permanently deleted.")}</p><input type="password" id="delete-owner-pass" required autocomplete="current-password" placeholder="${ui("كلمة السر للتأكيد", "Password to confirm")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><button type="submit" class="w-full py-3 rounded-2xl bg-rose-600 text-white font-bold text-sm">${t("deleteAccount")}</button></form>`); };
+// حذف حساب الموظف: بينحذف الدخول والإيميل والصلاحيات، وسجلات الشغل بتضل عند المتجر
+window.openDeleteMyAccount = () => { if (isStoreOwner()) return; openModal(ui("حذف حسابي", "Delete my account"), `<form onsubmit="deleteMyAccount(event)" class="space-y-3 text-xs"><div class="p-3 rounded-2xl bg-rose-50 text-rose-700 font-bold leading-relaxed space-y-1"><p>${ui("• بينحذف دخولك وإيميلك نهائياً، وما في تراجع.", "• Your login and email are deleted permanently.")}</p><p>${ui("• اسمك وسجلات دوامك وراتبك بتضل عند صاحب المتجر كسجلات عمل.", "• Your name, attendance and pay records stay with the store owner as work records.")}</p></div><input type="password" id="delete-my-pass" required autocomplete="current-password" placeholder="${ui("كلمة السر للتأكيد", "Password to confirm")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><button type="submit" class="w-full py-3 rounded-2xl bg-rose-600 text-white font-bold text-sm">${ui("احذف حسابي", "Delete my account")}</button></form>`); };
+window.deleteMyAccount = async e => {
+  e.preventDefault();
+  const user = auth.currentUser, uid = state.profile?.uid, pass = document.getElementById("delete-my-pass").value;
+  if (!user || !uid || isStoreOwner()) return;
+  if (!navigator.onLine) return showToast(ui("لازم يكون في إنترنت", "You need to be online"), "error");
+  setLoading(true);
+  try {
+    await withTimeout(reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, pass)));
+    try { await writeAuditLog("account_deleted", state.profile?.name || uid, "profile"); } catch (_) {}
+    await stopPushHere();
+    detachListeners();
+    await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), { status: "deleted", deletedAt: Date.now(), email: null, permissions: null, canAccessInventory: false }), 35000);
+    await withTimeout(deleteUser(user), 35000);
+    try { localStorage.removeItem(SESSION_CACHE_KEY); localStorage.removeItem("almudeer_store_id"); } catch (_) {}
+    closeModal({ forceAll: true }); showToast(t("deletedToast"), "info");
+    setTimeout(() => location.reload(), 1200);
+  } catch (err) {
+    const wrong = /wrong-password|invalid-credential/.test(err?.code || "");
+    showToast(wrong ? ui("كلمة السر غلط", "Wrong password") : formatErr(err), "error");
+    if (!wrong) setTimeout(() => location.reload(), 2500);
+  } finally { setLoading(false); }
+};
+window.executeDeleteAccount = async e => {
+  e.preventDefault();
+  const user = auth.currentUser, pass = document.getElementById("delete-owner-pass")?.value;
+  if (!isStoreOwner() || !user || !pass) return;
+  if (!navigator.onLine) return showToast(ui("لازم يكون في إنترنت", "You need to be online"), "error");
+  setLoading(true);
+  let started = false;
+  try {
+    // كلمة السر أولاً: ما بينحذف أي إشي قبل ما تتأكد
+    await withTimeout(reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, pass)));
+    started = true; detachListeners();
+    await withTimeout(remove(ref(db, `commercial_stores/${state.storeId}`)), 35000);
+    await withTimeout(deleteUser(user), 35000);
+    try { localStorage.removeItem(SESSION_CACHE_KEY); localStorage.removeItem("almudeer_store_id"); } catch (_) {}
+    closeModal({ forceAll: true }); showToast(t("deletedToast"), "info");
+    setTimeout(() => location.reload(), 1200);
+  } catch (err) {
+    const wrong = /wrong-password|invalid-credential/.test(err?.code || "");
+    showToast(wrong ? ui("كلمة السر غلط", "Wrong password") : formatErr(err), "error");
+    if (started) setTimeout(() => location.reload(), 2500);
+  } finally { setLoading(false); }
+};
+
+// ما بنعيد رسم جزء إلا إذا تغيّر فعلاً، حتى ما تنسكّر القوائم تحت إصبع المستخدم
+function paint(el, html, fromData) {
+  if (fromData && el._html === html) return;
+  const openMenu = el.querySelector('[id^="staff-menu-"]:not(.hidden)')?.id;
+  el._html = html; el.innerHTML = html;
+  if (openMenu) document.getElementById(openMenu)?.classList.remove("hidden");
+}
+// تحديثات البيانات القادمة من السيرفر تتجمع في رسمة وحدة
+let dataRenderTimer;
+function renderFromData() {
+  clearTimeout(dataRenderTimer);
+  dataRenderTimer = setTimeout(() => { if (state.profile) renderApp(true); }, 150);
+}
+
+function renderApp(fromData = false) {
+  setActiveLatePolicy(state.meta?.lateDeduction);
+  setStoreTimeZone(state.meta?.timezone || DEFAULT_STORE_TIMEZONE);
+  const ownerStore = isStoreOwner(), mgrMode = hasManagerAccess(), canManageInv = can("canManageInventory"), canViewInv = hasInventoryAccess(), canViewTimesheets = can("canViewTimesheets"), canManageStaff = can("canManageStaff"), canViewPayroll = can("canViewPayroll"), canViewLogs = can("canViewLogs"), canManageCfg = can("canManageSettings");
+  document.getElementById("header-store-name").textContent = state.meta?.storeName || state.storeId;
+  document.getElementById("header-store-id").textContent = state.storeId;
+  document.getElementById("header-role-badge").textContent = ownerStore ? t("ownerRole") : (isBranchManager() ? `${ui("مدير فرع", "Branch Mgr")} • ${getBranchName(getMyBranchId())}` : (mgrMode ? t("managerAccessRole") : t("staffRole")));
+  syncDrawerPermissions();
+  const navItems = mgrMode
+    ? [
+        { id: "overview", label: t("navOverview"), icon: "layout-dashboard" },
+        ...(!ownerStore ? [{ id: "shift", label: t("navShift"), icon: "clock" }] : []),
+        ...(canViewInv ? [{ id: "inventory", label: t("navInventory"), icon: "boxes" }] : []),
+        ...(canViewTimesheets ? [{ id: "timesheets", label: t("navTimesheets"), icon: "clock" }] : []),
+        ...(canManageStaff || canViewPayroll ? [{ id: "staff", label: t("navStaff"), icon: "users" }] : [])
+      ]
+    : [
+        { id: "shift", label: t("navShift"), icon: "clock" },
+        ...(canViewInv ? [{ id: "inventory", label: t("navInventory"), icon: "boxes" }] : []),
+        { id: "leaves", label: ui("إجازاتي", "Leaves"), icon: "calendar-off" },
+        { id: "tasks", label: t("navTasks"), icon: "check-square" }
+      ];
+  paint(document.getElementById("bottom-nav-items"), navItems.map(n => `<button type="button" onclick="switchTab('${n.id}')" class="flex flex-col items-center gap-0.5 py-1.5 px-3 rounded-2xl text-[11px] font-bold transition ${state.activeTab === n.id ? "text-indigo-600 bg-indigo-50" : "text-slate-500"}"><i data-lucide="${n.icon}" class="w-4 h-4"></i><span>${n.label}</span></button>`).join(""), fromData);
+  const main = document.getElementById("main-content");
+  let html;
+  if (state.activeTab === "overview") html = mgrMode ? renderOwnerOverview() : attendanceMod.renderEmployeeShiftTab();
+  else if (state.activeTab === "inventory") html = canViewInv ? inventoryMod.renderInventorySection(canManageInv) : attendanceMod.renderEmployeeShiftTab();
+  else if (state.activeTab === "timesheets") html = canViewTimesheets ? attendanceMod.renderTimesheetsTabOwner() : attendanceMod.renderEmployeeShiftTab();
+  else if (state.activeTab === "staff") html = (canManageStaff || canViewPayroll) ? renderStaffAndTasksOwner() : attendanceMod.renderEmployeeShiftTab();
+  else if (state.activeTab === "logs") html = canViewLogs ? renderLogsSection() : attendanceMod.renderEmployeeShiftTab();
+  else if (state.activeTab === "subscriptions") html = ownerStore ? billingUiMod.renderSubscriptionsSection() : attendanceMod.renderEmployeeShiftTab();
+  else if (state.activeTab === "settings") html = renderSettingsSection(canManageCfg);
+  else if (state.activeTab === "shift") html = ownerStore ? renderOwnerOverview() : attendanceMod.renderEmployeeShiftTab();
+  else if (state.activeTab === "leaves") html = ownerStore ? renderOwnerOverview() : attendanceMod.renderEmployeeLeavesTab();
+  else if (state.activeTab === "requests") html = mgrMode && can("canViewTimesheets") ? `<div id="owner-leave-host">${tasksLeaveMod.renderOwnerLeaveRequestsSection()}</div>` : renderOwnerOverview();
+  else if (state.activeTab === "tasks") html = `<div id="tasks-host">${tasksLeaveMod.renderTasksSection(mgrMode)}</div>`;
+  if (html !== undefined && ["overview", "shift", "timesheets"].includes(state.activeTab)) html = attendanceMod.renderLongShiftAlerts(state.activeTab === "shift" && !isStoreOwner()) + html;
+  // تاريخ التنقل بين الصفحات عشان الرجوع
+  if (lastTab && lastTab !== state.activeTab && !goingBack) tabTrail.push(lastTab);
+  if (tabTrail.length > 30) tabTrail.shift();
+  lastTab = state.activeTab; goingBack = false;
+  if (state.activeTab === (mgrMode ? "overview" : "shift")) tabTrail.length = 0;
+  saveTrail();
+  if (html !== undefined && (["settings", "subscriptions", "logs", "requests"].includes(state.activeTab) || (mgrMode && state.activeTab === "tasks"))) html = `<button type="button" onclick="goBack()" class="flex items-center gap-1.5 px-3 py-2 mb-2 rounded-xl bg-white border border-slate-200 text-slate-700 text-xs font-bold"><i data-lucide="${isArLang() ? "arrow-right" : "arrow-left"}" class="w-4 h-4"></i>${ui("رجوع", "Back")}</button>` + html;
+  if (html !== undefined) paint(main, html, fromData);
+  const strip = document.getElementById("last-7-days-strip"); if (strip && shiftStripScrollLeft > 0) strip.scrollLeft = shiftStripScrollLeft;
+  lucide.createIcons();
+}
+window.renderApp = () => renderApp();
+
+setInterval(() => { if (!state.profile || isStoreOwner()) return; if (state.activeTab === "shift" && Date.now() > shiftUserInteractingUntil) attendanceMod.syncShiftTimerOnly(); }, 1000);
+populateCurrencies(); setLanguage(state.lang);
+
+// بعد السحب للتحديث نرجع لنفس الصفحة
+try { const savedTab = sessionStorage.getItem("almudeer-tab"); if (savedTab) { state.activeTab = savedTab; state.tabChosen = true; } } catch (_) {}
+
+if (loadFullCache()) {
+  if (!state.tabChosen) state.activeTab = hasManagerAccess() ? "overview" : "shift";
+  document.getElementById("auth-screen")?.classList.add("hidden");
+  document.getElementById("app-shell")?.classList.remove("hidden");
+  window.renderApp();
+}
+
+onAuthStateChanged(auth, async user => {
+  state.user = user || null;
+  if (user && state.storeId) {
+    document.getElementById("auth-screen")?.classList.add("hidden");
+    try {
+      await bootWorkspace(user.uid, state.storeId);
+      saveFullCache();
+    } catch (err) {
+      showToast(formatErr(err), "error");
+    }
+  } else {
+    try { localStorage.removeItem(SESSION_CACHE_KEY); } catch (_) {}
+    document.getElementById("app-shell")?.classList.add("hidden");
+    document.getElementById("auth-screen")?.classList.remove("hidden");
   }
-  const url = URL.createObjectURL(blob), a = document.createElement("a");
-  a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 30000);
-  return true;
+});
+
+// ---------- الرجوع: بالسحب من طرف الشاشة اليسار ----------
+function goBack() {
+  const shown = id => { const el = document.getElementById(id); return el && !el.classList.contains("hidden") ? el : null; };
+  const sheet = document.getElementById("time-sheet");
+  if (sheet) return sheet.remove();
+  if (shown("drawer-backdrop")) return window.closeDrawer();
+  if (shown("modal-backdrop")) return window.closeModal();
+  const page = document.getElementById("day-page");
+  if (page) return page.querySelector('[aria-label="back"]')?.click();
+  if (!state.profile) return;
+  const home = hasManagerAccess() ? "overview" : "shift";
+  if (state.activeTab === home) return;
+  const prev = tabTrail.pop() || home;
+  goingBack = true; state.activeTab = prev;
+  try { sessionStorage.setItem("almudeer-tab", prev); } catch (_) {}
+  renderApp(); window.scrollTo(0, 0);
 }
-async function exportPayrollFile(format, table, pdfData, baseName) {
-  const blob = format === "pdf" ? await buildPayrollPdf(pdfData)
-    : format === "xlsx" ? buildXlsx(table)
-    : new Blob(["\uFEFF" + table.map(r => r.map(escapeCsvCell).join(",")).join("\n")], { type: "text/csv;charset=utf-8;" });
-  return saveFile(blob, `${baseName}.${format}`);
-}
-const exportButtons = () => `<div class="grid grid-cols-3 gap-2">${[["pdf", "PDF", "bg-rose-600"], ["xlsx", "Excel", "bg-emerald-600"], ["csv", "CSV", "bg-slate-700"]].map(([v, label, color]) => `<button type="submit" value="${v}" class="py-3 rounded-2xl ${color} text-white font-extrabold text-sm">${label}</button>`).join("")}</div>`;
+window.goBack = goBack;
 
-export function createAttendanceModule(ctx) {
-  const { state, formatMoney, formatErr, withTimeout, setLoading, showToast, maybeNotify, writeAuditLog, openModal, closeModal, renderApp, isStoreOwner, can, getLeaveInfo, renderEmployeeLeaveCard, renderOwnerLeaveRequestsSection, renderTasksSection, setShiftStripScrollLeft } = ctx;
-  const t = (key, vars) => (typeof ctx.t === "function" ? ctx.t(key, vars) : key);
-  const isAr = () => state.lang !== "en";
-  const tz = () => setStoreTimeZone(state.meta?.timezone || DEFAULT_STORE_TIMEZONE);
-
-  const canManageStorePolicy = () => Boolean(typeof isStoreOwner === "function" && isStoreOwner() && can("canManageSettings"));
-
-  const hasFullBranchScope = () => {
-    if (isStoreOwner()) return true;
-    return Boolean(state.profile?.permissions?.fullManagerView) || (can("canViewPayroll") && !can("canManageStaff"));
+(() => {
+  const EDGE = 32, TRIGGER = 70;
+  let start = null, dx = 0, target = null;
+  const reset = () => {
+    target?.removeEventListener("touchmove", move);
+    target?.removeEventListener("touchend", end);
+    target?.removeEventListener("touchcancel", reset);
+    target = null; start = null; dx = 0;
   };
-
-  const isMemberInMyBranch = (member) => {
-    if (!member) return false;
-    if (hasFullBranchScope()) return true;
-    const myBranch = state.profile?.branchId || "";
-    const memberBranch = member.branchId || "";
-    return !myBranch || myBranch === memberBranch;
-  };
-
-  const getScopedMembers = () =>
-    Object.values(state.members || {}).filter(m => m.role !== "owner" && isMemberInMyBranch(m));
-
-  let lastCalendarContext = null;
-  let lastPayrollModalContext = null;
-
-  async function recomputeAndSaveAttendance(uid, entriesObj, extraFields = {}) {
-    const sum = computeTimesheetSummary({ entries: entriesObj || {} });
-    const payload = { entries: entriesObj || {}, status: sum.status, totalSeconds: sum.netWorkedSec, totalMinutes: Math.floor(sum.netWorkedSec / 60), grossSeconds: sum.grossWorkedSec, breakSeconds: sum.breakSec, checkInTime: sum.firstIn || null, checkOutTime: sum.lastOut || null, lastCheckIn: sum.workStart || null, currentBreakStart: sum.breakStart || null, updatedAt: Date.now(), ...extraFields };
-    const prev = state.attendance?.[uid] || {};
-    let changes = payload;
-    if (uid === state.profile?.uid && !isStoreOwner() && !can("canEditAttendance")) {
-      // الموظف يضيف حركات جديدة فقط، ولا يعيد كتابة سجله
-      changes = { ...payload };
-      delete changes.entries; delete changes.history;
-      for (const node of ["entries", "history"]) {
-        for (const [id, value] of Object.entries(payload[node] || {})) if (!prev[node]?.[id]) changes[`${node}/${id}`] = value;
-      }
+  function move(e) {
+    if (!start) return;
+    const x = e.touches[0].clientX - start.x, y = Math.abs(e.touches[0].clientY - start.y);
+    if (!start.horizontal) {
+      if (y > 12 && y > x) return reset(); // تمرير عمودي عادي
+      if (x < 12 || x <= y) return;
+      start.horizontal = true;
     }
-    state.attendance = { ...(state.attendance || {}), [uid]: { ...prev, ...payload } };
-    if (state.storeId) await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/attendance/${uid}`), changes));
+    e.preventDefault(); e.stopPropagation();
+    dx = Math.max(0, x);
   }
-
-  function getShiftTimerSnapshot() {
-    const uid = state.profile?.uid;
-    if (!uid) return { text: "00:00:00", mode: t("timerStopped"), status: "off" };
-    const storeTz = tz();
-    const att = state.attendance[uid] || {};
-    const now = Date.now(), todayKey = getDateKeyFromTs(now, storeTz), activeDate = state.selectedShiftDate || todayKey;
-    const dayEntries = getEffectiveEntriesForDate(att, activeDate, storeTz), daySum = computeDaySummary(dayEntries, activeDate, storeTz);
-    let displayTimerSec = daySum.netWorkedSec, timerModeLabel = t("timerDailyTotal");
-    if (activeDate === todayKey) {
-      if (att.status === "off") { displayTimerSec = 0; timerModeLabel = t("timerStopped"); }
-      else if (att.status === "break") { displayTimerSec = Math.max(0, Math.floor((now - Number(att.breakCycleResetAt || att.currentBreakStart || daySum.breakStart || now)) / 1000)); timerModeLabel = t("timerBreakSession"); }
-      else { displayTimerSec = computeDaySummary(dayEntries.filter(e => e.ts >= Number(att.cycleResetAt || 0)), activeDate, storeTz).grossWorkedSec; timerModeLabel = t("timerWorkSession"); }
-    }
-    return { text: formatHMS(displayTimerSec), mode: timerModeLabel, status: att.status || "off" };
+  function end(e) {
+    const go = start?.horizontal && dx >= TRIGGER;
+    if (start?.horizontal) { e.preventDefault(); e.stopPropagation(); }
+    reset();
+    if (go) goBack();
   }
-
-  function syncShiftTimerOnly() {
-    const timerEl = document.getElementById("shift-live-timer"), modeEl = document.getElementById("shift-timer-mode");
-    if (!timerEl || !state.profile) return;
-    const snap = getShiftTimerSnapshot();
-    timerEl.textContent = snap.text;
-    timerEl.className = `text-3xl font-extrabold font-mono ${snap.status === "break" ? "text-amber-600" : "text-slate-900"}`;
-    if (modeEl) modeEl.textContent = snap.mode;
-  }
-
-  // تنبيه الوردية الأطول من الحد
-  function renderLongShiftAlerts(ownOnly = false) {
-    const me = state.profile?.uid, ar = isAr(), storeTz = tz();
-    const canSee = !ownOnly && (can("canViewTimesheets") || can("canEditAttendance"));
-    const people = canSee ? getScopedMembers() : [state.profile].filter(p => p && p.role !== "owner");
-    const rows = people.flatMap(m => findLongShifts(state.attendance?.[m.uid] || {}).map(x => ({ m, ...x })));
-    const fmt = ts => `${getDateKeyFromTs(ts, storeTz)} ${formatTimeAMPM(ts, storeTz)}`;
-    return rows.map(({ m, start, end, outId }) => {
-      const hours = Math.floor(((end ?? Date.now()) - start) / 3600000);
-      const safe = (m.name || "").replace(/'/g, "\\'");
-      const actions = canSee && can("canEditAttendance") && m.uid !== me ? `<div class="flex gap-2">${outId ? `<button type="button" onclick="approveLongShift('${m.uid}', '${outId}')" class="flex-1 py-2 rounded-xl bg-emerald-600 text-white font-extrabold">${ar ? "اعتمد الساعات" : "Approve"}</button>` : ""}<button type="button" onclick="openTimesheetFromCalendar('${getDateKeyFromTs(end ?? start, storeTz)}', '${m.uid}', '${safe}')" class="flex-1 py-2 rounded-xl bg-white border border-amber-300 font-extrabold">${ar ? "صحّح الوقت" : "Fix time"}</button></div>` : "";
-      return `<div class="p-3 rounded-2xl bg-amber-50 border border-amber-300 text-xs text-amber-900 space-y-2"><p class="font-extrabold">⚠️ ${canSee ? `${m.name}: ` : ""}${ar ? `دوام ${hours} ساعة، يمكن نسي يطفي` : `${hours}h shift, forgot to clock out?`}</p><p dir="ltr" class="font-mono text-[11px] text-end">${fmt(start)} → ${end ? fmt(end) : "…"}</p><p class="text-[11px]">${ar ? "ما بينحسب لحد ما المدير يعتمده أو يصحّح الوقت." : "Not counted until a manager approves or fixes it."}</p>${actions}</div>`;
-    }).join("");
-  }
-
-  function renderEmployeeShiftTab() {
-    const uid = state.profile?.uid; if (!uid || isStoreOwner()) return "";
-    const storeTz = tz();
-    const att = state.attendance[uid] || {};
-    const now = Date.now(), todayKey = getDateKeyFromTs(now, storeTz), lastWeekKeys = getLastNDaysKeys(7, storeTz), activeDate = state.selectedShiftDate || todayKey;
-    const dayEntries = getEffectiveEntriesForDate(att, activeDate, storeTz), daySum = computeDaySummary(dayEntries, activeDate, storeTz), timerSnap = getShiftTimerSnapshot();
-    const punct = evaluatePunctuality(state.profile, daySum.firstIn, activeDate, t, storeTz);
-    const list = [...dayEntries].filter(e => !e.synthetic).reverse();
-    const showAllEntries = Boolean(state.shiftEntriesExpanded);
-    const hasMoreEntries = list.length > 2;
-    const visibleList = showAllEntries ? list : list.slice(0, 2);
-    const shiftButtonsHtml = att.status === "working"
-      ? `<div class="grid grid-cols-2 gap-2"><button type="button" onclick="setShiftAction('start_break')" class="py-3 rounded-2xl bg-amber-500 hover:bg-amber-600 text-white font-extrabold text-xs">${t("breakAction")}</button><button type="button" onclick="setShiftAction('end_work')" class="py-3 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-xs">${t("clockOutAction")}</button></div>`
-      : att.status === "break"
-        ? `<button type="button" onclick="setShiftAction('start_work')" class="w-full py-3 rounded-2xl bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-xs">إنهاء البريك</button>`
-        : `<button type="button" onclick="setShiftAction('start_work')" class="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs">${t("clockInAction")}</button>`;
-    return `
-      <div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm space-y-3">
-        <div class="flex items-center justify-between gap-2"><span class="text-xs font-extrabold text-slate-800">${state.profile?.jobTitle || t("onShift")}</span><div class="flex items-center gap-1.5"><button type="button" onclick="openFullShiftCalendarModal('${activeDate.slice(0, 7)}', '${uid}')" class="px-2.5 py-1 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold flex items-center gap-1"><i data-lucide="calendar-days" class="w-3.5 h-3.5"></i><span>${t("calendarLabel")}</span></button><span class="text-[11px] font-bold px-2.5 py-0.5 rounded-full ${att.status === "working" ? "bg-emerald-50 text-emerald-700" : att.status === "break" ? "bg-amber-50 text-amber-700" : "bg-slate-100 text-slate-600"}">${att.status === "working" ? t("onShift") : att.status === "break" ? t("onBreak") : t("offShift")}</span></div></div>
-        ${punct.status !== "none" ? `<div class="px-3 py-1.5 rounded-xl text-[11px] font-bold ${punct.status === "late" ? "bg-rose-50 text-rose-700" : "bg-emerald-50 text-emerald-700"}">${t("shiftLabel")} ${state.profile.shiftStart || "09:00"}: ${punct.label}</div>` : ""}
-        <div class="text-center py-3 rounded-2xl bg-slate-50 border border-slate-100 space-y-1">
-          <div id="shift-timer-mode" class="text-[10px] font-bold text-slate-500">${timerSnap.mode}</div>
-          <div id="shift-live-timer" class="text-3xl font-extrabold font-mono ${att.status === "break" ? "text-amber-600" : "text-slate-900"}" dir="ltr">${timerSnap.text}</div>
-          <div class="grid grid-cols-3 gap-1.5 px-2 pt-2 text-[10px] font-mono"><div class="p-1.5 rounded-xl bg-white border border-slate-200"><span class="text-slate-400 block">${t("grossLabel")}</span><b>${formatHM(daySum.grossWorkedSec)}</b></div><div class="p-1.5 rounded-xl bg-amber-50 border border-amber-200"><span class="text-amber-700 block">${t("breaksLabel")}</span><b>${formatHM(daySum.breakSec)}</b></div><div class="p-1.5 rounded-xl bg-emerald-50 border border-emerald-200"><span class="text-emerald-700 block">${t("totalLabel")}</span><b>${formatHM(daySum.netWorkedSec)}</b></div></div>
-          <div class="text-[11px] text-slate-400 pt-1">${t("firstInLabel")}: ${formatTimeAMPM(daySum.firstIn, storeTz)} • ${t("lastOutLabel")}: ${formatTimeAMPM(daySum.lastOut, storeTz)}</div>
-        </div>
-        ${shiftButtonsHtml}
-      </div>
-
-      <div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm space-y-3">
-        <div class="flex items-center justify-between gap-2">
-          <h3 class="text-xs font-extrabold text-slate-800">${t("timeEntriesTitle")} (${list.length})</h3>
-          <button type="button" onclick="openShiftDateModal('${activeDate}')" class="text-[11px] font-bold text-indigo-600 hover:underline">${t("summaryForDate", { date: activeDate })}</button>
-        </div>
-        <div id="last-7-days-strip" onscroll="window.__setShiftStrip(this.scrollLeft, 900)" ontouchstart="window.__setShiftStrip(this.scrollLeft, 1500)" ontouchend="window.__setShiftStrip(this.scrollLeft, 900)" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
-          ${lastWeekKeys.map(dk => { const isSelected = dk === activeDate, dSum = computeDaySummary(getEffectiveEntriesForDate(att, dk, storeTz), dk, storeTz); return `<button type="button" onclick="window.__setShiftStrip(document.getElementById('last-7-days-strip')?.scrollLeft || 0, 0); selectShiftDate('${dk}');" class="px-3 py-2 rounded-2xl text-start shrink-0 border transition min-w-[84px] ${isSelected ? "bg-indigo-600 text-white border-indigo-600" : "bg-slate-50 text-slate-700 border-slate-200 hover:border-indigo-300"}"><span class="block text-[10px] font-mono font-bold ${isSelected ? "text-indigo-100" : "text-slate-500"}">${dk === todayKey ? t("todayLabel") : dk.slice(5)}</span><span class="block text-[11px] font-mono font-extrabold mt-0.5 ${isSelected ? "text-white" : dSum.netWorkedSec > 0 ? "text-emerald-700" : "text-slate-400"}">${dSum.netWorkedSec > 0 ? formatHM(dSum.netWorkedSec) : "—"}</span></button>`; }).join("")}
-        </div>
-        ${visibleList.length === 0 ? `<p class="text-xs text-slate-400 text-center py-3">${t("noData")}</p>` : `<div class="space-y-2">${visibleList.map(e => `<div class="w-full p-3 rounded-2xl bg-slate-50 border border-slate-100 flex items-center justify-between text-start"><div><b class="text-xs font-mono text-slate-900">${formatTimeAMPM(e.ts, storeTz)}</b><span class="ms-2 px-2 py-0.5 rounded-full text-[10px] font-bold bg-white border border-slate-200 text-slate-700">${e.type.toUpperCase()}${e.earlyLeave ? " • " + t("earlyLeaveTag") : ""}</span><p class="text-[11px] text-slate-500 mt-0.5">${e.location || ""} ${e.note ? "• " + e.note : ""}</p></div></div>`).join("")}</div>`}
-        ${hasMoreEntries ? `<button type="button" onclick="toggleShiftEntriesExpand()" aria-label="${showAllEntries ? "إخفاء" : "عرض الكل"}" class="w-full py-1.5 rounded-2xl bg-slate-50 hover:bg-slate-100 border border-slate-200/80 text-slate-600 flex items-center justify-center gap-1.5 text-[11px] font-bold transition"><i data-lucide="${showAllEntries ? "chevron-up" : "chevron-down"}" class="w-4 h-4"></i><span>${showAllEntries ? "إخفاء" : `عرض الكل (${list.length - 2})`}</span></button>` : ""}
-      </div>
-    `;
-  }
-
-  function renderEmployeeLeavesTab() {
-    const uid = state.profile?.uid; if (!uid || isStoreOwner()) return "";
-    return `
-      <div class="space-y-3">
-        <div id="employee-leave-host">${renderEmployeeLeaveCard(state.profile)}</div>
-      </div>
-    `;
-  }
-
-  // تجميع الحركات إلى دوامات
-  function groupShifts(att = {}) {
-    const all = Object.entries(att.entries || {}).map(([id, v]) => ({ ...v, id, ts: Number(v.ts || 0) })).filter(e => e.ts > 0).sort((a, b) => a.ts - b.ts);
-    const shifts = [], extras = [];
-    let s = null, br = null;
-    for (const e of all) {
-      if (!s) { if (e.type === "in") shifts.push(s = { in: e, out: null, breaks: [] }); else extras.push(e); continue; }
-      if (e.type === "out") { s.out = e; s = br = null; }
-      else if (e.type === "break" && !br) s.breaks.push(br = { start: e, end: null });
-      else if (e.type === "in" && br) { br.end = e; br = null; }
-      else extras.push(e);
-    }
-    return { shifts, extras };
-  }
-
-  const dayLabel = key => new Intl.DateTimeFormat(isAr() ? "ar-JO-u-nu-latn" : "en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }).format(new Date(`${key}T12:00:00Z`));
-  function renderTimesheetsBoardOwner() {
-    const storeTz = tz();
-    const todayKey = getDateKeyFromTs(Date.now(), storeTz);
-    const activeDate = state.selectedShiftDate || todayKey, weekDays = getWeekDaysForDate(activeDate);
-    const q = (state.timesheetSearch || "").trim().toLowerCase(), monthKey = state.timesheetMonth || activeDate.slice(0, 7);
-    const scopedMembers = getScopedMembers();
-    const members = scopedMembers.filter(m => !q || (m.name || "").toLowerCase().includes(q) || (m.jobTitle || "").toLowerCase().includes(q));
-    const rowsHtml = members.map(m => {
-      const att = state.attendance[m.uid] || {}, grouped = groupEntriesByDate(att, storeTz);
-      let sum, subLine = t("didNotClockIn"), punctBadge = "", isEmpty = false, isOngoing = false;
-      if (state.timesheetViewMode === "monthly") {
-        const monthKeys = Object.keys(grouped).filter(dk => dk.startsWith(monthKey));
-        const days = monthKeys.map(dk => computeDaySummary(getEffectiveEntriesForDate(att, dk, storeTz), dk, storeTz));
-        sum = { netWorkedSec: days.reduce((n, d) => n + d.netWorkedSec, 0), breakSec: days.reduce((n, d) => n + d.breakSec, 0), grossWorkedSec: 0 };
-        subLine = "";
-        isEmpty = !sum.netWorkedSec;
-      } else {
-        const dayEntries = getEffectiveEntriesForDate(att, activeDate, storeTz);
-        const realEntries = dayEntries.filter(e => !e.synthetic);
-        sum = computeDaySummary(dayEntries, activeDate, storeTz);
-        if (realEntries.length > 0 || dayEntries.length > 0) {
-          const ongoing = t("ongoingLabel");
-          const { start, end } = getDayStartEndMs(activeDate, storeTz);
-          const touching = groupShifts(att).shifts.filter(s => s.in.ts <= end && (s.out?.ts ?? Date.now()) >= start);
-          const inTs = touching[0]?.in.ts ?? sum.firstIn, last = touching[touching.length - 1];
-          const outTs = last ? last.out?.ts : sum.lastOut;
-          isOngoing = !outTs;
-          const startKey = inTs ? getDateKeyFromTs(inTs, storeTz) : activeDate;
-          const prefix = startKey !== activeDate ? `${Number(startKey.slice(8))}/${Number(startKey.slice(5, 7))} ` : "";
-          subLine = `<span dir="ltr">${prefix}${formatTime24(inTs, storeTz)} - ${outTs ? formatTime24(outTs, storeTz) : ongoing}</span>`;
-          const p = evaluatePunctuality(m, sum.firstIn, activeDate, t, storeTz);
-          if (p.status === "late") punctBadge = `<span class="ms-1.5 px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[9px] font-bold">${p.label}</span>`;
-          else if (p.status === "early") punctBadge = `<span class="ms-1.5 px-1.5 py-0.5 rounded-full bg-sky-100 text-sky-700 text-[9px] font-bold">${p.label}</span>`;
-        } else {
-          isEmpty = true;
-        }
-      }
-      const safeName = (m.name || "").replace(/'/g, "\\'");
-      const subColor = isEmpty ? "text-slate-400" : isOngoing ? "text-emerald-600 font-bold" : "text-slate-500";
-      const hm = `${Math.floor(sum.netWorkedSec / 3600)}:${String(Math.floor(sum.netWorkedSec / 60) % 60).padStart(2, "0")}`;
-      return `<button type="button" onclick="${state.timesheetViewMode === "monthly" ? `openFullShiftCalendarModal('${monthKey}', '${m.uid}')` : `openTimesheetModal('${m.uid}', '${safeName}')`}" class="w-full py-3.5 px-1 flex items-center gap-3 text-start border-b border-slate-100 last:border-b-0"><div class="w-12 h-12 rounded-full bg-slate-100 text-slate-400 font-bold text-base flex items-center justify-center shrink-0">${(m.name || "?").trim().charAt(0).toUpperCase()}</div><div class="flex-1 min-w-0"><p class="text-sm font-bold text-slate-900 truncate">${m.name}${punctBadge}</p>${subLine ? `<p class="text-xs ${subColor} truncate mt-0.5">${subLine}</p>` : ""}</div><span class="text-xs font-mono text-slate-500 shrink-0" dir="ltr">${sum.netWorkedSec > 0 ? hm : ""}</span><i data-lucide="${isAr() ? "chevron-left" : "chevron-right"}" class="w-4 h-4 text-slate-300 shrink-0"></i></button>`;
-    }).join("");
-    return `<div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm space-y-3"><div class="flex items-center justify-between gap-2"><div><h3 class="text-base font-extrabold text-slate-900">${t("navTimesheets")}</h3>${state.timesheetViewMode === "daily" ? `<input type="month" value="${monthKey}" onchange="setTimesheetMonth(this.value)" class="mt-0.5 text-xs font-bold text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1 font-mono" dir="ltr" />` : ""}</div><div class="flex items-center gap-1.5"><button type="button" onclick="openFullShiftCalendarModal('${monthKey}', null)" class="px-2.5 py-2 rounded-2xl bg-slate-900 text-white hover:bg-slate-800 text-xs font-bold flex items-center gap-1"><i data-lucide="calendar-days" class="w-4 h-4"></i><span>${t("calendarLabel")}</span></button>${can("canViewPayroll") ? `<button type="button" onclick="openExportPayrollModal()" class="p-2.5 rounded-2xl bg-slate-100 text-slate-700 hover:bg-slate-200" title="CSV"><i data-lucide="download" class="w-4 h-4"></i></button>` : ""}</div></div><div class="grid grid-cols-2 rounded-xl border border-amber-500/70 overflow-hidden text-xs font-extrabold"><button type="button" onclick="setTimesheetViewMode('daily')" class="py-2 ${state.timesheetViewMode === "daily" ? "bg-amber-50/80 text-amber-700" : "bg-white text-slate-500"}">${t("dailyView")}</button><button type="button" onclick="setTimesheetViewMode('monthly')" class="py-2 border-s border-amber-500/70 ${state.timesheetViewMode === "monthly" ? "bg-amber-50/80 text-amber-700" : "bg-white text-slate-500"}">${t("monthlyView")}</button></div>${state.timesheetViewMode === "daily" ? `<div class="flex items-center justify-between" dir="ltr"><button type="button" onclick="shiftTimesheetWeek(-1)" class="px-4 py-2" aria-label="prev-week"><i data-lucide="chevron-left" class="w-5 h-5"></i></button><b class="text-xs text-slate-700">${dayLabel(weekDays[0].key)} – ${dayLabel(weekDays[6].key)}</b><button type="button" onclick="shiftTimesheetWeek(1)" class="px-4 py-2 ${weekDays[6].key >= todayKey ? "opacity-20" : ""}" ${weekDays[6].key >= todayKey ? "disabled" : ""} aria-label="next-week"><i data-lucide="chevron-right" class="w-5 h-5"></i></button></div><div id="week-strip" class="grid grid-cols-7 gap-1 text-center pt-1" dir="ltr" style="touch-action:pan-y" ontouchstart="this.dataset.x=event.touches[0].clientX" ontouchend="const d=event.changedTouches[0].clientX-this.dataset.x; if(Math.abs(d)>50) shiftTimesheetWeek(d>0?-1:1)">${weekDays.map(d => { const selected = d.key === activeDate; return `<button type="button" onclick="selectShiftDate('${d.key}')" class="py-1.5 px-0.5 rounded-2xl flex flex-col items-center gap-0.5 transition ${selected ? "bg-slate-800 text-white" : "hover:bg-slate-100 text-slate-700"}"><span class="text-[10px] font-bold ${selected ? "text-slate-300" : "text-slate-400"}">${d.label}</span><span class="text-sm font-extrabold">${d.dayNum}</span></button>`; }).join("")}</div>` : `<div class="flex items-center justify-between" dir="ltr"><button type="button" onclick="shiftTimesheetMonth(-1)" class="p-3" aria-label="prev-month"><i data-lucide="chevron-left" class="w-5 h-5"></i></button><b class="text-sm text-slate-900">${new Intl.DateTimeFormat(isAr() ? "ar-JO-u-nu-latn" : "en-GB", { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(`${monthKey}-15T12:00:00Z`))}</b><button type="button" onclick="shiftTimesheetMonth(1)" class="p-3" aria-label="next-month"><i data-lucide="chevron-right" class="w-5 h-5"></i></button></div>`}<input type="text" id="timesheet-search" value="${state.timesheetSearch}" oninput="setTimesheetSearch(this.value)" placeholder="${t("searchMemberPlaceholder")}" class="w-full px-3.5 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs" /><div class="divide-y divide-slate-100">${rowsHtml || `<p class="text-xs text-slate-400 text-center py-6">${t("noData")}</p>`}</div></div>`;
-  }
-
-  function renderTimesheetsTabOwner() {
-    return renderTimesheetsBoardOwner();
-  }
-
-  function registerWindowHandlers() {
-    // المغادرة المبكرة المقبولة: نسجّل الخروج بوقت المغادرة المطلوب.
-    // المدير بيقدر يسجّلها بأي وقت، والموظف خلال ربع ساعة من وقتها (قواعد القاعدة).
-    // طلبات انقبلت بالنسخة القديمة خصمت من السنوي حتى لو خالص: نعيد توزيعها مرة وحدة
-    async function splitOldApproval(reqId) {
-      const base = `commercial_stores/${state.storeId}`;
-      const r = (await withTimeout(get(ref(db, `${base}/leaveRequests/${reqId}`)))).val();
-      if (!r || r.status !== "approved" || r.salaryDays !== undefined) return r;
-      const member = state.members?.[r.uid]; if (!member) return null;
-      const lc = member.leaveConfig || {}, days = Number(r.deductedDays || 0), round = n => Number(n.toFixed(2));
-      const annualBefore = round(Math.max(0, Number(lc.annualUsed ?? lc.yearlyUsed ?? 0) - days));
-      const info = getLeaveInfo({ ...member, leaveConfig: { ...lc, annualUsed: annualBefore } }, state.meta || {});
-      const covered = round(Math.min(days, info.remaining)), salaryDays = round(days - covered);
-      const leaveConfig = { ...lc, annualUsed: round(annualBefore + (info.mode === "annual" ? covered : 0)) };
-      if (info.mode === "monthly") leaveConfig.monthlyUsed = round(Number(lc.monthlyUsed || 0) + covered);
-      const changes = { [`members/${r.uid}/leaveConfig`]: leaveConfig, [`leaveRequests/${reqId}/salaryDays`]: salaryDays, [`leaveRequests/${reqId}/deductedDays`]: covered };
-      const entry = state.attendance?.[r.uid]?.entries?.[`el_${reqId}`];
-      if (entry) changes[`attendance/${r.uid}/entries/el_${reqId}/salaryDays`] = salaryDays;
-      await withTimeout(update(ref(db, base), changes));
-      member.leaveConfig = leaveConfig;
-      if (entry) entry.salaryDays = salaryDays;
-      Object.assign(state.leaveRequests[reqId], { salaryDays, deductedDays: covered });
-      renderApp();
-      return { ...r, salaryDays, deductedDays: covered };
-    }
-    const earlyLeaveOf = (uid, day) => Object.values(state.leaveRequests || {}).find(r => r.uid === uid && r.type === "early_leave" && r.status === "approved" && r.exitDate === day);
-    let applyingEarlyLeaves = false;
-    window.applyEarlyLeaves = async function() {
-      const me = state.profile?.uid;
-      if (applyingEarlyLeaves || !me || !state.storeId || navigator.onLine === false) return;
-      applyingEarlyLeaves = true;
-      try {
-        const storeTz = tz(), now = Date.now(), recent = [getDateKeyFromTs(now, storeTz), getDateKeyFromTs(now - 86400000, storeTz)];
-        for (let [reqId, r] of Object.entries(state.leaveRequests || {})) {
-          if (r.type !== "early_leave" || r.status !== "approved" || !recent.includes(r.exitDate)) continue;
-          if (r.salaryDays === undefined && isStoreOwner()) r = (await splitOldApproval(reqId)) || r;
-          const exitTs = new Date(`${r.exitDate}T${r.requestedExitTime}`).getTime();
-          if (!(exitTs <= now)) continue;
-          const self = r.uid === me;
-          const manager = can("canEditAttendance") && (self || isMemberInMyBranch(state.members?.[r.uid]));
-          if (!manager && !(self && now - exitTs < 14 * 60000)) continue;
-          const id = `el_${reqId}`, mark = `h_el_${reqId}`;
-          const isOpen = att => {
-            const last = Object.values(att?.entries || {}).sort((a, b) => Number(a.ts) - Number(b.ts)).pop();
-            return Boolean(last) && !att.history?.[mark] && last.type !== "out" && Number(last.ts) <= exitTs;
-          };
-          if (!isOpen(state.attendance?.[r.uid])) continue;
-          const path = `commercial_stores/${state.storeId}/attendance/${r.uid}`;
-          const fresh = (await withTimeout(get(ref(db, path)))).val() || {};
-          if (!isOpen(fresh)) continue;
-          const entry = { id, type: "out", ts: exitTs, location: state.meta?.storeName || "", note: "early_leave", earlyLeave: true, salaryDays: Number(r.salaryDays || 0) };
-          const sum = computeTimesheetSummary({ entries: { ...fresh.entries, [id]: entry } });
-          await withTimeout(update(ref(db, path), {
-            [`entries/${id}`]: entry, [`history/${mark}`]: { action: "early_leave", ts: exitTs },
-            status: sum.status, totalSeconds: sum.netWorkedSec, totalMinutes: Math.floor(sum.netWorkedSec / 60), grossSeconds: sum.grossWorkedSec, breakSeconds: sum.breakSec,
-            checkInTime: sum.firstIn || null, checkOutTime: sum.lastOut || null, lastCheckIn: null, currentBreakStart: null, updatedAt: now, cycleResetAt: now, breakCycleResetAt: null
-          }));
-          showToast(isAr() ? `تم تسجيل خروج ${r.memberName || ""} (مغادرة مبكرة ${r.requestedExitTime})` : `Clocked out ${r.memberName || ""} (early leave ${r.requestedExitTime})`, "success");
-        }
-      } catch (err) { console.warn("applyEarlyLeaves", err); }
-      finally { applyingEarlyLeaves = false; }
-    };
-    setInterval(() => window.applyEarlyLeaves(), 15000);
-    document.addEventListener("visibilitychange", () => { if (!document.hidden) setTimeout(() => window.applyEarlyLeaves(), 3000); });
-    window.toggleShiftEntriesExpand = function() {
-      state.shiftEntriesExpanded = !state.shiftEntriesExpanded;
-      renderApp();
-    };
-    let applyingLate = false;
-    // المالك بس هو اللي بيسجّل الخصومات على الأرصدة
-    window.applyLateLedger = async function() {
-      if (applyingLate || !isStoreOwner() || !state.storeId || !navigator.onLine) return;
-      applyingLate = true;
-      try {
-        for (const member of Object.values(state.members || {})) {
-          const att = state.attendance?.[member.uid];
-          if (!att || member.role === "owner") continue;
-          const plan = planLateLedger(member, att, state.meta || {}, tz());
-          if (!Object.keys(plan.changes).length) continue;
-          const updates = {};
-          Object.entries(plan.changes).forEach(([day, rec]) => { updates[`attendance/${member.uid}/lateLedger/${day}`] = rec; });
-          const oldLc = member.leaveConfig || {};
-          ["annualUsed", "monthlyUsed", "yearlyCarriedOver", "monthlyCarriedOver"].forEach(k => {
-            if (plan.leaveConfig[k] !== undefined && plan.leaveConfig[k] !== oldLc[k]) updates[`members/${member.uid}/leaveConfig/${k}`] = plan.leaveConfig[k];
-          });
-          await withTimeout(update(ref(db, `commercial_stores/${state.storeId}`), updates));
-          att.lateLedger = plan.ledger;
-          member.leaveConfig = plan.leaveConfig;
-        }
-      } catch (err) { console.warn("applyLateLedger", err); } finally { applyingLate = false; }
-    };
-    setInterval(() => window.applyLateLedger(), 15000);
-    document.addEventListener("visibilitychange", () => { if (!document.hidden) setTimeout(() => window.applyLateLedger(), 3000); });
-
-    window.openLateModal = function() {
-      if (!canManageStorePolicy()) return showToast(t("noPermission"), "error");
-      const ar = isAr(), cfg = state.meta?.lateDeduction || {};
-      const box = "p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5", field = "w-full p-2.5 rounded-lg border border-slate-300 bg-white font-bold";
-      const select = (id, label, value, options, extra = "") => `<label class="block ${box}" ${extra}><span class="block font-bold">${label}</span><select id="${id}" onchange="syncLateForm()" class="${field}">${options.map(([v, text]) => `<option value="${v}" ${String(value) === String(v) ? "selected" : ""}>${text}</option>`).join("")}</select></label>`;
-      openModal(ar ? "خصم التأخير" : "Late deduction", `<form onsubmit="saveLateDeduction(event)" class="space-y-3 text-xs">
-        <label class="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200 font-bold"><span>${ar ? "تشغيل خصم التأخير" : "Enable late deduction"}</span><input type="checkbox" id="late-enabled" ${cfg.enabled ? "checked" : ""} class="w-5 h-5 accent-indigo-600" /></label>
-        <label class="block ${box}"><span class="block font-bold">${ar ? "مدة السماح (دقيقة)" : "Grace period (minutes)"}</span><input type="number" id="late-grace" min="0" max="180" inputmode="numeric" value="${cfg.graceMinutes ?? 10}" class="${field}" /></label>
-        ${select("late-source", ar ? "من وين ينخصم" : "Deduct from", cfg.source || "salary", [["salary", ar ? "الراتب" : "Salary"], ["annual", ar ? "الإجازة السنوية" : "Annual leave"], ["monthly", ar ? "الإجازة الشهرية" : "Monthly leave"], ["balance", ar ? "رصيد الموظف (حسب نوعه)" : "Employee's own leave type"]])}
-        ${select("late-fallback", ar ? "إذا خلص الرصيد" : "When balance runs out", cfg.fallback || "salary", [["salary", ar ? "الباقي من الراتب" : "Take the rest from salary"], ["none", ar ? "ما ينخصم إشي" : "No deduction"]], 'data-late="leave"')}
-        ${select("late-method", ar ? "كيف تنحسب المدة" : "How much", cfg.method || "actual", [["actual", ar ? "دقايق التأخير بالزبط" : "Exact minutes late"], ["round", ar ? "تقريب لأعلى" : "Round up"], ["fixed", ar ? "قيمة ثابتة لكل مرة" : "Fixed per lateness"]])}
-        ${select("late-round", ar ? "التقريب لأقرب" : "Round up to", cfg.roundMinutes || 30, [[15, ar ? "ربع ساعة" : "15 min"], [30, ar ? "نص ساعة" : "30 min"], [60, ar ? "ساعة" : "1 hour"]], 'data-late="round"')}
-        ${select("late-fixed", ar ? "كل تأخير بيساوي" : "Each lateness counts as", cfg.fixedDays || 0.25, [[0.25, ar ? "ربع يوم" : "Quarter day"], [0.5, ar ? "نص يوم" : "Half day"], [1, ar ? "يوم كامل" : "Full day"]], 'data-late="fixed"')}
-        ${select("late-multiplier", ar ? "مضاعفة الخصم" : "Multiplier", cfg.multiplier || 1, [[1, ar ? "بدون مضاعفة" : "None"], [1.5, "×1.5"], [2, "×2"]])}
-        <label class="block ${box}"><span class="block font-bold">${ar ? "مرات تأخير مسموحة بالشهر بدون خصم" : "Free late arrivals per month"}</span><input type="number" id="late-free" min="0" max="31" inputmode="numeric" value="${cfg.freePerMonth || 0}" class="${field}" /></label>
-        <ul class="p-3 rounded-xl bg-amber-50 text-amber-900 space-y-1.5 leading-relaxed"><li>• ${ar ? "إذا تعدّى السماح بتنحسب الدقايق من بداية الدوام" : "Past the grace period, minutes count from shift start"}</li><li>• ${ar ? "الخصم بيتسجّل مرة وحدة، وتغيير الإعدادات ما بيغيّر الأيام المسجّلة" : "Each day is recorded once; later setting changes do not alter it"}</li><li>• ${ar ? "صاحب الأجر بالساعة ما عليه خصم إضافي" : "Hourly employees get no extra deduction"}</li><li>• ${ar ? "بينحسب من يوم التفعيل وطالع" : "Applies from the day you turn it on"}${cfg.enabled && cfg.since ? ` (<span dir="ltr">${cfg.since}</span>)` : ""}</li></ul>
-        <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-extrabold text-sm">${t("saveBtn")}</button></form>`);
-      window.syncLateForm();
-    };
-    window.syncLateForm = function() {
-      const val = id => document.getElementById(id)?.value;
-      const show = { leave: val("late-source") !== "salary", round: val("late-method") === "round", fixed: val("late-method") === "fixed" };
-      document.querySelectorAll("[data-late]").forEach(el => el.classList.toggle("hidden", !show[el.dataset.late]));
-    };
-    window.saveLateDeduction = async function(e) {
-      e.preventDefault(); if (!canManageStorePolicy()) return showToast(t("noPermission"), "error");
-      const val = id => document.getElementById(id)?.value, clamp = (n, max, d) => Number.isFinite(n) ? Math.min(max, Math.max(0, Math.round(n))) : d;
-      const enabled = Boolean(document.getElementById("late-enabled")?.checked), old = state.meta?.lateDeduction || {};
-      const lateDeduction = {
-        enabled, since: enabled ? (old.enabled && old.since ? old.since : getDateKeyFromTs(Date.now(), tz())) : null,
-        graceMinutes: clamp(parseFloat(val("late-grace")), 180, 10), freePerMonth: clamp(parseFloat(val("late-free")), 31, 0),
-        source: val("late-source"), fallback: val("late-fallback"), method: val("late-method"),
-        roundMinutes: Number(val("late-round")), fixedDays: Number(val("late-fixed")), multiplier: Number(val("late-multiplier"))
-      };
-      setLoading(true);
-      try {
-        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { lateDeduction, updatedAt: Date.now() }));
-        state.meta = { ...(state.meta || {}), lateDeduction };
-        setActiveLatePolicy(lateDeduction);
-        try { await writeAuditLog("late_policy_update", state.storeId, enabled ? lateDeduction.source : "off"); } catch (_) {}
-        closeModal(); renderApp();
-        showToast(t("savedToast"), "success");
-        await window.applyLateLedger();
-      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
-    };
-    window.toggleLateForgive = async function(uid, memberName, entryId, forgive) {
-      if (!can("canEditAttendance") || (uid !== state.profile?.uid && !isMemberInMyBranch(state.members?.[uid]))) return showToast(t("noPermission"), "error");
-      const entry = state.attendance?.[uid]?.entries?.[entryId]; if (!entry) return;
-      setLoading(true);
-      try {
-        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/attendance/${uid}/entries/${entryId}`), { lateForgiven: forgive }));
-        entry.lateForgiven = forgive;
-        await window.applyLateLedger();
-        try { await writeAuditLog(forgive ? "late_forgiven" : "late_restored", memberName || uid, entryId); } catch (_) {}
-        showToast(t("savedToast"), "success"); renderApp(); window.openTimesheetModal(uid, memberName);
-      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
-    };
-    window.openGeoFenceModal = function() {
-      if (!canManageStorePolicy()) return showToast(t("noPermission"), "error");
-      const geo = state.meta?.geoFence || {};
-      openModal(t("geoTitle"), `<form onsubmit="saveGeoFenceSettings(event)" class="space-y-3 text-xs"><label class="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200 font-bold"><span>${t("geoEnableLabel")}</span><input type="checkbox" id="geo-enabled" ${geo.enabled ? "checked" : ""} class="w-4 h-4 accent-indigo-600" /></label><div class="grid grid-cols-2 gap-2.5"><div><label class="block font-bold mb-1">Latitude</label><input type="number" step="any" id="geo-lat" value="${geo.lat ?? ""}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div><label class="block font-bold mb-1">Longitude</label><input type="number" step="any" id="geo-lng" value="${geo.lng ?? ""}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div></div><div><label class="block font-bold mb-1">${t("geoRadiusLabel")}</label><input type="number" min="10" max="2000" id="geo-radius" value="${geo.radiusMeters ?? 100}" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><button type="button" onclick="fillCurrentLocationToGeoModal()" class="w-full py-2.5 rounded-xl bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-bold">${t("geoCaptureBtn")}</button><button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm">${t("saveBtn")}</button></form>`);
-    };
-    window.fillCurrentLocationToGeoModal = function() {
-      if (!canManageStorePolicy()) return showToast(t("noPermission"), "error");
-      if (!navigator.geolocation) return showToast("GPS not supported", "error");
-      navigator.geolocation.getCurrentPosition(pos => { document.getElementById("geo-lat").value = pos.coords.latitude.toFixed(6); document.getElementById("geo-lng").value = pos.coords.longitude.toFixed(6); showToast(t("geoCapturedToast"), "success"); }, () => showToast("GPS error", "error"), { enableHighAccuracy: true, timeout: 10000 });
-    };
-    window.saveGeoFenceSettings = async function(e) {
-      e.preventDefault(); if (!canManageStorePolicy()) return showToast(t("noPermission"), "error");
-      const geoFence = { enabled: Boolean(document.getElementById("geo-enabled")?.checked), lat: Number(document.getElementById("geo-lat")?.value), lng: Number(document.getElementById("geo-lng")?.value), radiusMeters: Math.max(10, Number(document.getElementById("geo-radius")?.value || 100)) };
-      setLoading(true);
-      try {
-        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { geoFence, updatedAt: Date.now() }));
-        state.meta = { ...(state.meta || {}), geoFence };
-        try { await writeAuditLog("geofence_update", state.storeId, geoFence.enabled ? `${geoFence.radiusMeters}m` : "off"); } catch (_) {}
-        closeModal(); renderApp();
-        showToast(t("savedToast"), "success");
-      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
-    };
-    window.openEarlyLeaveModal = function() {
-      if (typeof window.openEarlyLeaveRequestModal === "function") {
-        window.openEarlyLeaveRequestModal();
-      }
-    };
-    window.submitEarlyLeave = async function(e) {
-      e.preventDefault();
-      const uid = state.profile?.uid, storeId = state.storeId;
-      if (!uid || !storeId || isStoreOwner()) return;
-      const storeTz = tz();
-      const reason = (document.getElementById("early-leave-reason")?.value || "").trim() || t("earlyLeaveTitle");
-      const now = Date.now(), todayKey = getDateKeyFromTs(now, storeTz);
-      const userAtt = state.attendance?.[uid] || {};
-      setLoading(true);
-      try {
-        const entryId = `e_${now}_${Math.random().toString(36).slice(2, 6)}`;
-        const entries = { ...(userAtt.entries || {}) };
-        entries[entryId] = { id: entryId, type: "out", ts: now, source: "iPhone", location: state.meta?.storeName || "", earlyLeave: true, note: reason };
-        const history = { ...(userAtt.history || {}), [`h_${now}`]: { action: "early_leave", ts: now } };
-        state.selectedShiftDate = todayKey;
-
-        await recomputeAndSaveAttendance(uid, entries, { history, cycleResetAt: now, breakCycleResetAt: null });
-
-        renderApp();
-        try { await writeAuditLog("early_leave", state.profile?.name || uid, reason); } catch (_) {}
-        closeModal();
-        showToast(t("savedToast"), "success");
-      } catch (err) {
-        showToast(formatErr(err), "error");
-      } finally {
-        setLoading(false);
-      }
-    };
-    window.setShiftAction = async function(action) {
-      const uid = state.profile?.uid; if (!uid || isStoreOwner()) return;
-      const storeTz = tz();
-      if (action === "start_work" && isExpired(state.meta) && (state.branches?.[state.profile.branchId] || (state.meta.freeSeats && !Object.values(state.meta.freeSeats).includes(uid)))) {
-        // اللي على البريك بقدر يكمل ورديته
-        const last = Object.values(state.attendance[uid]?.entries || {}).sort((a, b) => a.ts - b.ts).pop()?.type;
-        if (last !== "break") return showToast(state.lang === "ar" ? "اشتراك المتجر منتهي. راجع صاحب المتجر" : "The store subscription has expired. Ask the store owner", "error");
-      }
-      if (action === "start_work") {
-        const geo = state.meta?.geoFence;
-        if (geo?.enabled && typeof geo.lat === "number" && typeof geo.lng === "number") {
-          setLoading(true);
-          try { const coords = await getCurrentCoords(); const dist = distanceMeters(coords.latitude, coords.longitude, geo.lat, geo.lng); if (dist > Number(geo.radiusMeters || 100)) { setLoading(false); return showToast(`${Math.round(dist)}m / ${geo.radiusMeters}m`, "error"); } } catch (err) { setLoading(false); return showToast(formatErr(err), "error"); }
-        }
-      }
-      const now = Date.now(), current = state.attendance[uid] || {}, entries = { ...(current.entries || {}) };
-      const typeMap = { start_work: "in", start_break: "break", end_work: "out" }, id = `e_${now}_${Math.random().toString(36).slice(2, 6)}`;
-      entries[id] = { id, type: typeMap[action] || "in", ts: now, source: "iPhone", location: state.meta?.storeName || "", note: action };
-      const history = { ...(current.history || {}), [`h_${now}`]: { action, ts: now } };
-      const cycleResetAt = (action === "end_work" || action === "start_work") ? now : (current.cycleResetAt || null);
-      const breakCycleResetAt = action === "start_break" ? now : null;
-      const todayKey = getDateKeyFromTs(now, storeTz); state.selectedShiftDate = todayKey;
-      setLoading(false);
-      try {
-        const saving = recomputeAndSaveAttendance(uid, entries, { history, cycleResetAt, breakCycleResetAt });
-        saving.catch(err => showToast(formatErr(err), "error"));
-        renderApp();
-        const lastType = Object.values(current.entries || {}).sort((a, b) => a.ts - b.ts).pop()?.type;
-        // الرجوع من البريك مش دخول دوام
-        if (action === "start_work" && lastType !== "break") {
-          const punct = evaluatePunctuality(state.profile, now, todayKey, t, storeTz);
-          // التأخير بنحسب على أول دخول باليوم بس
-          const firstToday = !Object.values(current.entries || {}).some(e => e.type === "in" && getDateKeyFromTs(e.ts, storeTz) === todayKey);
-          if (firstToday && punct.status === "late") notify("late", { minutes: punct.diffMin }); else notify("clock_in");
-        } else if (action === "end_work") notify("clock_out");
-        showToast(action === "start_break" ? t("breakStartedToast") : action === "end_work" ? t("shiftEndedToast") : t("shiftStartedToast"), action === "start_break" ? "info" : "success");
-      } catch (err) { showToast(formatErr(err), "error"); }
-    };
-    window.selectShiftDate = function(dateKey, targetUid = null) {
-      const strip = document.getElementById("last-7-days-strip"); if (strip) setShiftStripScrollLeft(strip.scrollLeft);
-      state.selectedShiftDate = dateKey; state.timesheetMonth = dateKey.slice(0, 7);
-      if (targetUid) { const safeName = (state.members?.[targetUid]?.name || "").replace(/'/g, "\\'"); renderApp(); window.openTimesheetModal(targetUid, safeName); return; }
-      renderApp();
-    };
-    window.openTimesheetFromCalendar = function(dateKey, uid, memberName = "") {
-      state.selectedShiftDate = dateKey;
-      state.timesheetMonth = dateKey.slice(0, 7);
-      lastCalendarContext = {
-        monthKey: dateKey.slice(0, 7),
-        uid: uid || null,
-        fromPayroll: Boolean(lastPayrollModalContext && lastPayrollModalContext.uid === uid),
-      };
-      window.openTimesheetModal(uid, memberName);
-    };
-    window.openFullShiftCalendarModal = function(monthKey = null, targetUid = null) {
-      const uid = targetUid || (isStoreOwner() ? null : state.profile?.uid), isTeamMode = !uid && can("canViewTimesheets");
-      if (!uid && !isTeamMode) return;
-      const scopedMembers = getScopedMembers();
-      if (uid && uid !== state.profile?.uid && state.members?.[uid]?.role !== "owner" && !isMemberInMyBranch(state.members?.[uid])) {
-        return showToast(t("noPermission"), "error");
-      }
-      const storeTz = tz();
-      const now = Date.now(), todayKey = getDateKeyFromTs(now, storeTz), activeMonth = monthKey || state.timesheetMonth || todayKey.slice(0, 7);
-      state.timesheetMonth = activeMonth;
-      const member = uid ? (state.members?.[uid] || state.profile || {}) : null;
-      const safeMemberName = (member?.name || "").replace(/'/g, "\\'");
-      lastCalendarContext = { monthKey: activeMonth, uid: uid || null, fromPayroll: Boolean(lastPayrollModalContext && lastPayrollModalContext.uid === uid) };
-      const cells = getMonthCalendarCells(activeMonth), weekHeaders = ["S", "M", "T", "W", "T", "F", "S"];
-      const offDaysSet = new Set(uid ? getEffectiveOffDays(member, state.meta || {}) : normalizeOffDays(state.meta?.weeklyOffDays));
-      const getDayNetSec = (dk) => uid
-        ? computeDaySummary(getEffectiveEntriesForDate(state.attendance[uid] || {}, dk, storeTz), dk, storeTz).netWorkedSec
-        : scopedMembers.reduce((sum, m) => sum + computeDaySummary(getEffectiveEntriesForDate(state.attendance[m.uid] || {}, dk, storeTz), dk, storeTz).netWorkedSec, 0);
-      const monthTotalSec = cells.filter(Boolean).reduce((acc, cell) => acc + getDayNetSec(cell.key), 0);
-      const staffFilterHtml = can("canViewTimesheets") ? `<select onchange="openFullShiftCalendarModal('${activeMonth}', this.value || null)" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold"><option value="" ${!uid ? "selected" : ""}>${t("allStaffTotal")}</option>${scopedMembers.map(m => `<option value="${m.uid}" ${uid === m.uid ? "selected" : ""}>${m.name}</option>`).join("")}</select>` : "";
-      const backToPayrollBtn = (uid && lastPayrollModalContext && lastPayrollModalContext.uid === uid)
-        ? `<button type="button" onclick="openStaffSalaryCalcModal('${uid}', '${safeMemberName}')" class="px-2.5 py-1.5 rounded-xl bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-[11px] font-extrabold">${isAr() ? "رجوع للراتب" : "Back to Salary"}</button>`
-        : "";
-      openModal(`${t("calendarLabel")} — ${activeMonth}`, `<div class="space-y-3 text-xs">${backToPayrollBtn ? `<div class="flex justify-end">${backToPayrollBtn}</div>` : ""}${staffFilterHtml}<div class="flex items-center justify-between gap-2 bg-slate-50 p-3 rounded-2xl border border-slate-100"><input type="month" value="${activeMonth}" onchange="openFullShiftCalendarModal(this.value, ${uid ? `'${uid}'` : "null"})" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-white font-mono font-bold" dir="ltr" /><div class="text-end font-mono"><span class="text-[10px] text-slate-500 block">${t("monthNetTotal")}</span><b class="text-emerald-700">${formatHM(monthTotalSec)}</b></div></div><div class="grid grid-cols-7 gap-1 text-center text-[10px] font-bold text-slate-400">${weekHeaders.map(h => `<div class="py-1">${h}</div>`).join("")}</div><div class="grid grid-cols-7 gap-1.5">${cells.map(cell => { if (!cell) return `<div class="h-14 rounded-xl bg-slate-50/40"></div>`; const netSec = getDayNetSec(cell.key), hasWork = netSec > 0, isToday = cell.key === todayKey, isSelected = cell.key === state.selectedShiftDate, isOff = offDaysSet.has(parseDateKeyToUtcNoon(cell.key, storeTz).getUTCDay()); return `<button type="button" onclick="closeModal(); selectShiftDate('${cell.key}', ${uid ? `'${uid}'` : "null"});" class="h-14 rounded-xl border p-1 flex flex-col items-center justify-between transition ${isSelected ? "bg-indigo-600 text-white border-indigo-600" : isToday ? "bg-indigo-50 text-indigo-900 border-indigo-300" : hasWork ? "bg-emerald-50/70 text-slate-900 border-emerald-200 hover:border-emerald-400" : isOff ? "bg-amber-50/80 text-amber-800 border-amber-200" : "bg-white text-slate-500 border-slate-100 hover:border-slate-300"}"><span class="text-[11px] font-extrabold font-mono">${cell.day}</span><span class="text-[9px] font-mono font-bold leading-tight ${isSelected ? "text-indigo-100" : hasWork ? "text-emerald-700" : isOff ? "text-amber-700" : "text-slate-300"}">${hasWork ? formatHM(netSec) : (isOff ? t("offDayLabel") : "—")}</span></button>`; }).join("")}</div></div>`);
-    };
-    window.openShiftDateModal = function(dateKey, targetUid = null, memberName = "") {
-      const uid = targetUid || state.profile?.uid; if (!uid) return;
-      if (uid !== state.profile?.uid && state.members?.[uid] && !isMemberInMyBranch(state.members[uid])) {
-        return showToast(t("noPermission"), "error");
-      }
-      const storeTz = tz();
-      const member = state.members?.[uid] || state.profile || {}, displayName = memberName || member.name || "";
-      const dayEntries = getEffectiveEntriesForDate(state.attendance[uid] || {}, dateKey, storeTz);
-      const visibleEntries = dayEntries.filter(e => !e.synthetic);
-      const daySum = computeDaySummary(dayEntries, dateKey, storeTz), punct = evaluatePunctuality(member, daySum.firstIn, dateKey, t, storeTz);
-      openModal(`${dateKey}${displayName ? " — " + displayName : ""}`, `<div class="space-y-3 text-xs">${punct.status !== "none" ? `<div class="p-2.5 rounded-xl ${punct.status === "late" ? "bg-rose-50 text-rose-700 border border-rose-200" : "bg-emerald-50 text-emerald-700 border border-emerald-200"} font-bold">${t("shiftLabel")} (${member.shiftStart || "09:00"}): ${punct.label}</div>` : ""}<div class="grid grid-cols-2 gap-2.5 font-mono"><div class="p-3 rounded-2xl bg-slate-50 border border-slate-100"><span class="text-slate-400 block text-[11px]">${t("firstInLabel")}</span><b>${formatTimeAMPM(daySum.firstIn, storeTz)}</b></div><div class="p-3 rounded-2xl bg-slate-50 border border-slate-100"><span class="text-slate-400 block text-[11px]">${t("lastOutLabel")}</span><b>${formatTimeAMPM(daySum.lastOut, storeTz)}</b></div><div class="p-3 rounded-2xl bg-indigo-50/70 border border-indigo-100"><span class="text-indigo-700 block text-[11px]">${t("grossLabel")}</span><b class="text-indigo-900">${formatHMS(daySum.grossWorkedSec)}</b></div><div class="p-3 rounded-2xl bg-amber-50/70 border border-amber-100"><span class="text-amber-700 block text-[11px]">${t("breaksLabel")}</span><b class="text-amber-900">${formatHMS(daySum.breakSec)}</b></div><div class="col-span-2 p-3 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-between"><span class="text-emerald-800 font-bold">${t("totalLabel")}</span><b class="text-emerald-900 text-sm">${formatHMS(daySum.netWorkedSec)}</b></div></div><div class="space-y-1.5"><p class="font-extrabold text-slate-800">${t("breaksLabel")}</p>${daySum.breaksList.length === 0 ? `<p class="text-slate-400 text-[11px]">${t("noData")}</p>` : daySum.breaksList.map(b => `<div class="p-2.5 rounded-xl bg-amber-50/50 border border-amber-100 font-mono flex justify-between"><span>${formatTimeAMPM(b.start, storeTz)}</span><span>→</span><span>${b.end ? formatTimeAMPM(b.end, storeTz) : t("ongoingLabel")}</span></div>`).join("")}</div><div class="space-y-1.5"><p class="font-extrabold text-slate-800">${t("timeEntriesTitle")} (${visibleEntries.length})</p>${visibleEntries.length === 0 ? `<p class="text-slate-400 text-[11px]">${t("noData")}</p>` : [...visibleEntries].reverse().map(e => `<div class="p-2.5 rounded-xl bg-slate-50 border border-slate-100 flex justify-between items-center"><span class="font-mono font-bold">${formatTimeAMPM(e.ts, storeTz)}</span><span class="px-2 py-0.5 rounded-full bg-white border text-[10px] font-bold">${e.type.toUpperCase()}${e.earlyLeave ? " • " + t("earlyLeaveTag") : ""}</span></div>`).join("")}</div></div>`);
-    };
-    // ===== صفحة دوام اليوم (ملء الشاشة) + صفحة إضافة/تعديل حركة =====
-    const entryName = (e, prev) => {
-      const ar = isAr();
-      if (e.type === "out") return ar ? "خروج" : "Clock out";
-      if (e.type === "break") return ar ? "بريك" : "Break";
-      return prev?.type === "break" ? (ar ? "رجوع من البريك" : "Back from break") : (ar ? "دخول" : "Clock in");
-    };
-    const sortedEntries = entries => Object.entries(entries || {}).map(([id, v]) => ({ ...v, id, ts: Number(v.ts || 0) })).filter(e => e.ts > 0).sort((a, b) => a.ts - b.ts);
-    // عدد الأخطاء بترتيب الحركات (دخولين ورا بعض، خروج بدون دخول...)
-    const orderErrors = entries => {
-      let prev = "out", n = 0;
-      for (const e of sortedEntries(entries)) {
-        const ok = prev === "out" ? e.type === "in" : prev === "break" ? e.type !== "break" : e.type !== "in";
-        if (!ok) n++;
-        prev = e.type;
-      }
-      return n;
-    };
-    function showPage(title, actions, body, backCall) {
-      let page = document.getElementById("day-page");
-      if (!page) {
-        page = document.createElement("div");
-        page.id = "day-page";
-        page.className = "fixed inset-0 z-40 flex flex-col bg-slate-50 text-start";
-        const modal = document.getElementById("modal-backdrop");
-        modal.parentNode.insertBefore(page, modal);
-      }
-      page.innerHTML = `<div class="bg-white shadow-sm" style="padding-top:env(safe-area-inset-top)"><div class="max-w-lg mx-auto flex items-center gap-2 px-3 py-2.5"><button type="button" onclick="${backCall}" class="p-2.5 rounded-full" aria-label="back"><i data-lucide="${isAr() ? "arrow-right" : "arrow-left"}" class="w-5 h-5"></i></button><h2 class="flex-1 text-center text-base font-extrabold text-slate-900">${title}</h2><div class="flex items-center justify-end gap-1 min-w-[40px]">${actions}</div></div></div><div class="flex-1 overflow-y-auto" style="padding-bottom:calc(env(safe-area-inset-bottom) + 24px)"><div class="max-w-lg mx-auto">${body}</div></div>`;
-      window.lucide?.createIcons();
-    }
-    window.closeDayPage = () => { document.getElementById("day-page")?.remove(); renderApp(); };
-    window.shiftEditorDay = (uid, name, delta) => {
-      const d = new Date(`${state.selectedShiftDate}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + delta);
-      state.selectedShiftDate = d.toISOString().slice(0, 10);
-      state.timesheetMonth = state.selectedShiftDate.slice(0, 7);
-      window.openTimesheetModal(uid, name);
-    };
-    window.toggleDayEntries = () => {
-      document.getElementById("day-entries").classList.toggle("hidden");
-    };
-    window.openTimesheetModal = function(uid, memberName = "") {
-      if (state.members?.[uid]?.role === "owner") return;
-      if (uid !== state.profile?.uid && state.members?.[uid] && !isMemberInMyBranch(state.members[uid])) {
-        return showToast(t("noPermission"), "error");
-      }
-      closeModal({ forceAll: true });
-      const storeTz = tz(), ar = isAr();
-      const canEdit = can("canEditAttendance"), canPayroll = can("canViewPayroll");
-      const member = state.members?.[uid] || state.profile || {};
-      const displayName = memberName || member.name || "";
-      const safeName = displayName.replace(/'/g, "\\'");
-      const att = state.attendance[uid] || {};
-      const day = state.selectedShiftDate || (state.selectedShiftDate = getDateKeyFromTs(Date.now(), storeTz));
-      const { start, end } = getDayStartEndMs(day, storeTz);
-      const { shifts, extras } = groupShifts(att);
-      const list = [
-        ...shifts.filter(s => s.in.ts <= end && (s.out?.ts ?? Date.now()) >= start).flatMap(s => [s.in, ...s.breaks.flatMap(b => [b.start, b.end]), s.out].filter(Boolean)),
-        ...extras.filter(e => e.ts >= start && e.ts <= end)
-      ].sort((a, b) => a.ts - b.ts);
-      const sum = computeDaySummary(getEffectiveEntriesForDate(att, day, storeTz), day, storeTz);
-      const cell = (label, value) => `<div><span class="block text-xs text-slate-400 mb-1">${label}</span><b class="text-base font-extrabold text-slate-900">${value}</b></div>`;
-      const time = ts => ts ? `<span class="font-mono" dir="ltr">${formatTimeAMPM(ts, storeTz)}</span>` : "-";
-      const hours = sec => `<span class="font-mono" dir="ltr">${formatHM(sec)}</span>`;
-
-      const rows = list.map((e, i) => {
-        const key = getDateKeyFromTs(e.ts, storeTz);
-        const dot = e.type === "in" ? "bg-emerald-500" : e.type === "break" ? "bg-amber-400" : "bg-slate-400";
-        return `<button type="button" ${canEdit ? `onclick="openEntryPage('${uid}', '${safeName}', '${e.id}')"` : "disabled"} class="day-entry w-full py-3.5 flex items-center gap-3 text-start border-t border-slate-100">
-          <span class="w-2.5 h-2.5 rounded-full shrink-0 ${dot}"></span>
-          <span class="flex-1 min-w-0"><span class="block text-sm font-bold text-slate-900">${entryName(e, list[i - 1])}</span>${key !== day ? `<span class="block text-[11px] text-amber-600">${dayLabel(key)}</span>` : ""}${e.note ? `<span class="block text-[11px] text-slate-400 truncate">${e.note}</span>` : ""}</span>
-          <span class="text-sm font-extrabold text-slate-800">${time(e.ts)}</span>
-          ${canEdit ? `<i data-lucide="${ar ? "chevron-left" : "chevron-right"}" class="w-4 h-4 text-slate-300 shrink-0"></i>` : ""}
-        </button>`;
-      }).join("");
-
-      const held = canEdit ? findLongShifts(att, Date.now()).filter(x => x.outId && x.start <= end && x.end >= start) : [];
-      showPage(ar ? "دوام اليوم" : "Daily Timesheet",
-        `<button type="button" onclick="closeDayPage(); openFullShiftCalendarModal('${day.slice(0, 7)}', '${uid}')" class="p-2.5 rounded-full" aria-label="calendar"><i data-lucide="calendar-days" class="w-5 h-5"></i></button>${canEdit ? `<button type="button" id="add-entry-btn" onclick="openEntryPage('${uid}', '${safeName}')" class="p-2 rounded-full bg-slate-900 text-white" aria-label="add"><i data-lucide="plus" class="w-5 h-5"></i></button>` : ""}`,
-        `<div class="flex items-center justify-between px-4 py-3">
-          <button type="button" onclick="shiftEditorDay('${uid}', '${safeName}', -1)" class="p-2" aria-label="prev"><i data-lucide="${ar ? "chevron-right" : "chevron-left"}" class="w-5 h-5"></i></button>
-          <b class="text-sm text-slate-900">${dayLabel(day)}</b>
-          <button type="button" onclick="shiftEditorDay('${uid}', '${safeName}', 1)" class="p-2" aria-label="next"><i data-lucide="${ar ? "chevron-left" : "chevron-right"}" class="w-5 h-5"></i></button>
-        </div>
-        <div class="bg-white px-5 py-4 flex items-center gap-4 border-b border-slate-100"><div class="w-14 h-14 rounded-full bg-slate-100 text-slate-400 font-bold text-xl flex items-center justify-center shrink-0">${(displayName || "?").trim().charAt(0).toUpperCase()}</div><b class="text-base text-slate-900 truncate">${displayName}</b></div>
-        <div class="bg-white px-5 pt-5 pb-2">
-          <h4 class="text-sm font-extrabold text-slate-900 mb-4">${ar ? "الوقت المسجّل" : "Tracked Time"}</h4>
-          <div class="grid grid-cols-2 gap-x-6 gap-y-5">${cell(t("firstInLabel"), time(sum.firstIn))}${cell(t("lastOutLabel"), time(sum.lastOut))}${cell(t("breaksLabel"), hours(sum.breakSec))}${cell(ar ? "ساعات العمل" : "Worked hours", hours(sum.netWorkedSec))}</div>
-          ${(() => {
-            const el = earlyLeaveOf(uid, day); if (!el || el.salaryDays === undefined) return "";
-            const fromSalary = Number(el.salaryDays || 0), fromBalance = Number(el.deductedDays || 0);
-            return `<div id="early-leave-info" class="mt-4 p-3 rounded-2xl text-xs border ${fromSalary > 0 ? "bg-rose-50 border-rose-200 text-rose-800" : "bg-amber-50 border-amber-200 text-amber-800"}"><p class="font-extrabold">${ar ? "مغادرة مبكرة الساعة" : "Early leave at"} <span dir="ltr">${el.requestedExitTime || ""}</span></p><p class="mt-1">${ar ? "من الرصيد" : "From balance"}: <b>${fromBalance}</b> ${ar ? "يوم" : "day"} • ${ar ? "من الراتب" : "From salary"}: <b>${fromSalary}</b> ${ar ? "يوم" : "day"}</p>${fromSalary > 0 ? `<p class="mt-1 font-bold">${ar ? "السبب: رصيد الإجازات ما بيكفي" : "Reason: not enough leave balance"}</p>` : ""}</div>`;
-          })()}
-          ${(() => {
-            const late = planLateLedger(member, att, state.meta || {}, storeTz).ledger[day]; if (!late) return "";
-            const hourly = member.payType === "hourly", num = n => Number(Number(n).toFixed(2));
-            const parts = [];
-            if (late.leaveDays > 0) parts.push(ar ? `${num(late.leaveDays)} يوم من الرصيد ${late.kind === "annual" ? "السنوي" : "الشهري"}` : `${num(late.leaveDays)} d from ${late.kind} leave`);
-            if (late.salaryDays > 0) parts.push(ar ? `من الراتب: ${Math.round(late.salaryDays * 100)}% من أجر اليوم` : `From salary: ${Math.round(late.salaryDays * 100)}% of the day`);
-            const text = late.forgiven ? (ar ? "تمت المسامحة، ما في خصم" : "Forgiven, no deduction") : hourly ? (ar ? "أجره بالساعة، ما في خصم إضافي" : "Hourly pay, no extra deduction") : late.free ? (ar ? "من المرات المسموحة بالشهر، ما في خصم" : "Within the free allowance, no deduction") : parts.join(" + ") || (ar ? "الرصيد خالص، ما في خصم" : "No balance left, no deduction");
-            return `<div id="late-info" class="mt-4 p-3 rounded-2xl text-xs border ${late.forgiven || hourly ? "bg-slate-50 border-slate-200 text-slate-700" : "bg-rose-50 border-rose-200 text-rose-800"}"><p class="font-extrabold">${ar ? `تأخير ${late.minutes} دقيقة` : `Late ${late.minutes} min`}</p><p class="mt-1">${text}</p>${canEdit && !hourly ? `<button type="button" onclick="toggleLateForgive('${uid}', '${safeName}', '${late.entryId}', ${!late.forgiven})" class="mt-2 px-4 py-2 rounded-xl font-bold ${late.forgiven ? "bg-white border border-slate-300 text-slate-700" : "bg-rose-600 text-white"}">${late.forgiven ? (ar ? "رجّع الخصم" : "Restore") : (ar ? "سامح" : "Forgive")}</button>` : ""}</div>`;
-          })()}
-          ${held.map(x => `<div class="mt-4 p-3 rounded-2xl bg-amber-50 border border-amber-200 text-xs"><p class="font-bold text-amber-800">⚠️ ${ar ? `دوام أطول من ${MAX_SHIFT_HOURS} ساعة، لسا مش محسوب` : `Shift over ${MAX_SHIFT_HOURS}h, not counted yet`}</p><button type="button" onclick="approveLongShift('${uid}', '${x.outId}').then(() => openTimesheetModal('${uid}', '${safeName}'))" class="mt-2 px-3 py-2 rounded-xl bg-amber-600 text-white font-bold">${ar ? "اعتمد الساعات" : "Approve hours"}</button></div>`).join("")}
-          <button type="button" onclick="toggleDayEntries()" class="w-full py-2 mt-2 flex justify-center text-slate-300" aria-label="entries"><i data-lucide="chevron-down" class="w-6 h-6"></i></button>
-          <div id="day-entries">${rows || `<p class="text-xs text-slate-400 text-center py-4 border-t border-slate-100">${ar ? "ما في حركات بهاد اليوم" : "No entries on this day"}</p>`}</div>
-        </div>
-        <div class="bg-white mt-2 px-5 py-5">
-          <h4 class="text-sm font-extrabold text-slate-900 mb-4">${ar ? "ساعات الراتب" : "Payroll Hours"}</h4>
-          <div class="grid grid-cols-2 gap-6">${cell(t("regularHoursLabel"), hours(Math.min(sum.netWorkedSec, 8 * 3600)))}${cell(t("overtimeHoursLabel"), hours(Math.max(0, sum.netWorkedSec - 8 * 3600)))}</div>
-          ${canPayroll ? `<div class="flex gap-2 mt-5"><button type="button" onclick="openStaffSalaryCalcModal('${uid}', '${safeName}')" class="flex-1 py-2.5 rounded-xl bg-indigo-50 text-indigo-700 font-bold text-xs">${t("salaryBtn")}</button><button type="button" onclick="openExportSingleStaffPayrollModal('${uid}', '${safeName}')" class="flex-1 py-2.5 rounded-xl bg-emerald-50 text-emerald-700 font-bold text-xs">CSV</button></div>` : ""}
-        </div>`,
-        "closeDayPage()");
-    };
-    window.pickEntryType = type => document.querySelectorAll(".entry-type").forEach(b => {
-      const on = b.dataset.type === type;
-      b.setAttribute("aria-pressed", on);
-      b.className = `entry-type py-3.5 rounded-2xl font-extrabold text-sm border ${on ? "bg-slate-900 text-white border-slate-900" : "bg-white text-slate-500 border-slate-200"}`;
-    });
-    // عجلة اختيار الساعة (ساعة / دقيقة / AM-PM)
-    const WHEEL_H = 44;
-    const to12 = v => { const [h, m] = v.split(":").map(Number); return `${((h + 11) % 12) + 1}:${String(m).padStart(2, "0")} ${h < 12 ? "am" : "pm"}`; };
-    window.openTimeWheel = () => {
-      const ar = isAr(), page = document.getElementById("day-page"), input = document.getElementById("entry-time");
-      if (!page || !input) return;
-      document.activeElement?.blur?.();
-      const now = toDatetimeLocalValue(Date.now(), tz()).split("T")[1];
-      const [h, m] = (input.value || now).split(":").map(Number);
-      const col = (name, items) => `<div class="wheel" data-name="${name}" style="height:${WHEEL_H * 5}px;width:96px;overflow-y:scroll;-webkit-overflow-scrolling:touch;touch-action:pan-y;scroll-snap-type:y mandatory;overscroll-behavior:contain;scrollbar-width:none;padding:${WHEEL_H * 2}px 0;box-sizing:border-box">${items.map((x, i) => `<div onclick="this.parentNode.scrollTo({top:${i * WHEEL_H},behavior:'smooth'})" style="height:${WHEEL_H}px;line-height:${WHEEL_H}px;scroll-snap-align:center;text-align:center;font-size:24px;font-weight:600;color:#0f172a;opacity:.3;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent">${x}</div>`).join("")}</div>`;
-      page.insertAdjacentHTML("beforeend", `<div id="time-sheet" class="fixed inset-0 z-50 flex flex-col justify-end" style="background:rgba(15,23,42,.5)" onclick="if(event.target===this) this.remove()">
-        <div class="bg-white w-full max-w-lg mx-auto" style="border-radius:28px 28px 0 0;padding:12px 16px calc(env(safe-area-inset-bottom) + 20px)">
-          <div class="flex items-center justify-between mb-2"><b class="text-lg text-slate-900">${ar ? "اختر الساعة" : "Select time"}</b><button type="button" id="wheel-done" onclick="pickWheelTime()" class="px-5 py-2.5 rounded-xl bg-indigo-600 text-white font-extrabold text-sm">${ar ? "تم" : "Done"}</button></div>
-          <div dir="ltr" style="position:relative;display:flex;justify-content:center;gap:8px">
-            <div style="position:absolute;left:0;right:0;top:${WHEEL_H * 2}px;height:${WHEEL_H}px;background:rgba(148,163,184,.18);border-radius:14px;pointer-events:none"></div>
-            ${col("h", Array.from({ length: 12 }, (_, i) => i + 1))}${col("m", Array.from({ length: 60 }, (_, i) => String(i).padStart(2, "0")))}${col("p", ["AM", "PM"])}
-          </div>
-        </div>
-      </div>`);
-      const start = { h: ((h + 11) % 12), m, p: h < 12 ? 0 : 1 };
-      page.querySelectorAll("#time-sheet .wheel").forEach(w => {
-        let current = null, queued = false;
-        const paintCurrent = () => {
-          queued = false;
-          const next = w.children[Math.max(0, Math.min(w.children.length - 1, Math.round(w.scrollTop / WHEEL_H)))];
-          if (next === current) return;
-          if (current) current.style.opacity = ".3";
-          next.style.opacity = "1";
-          current = next;
-        };
-        const mark = () => { if (!queued) { queued = true; requestAnimationFrame(paintCurrent); } };
-        w.addEventListener("scroll", mark, { passive: true });
-        w.scrollTop = start[w.dataset.name] * WHEEL_H; paintCurrent();
-      });
-    };
-    window.pickWheelTime = () => {
-      const at = name => { const w = document.querySelector(`#time-sheet .wheel[data-name="${name}"]`); return Math.max(0, Math.min(w.children.length - 1, Math.round(w.scrollTop / WHEEL_H))); };
-      const h = ((at("h") + 1) % 12) + (at("p") ? 12 : 0);
-      const value = `${String(h).padStart(2, "0")}:${String(at("m")).padStart(2, "0")}`;
-      document.getElementById("entry-time").value = value;
-      document.getElementById("entry-time-label").textContent = to12(value);
-      document.getElementById("time-sheet").remove();
-    };
-    window.openEntryPage = function(uid, memberName = "", entryId = "") {
-      if (!can("canEditAttendance")) return;
-      if (uid !== state.profile?.uid && state.members?.[uid] && !isMemberInMyBranch(state.members[uid])) return showToast(t("noPermission"), "error");
-      const storeTz = tz(), ar = isAr(), safeName = memberName.replace(/'/g, "\\'");
-      const entry = entryId ? state.attendance[uid]?.entries?.[entryId] : null;
-      if (entryId && !entry) return;
-      const day = state.selectedShiftDate, today = getDateKeyFromTs(Date.now(), storeTz);
-      const last = sortedEntries(state.attendance[uid]?.entries).filter(e => e.ts <= getDayStartEndMs(day, storeTz).end).pop();
-      const type = entry ? entry.type : last?.type === "in" ? "out" : "in";
-      const local = entry ? toDatetimeLocalValue(Number(entry.ts), storeTz) : day === today ? toDatetimeLocalValue(Date.now(), storeTz) : `${day}T`;
-      const [dateVal, timeVal] = local.split("T");
-      const esc = v => String(v || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
-      const place = entry?.location || state.meta?.storeName || "";
-      const icon = (name, color = "text-slate-500") => `<span class="w-14 flex justify-center shrink-0"><i data-lucide="${name}" class="w-5 h-5 ${color}"></i></span>`;
-      showPage(entry ? (ar ? "تعديل الحركة" : "Edit Time Entry") : (ar ? "إضافة حركة" : "Add Time Entry"), "",
-        `<form onsubmit="saveEntry(event, '${uid}', '${safeName}', '${entryId}')" novalidate class="bg-white">
-          <div class="px-5 py-5 flex items-center gap-4 border-b border-slate-200"><div class="w-16 h-16 rounded-full bg-slate-100 text-slate-400 font-bold text-2xl flex items-center justify-center shrink-0">${(memberName || "?").trim().charAt(0).toUpperCase()}</div><div class="min-w-0"><p class="text-lg font-extrabold text-slate-900 truncate">${memberName}</p>${entry?.editedBy ? `<p class="text-xs text-slate-400">${ar ? "آخر تعديل" : "Edited by"}: ${esc(entry.editedBy)}</p>` : ""}</div></div>
-          <div class="grid grid-cols-3 gap-2 px-4 py-3 border-b border-slate-100">${[["in", ar ? "دخول" : "In"], ["break", ar ? "بريك" : "Break"], ["out", ar ? "خروج" : "Out"]].map(([v, label]) => `<button type="button" class="entry-type" data-type="${v}" onclick="pickEntryType('${v}')">${label}</button>`).join("")}</div>
-          <div class="flex items-stretch border-b border-slate-100">${icon("log-in", "text-emerald-600")}
-            <input type="date" id="entry-date" value="${dateVal || ""}" class="flex-1 min-w-0 bg-transparent border-0 text-sm text-slate-700" style="-webkit-appearance:none;appearance:none;height:64px;border-radius:0" />
-            <button type="button" id="entry-time-btn" onclick="openTimeWheel()" class="flex-1 px-3 text-base font-bold text-slate-900 border-s border-slate-200"><span id="entry-time-label" dir="ltr">${timeVal ? to12(timeVal) : (ar ? "اختر الساعة" : "Select time")}</span></button>
-            <input type="hidden" id="entry-time" value="${timeVal || ""}" />
-          </div>
-          ${place ? `<div class="flex items-center border-b border-slate-100" style="min-height:64px">${icon("map-pin")}<span class="flex-1 text-sm text-slate-700 truncate pe-4">${esc(place)}</span></div>` : ""}
-          <div class="flex items-center border-b border-slate-100">${icon("align-left")}<input type="text" id="entry-note" value="${esc(entry?.note)}" placeholder="${t("notePlaceholder")}" class="flex-1 min-w-0 bg-transparent border-0 text-base pe-4" style="height:64px" /></div>
-          <div class="p-5 space-y-2">
-            <button type="submit" class="w-full py-4 rounded-2xl bg-indigo-600 text-white font-extrabold text-base">${t("saveBtn")}</button>
-            ${entry ? `<button type="button" onclick="deleteEntry('${uid}', '${safeName}', '${entryId}')" class="w-full py-3 rounded-2xl text-rose-600 font-bold text-sm">${ar ? "حذف الحركة" : "Delete entry"}</button>` : ""}
-          </div>
-        </form>`,
-        `openTimesheetModal('${uid}', '${safeName}')`);
-      window.pickEntryType(type);
-    };
-    async function commitEntries(uid, memberName, entries, note) {
-      setLoading(true);
-      try {
-        await recomputeAndSaveAttendance(uid, entries);
-        if (uid !== state.profile?.uid) notify("att_edit", { target: uid });
-        try { await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "attendance_edit", itemName: memberName || uid, user: state.profile.name, note, ts: Date.now() })); await writeAuditLog("attendance_edit", memberName || uid, note); } catch (_) {}
-        showToast(t("savedToast"), "success"); renderApp(); window.openTimesheetModal(uid, memberName);
-      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
-    }
-    window.saveEntry = async function(ev, uid, memberName = "", entryId = "") {
-      ev.preventDefault();
-      if (!can("canEditAttendance")) return;
-      if (uid !== state.profile?.uid && state.members?.[uid] && !isMemberInMyBranch(state.members[uid])) return showToast(t("noPermission"), "error");
-      const storeTz = tz(), ar = isAr();
-      const type = document.querySelector('.entry-type[aria-pressed="true"]').dataset.type;
-      const date = document.getElementById("entry-date").value, time = document.getElementById("entry-time").value;
-      if (!date || !time) return showToast(ar ? "عبّي التاريخ والساعة" : "Date and time are required", "error");
-      const entries = { ...(state.attendance[uid]?.entries || {}) };
-      const old = entryId ? entries[entryId] : null;
-      if (entryId && !old) return;
-      const value = `${date}T${time.slice(0, 5)}`;
-      const ts = old && value === toDatetimeLocalValue(Number(old.ts), storeTz) ? Number(old.ts) : new Date(value).getTime();
-      if (ts > Date.now() + 60000) return showToast(ar ? "ما بصير وقت بالمستقبل" : "Time cannot be in the future", "error");
-      const id = entryId || `e_${ts}_${Math.random().toString(36).slice(2, 6)}`;
-      const before = orderErrors(entries);
-      entries[id] = { ...(old || { id, location: state.meta?.storeName || "" }), type, ts, note: document.getElementById("entry-note").value.trim(), editedBy: state.profile.name };
-      if (!old || old.ts !== ts || old.type !== type) delete entries[id].longApproved;
-      if (orderErrors(entries) > before && !confirm(ar ? "ترتيب الحركات مش مظبوط (مثلاً دخولين ورا بعض أو خروج بدون دخول). نحفظ؟" : "Entries are out of order. Save anyway?")) return;
-      // دوام أطول من الحد: المدير هو اللي بيقرر ينحسب ولا لأ
-      const shift = groupShifts({ entries }).shifts.find(s => s.out && [s.in.id, s.out.id].includes(id));
-      if (shift && !shift.out.longApproved && shift.out.ts - shift.in.ts > MAX_SHIFT_HOURS * 3600000) {
-        const h = Math.floor((shift.out.ts - shift.in.ts) / 3600000);
-        entries[shift.out.id] = { ...entries[shift.out.id], longApproved: confirm(ar ? `هاد الدوام ${h} ساعة. نحسبه كامل؟` : `This shift is ${h} hours. Count all of it?`) };
-      }
-      await commitEntries(uid, memberName, entries, `${old ? "" : "+"}${type} @ ${date} ${formatTimeAMPM(ts, storeTz)}`);
-    };
-    window.deleteEntry = async function(uid, memberName = "", entryId = "") {
-      if (!can("canEditAttendance")) return;
-      if (uid !== state.profile?.uid && state.members?.[uid] && !isMemberInMyBranch(state.members[uid])) return showToast(t("noPermission"), "error");
-      const entries = { ...(state.attendance[uid]?.entries || {}) }, old = entries[entryId];
-      if (!old || !confirm(isAr() ? "متأكد بدك تحذف هالحركة؟" : "Delete this entry?")) return;
-      delete entries[entryId];
-      await commitEntries(uid, memberName, entries, `-${old.type} @ ${getDateKeyFromTs(Number(old.ts), tz())} ${formatTimeAMPM(Number(old.ts), tz())}`);
-    };
-    window.approveLongShift = async function(uid, outId) {
-      if (!can("canEditAttendance") || !isMemberInMyBranch(state.members?.[uid])) return showToast(t("noPermission"), "error");
-      const entry = state.attendance?.[uid]?.entries?.[outId];
-      if (!entry || !confirm(isAr() ? "تأكيد: نحسب كل ساعات هالدوام؟" : "Count all hours of this shift?")) return;
-      try {
-        setLoading(true);
-        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/attendance/${uid}/entries/${outId}`), { longApproved: true }));
-        entry.longApproved = true;
-        try { await writeAuditLog("long_shift_approve", state.members?.[uid]?.name || uid, outId); } catch (_) {}
-        showToast(t("savedToast"), "success"); renderApp();
-      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
-    };
-    window.setTimesheetViewMode = function(mode) { state.timesheetViewMode = mode; renderApp(); };
-    window.setTimesheetSearch = function(val) { state.timesheetSearch = val; renderApp(); const i = document.getElementById("timesheet-search"); if (i && document.activeElement !== i) { i.focus(); i.setSelectionRange(val.length, val.length); } };
-    window.shiftTimesheetWeek = delta => {
-      const today = getDateKeyFromTs(Date.now(), tz());
-      // للخلف: آخر يوم بالأسبوع السابق. للأمام: أول يوم بالأسبوع التالي
-      const week = getWeekDaysForDate(state.selectedShiftDate || today);
-      const d = new Date(`${week[delta < 0 ? 0 : 6].key}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + delta);
-      let key = d.toISOString().slice(0, 10);
-      if (key > today) key = today;
-      if (key === state.selectedShiftDate) return;
-      window.selectShiftDate(key);
-    };
-    window.shiftTimesheetMonth = delta => {
-      const [y, m] = (state.timesheetMonth || state.selectedShiftDate.slice(0, 7)).split("-").map(Number);
-      window.setTimesheetMonth(new Date(Date.UTC(y, m - 1 + delta, 15)).toISOString().slice(0, 7));
-    };
-    window.setTimesheetMonth = function(val) { state.timesheetMonth = val; if (val && !state.selectedShiftDate.startsWith(val)) state.selectedShiftDate = `${val}-01`; renderApp(); };
-
-    window.openPayrollScheduleModal = function(returnUid = null, returnName = "") {
-      if (!canManageStorePolicy()) return showToast(t("noPermission"), "error");
-      const s = normalizePayrollSchedule(state.meta?.payrollSchedule || {});
-      const ar = isAr();
-      const days = WEEKDAY_LABELS[ar ? "ar" : "en"];
-      const safeName = (returnName || "").replace(/'/g, "\\'");
-      openModal(ar ? "جدولة دفع الرواتب" : "Payroll Schedule", `
-        <form onsubmit="savePayrollScheduleSettings(event, '${returnUid || ""}', '${safeName}')" class="space-y-3 text-xs">
-          <div>
-            <label class="block font-bold mb-1">${ar ? "دورة الدفع" : "Pay Cycle"}</label>
-            <select id="sched-cycle" onchange="togglePayrollScheduleFields()" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold">
-              <option value="weekly" ${s.cycle === "weekly" ? "selected" : ""}>${ar ? "أسبوعي" : "Weekly"}</option>
-              <option value="monthly" ${s.cycle === "monthly" ? "selected" : ""}>${ar ? "شهري" : "Monthly"}</option>
-            </select>
-          </div>
-          <div id="sched-weekly-fields" class="space-y-2.5 ${s.cycle === "weekly" ? "" : "hidden"}">
-            <div><label class="block font-bold mb-1">${ar ? "يوم الدفع" : "Payday"}</label><select id="sched-pay-weekday" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold">${days.map((lbl, idx) => `<option value="${idx}" ${s.paydayWeekday === idx ? "selected" : ""}>${lbl}</option>`).join("")}</select></div>
-            <div class="grid grid-cols-2 gap-2.5">
-              <div><label class="block font-bold mb-1">${ar ? "بداية فترة الحساب" : "Period Start"}</label><select id="sched-start-weekday" onchange="document.getElementById('sched-end-weekday').value = (Number(this.value) + 6) % 7" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold">${days.map((lbl, idx) => `<option value="${idx}" ${s.periodStartWeekday === idx ? "selected" : ""}>${lbl}</option>`).join("")}</select></div>
-              <div><label class="block font-bold mb-1">${ar ? "نهاية فترة الحساب" : "Period End"}</label><select id="sched-end-weekday" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold">${days.map((lbl, idx) => `<option value="${idx}" ${s.periodEndWeekday === idx ? "selected" : ""}>${lbl}</option>`).join("")}</select></div>
-            </div>
-            <div><label class="block font-bold mb-1">${ar ? "طريقة احتساب الأسبوع" : "Weekly Calculation"}</label><select id="sched-weekly-mode" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="monthly_div_4" ${s.weeklyPayMode === "monthly_div_4" ? "selected" : ""}>${ar ? "الراتب الشهري ÷ 4" : "Monthly ÷ 4"}</option><option value="hourly" ${s.weeklyPayMode === "hourly" ? "selected" : ""}>${ar ? "بالساعة" : "Hourly"}</option></select></div>
-          </div>
-          <div id="sched-monthly-fields" class="space-y-2.5 ${s.cycle === "monthly" ? "" : "hidden"}">
-            <div><label class="block font-bold mb-1">${ar ? "يوم الدفع من الشهر" : "Payday Day"}</label><input type="number" min="1" max="28" id="sched-pay-day" value="${s.paydayDayOfMonth}" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
-            <div class="grid grid-cols-2 gap-2.5">
-              <div><label class="block font-bold mb-1">${ar ? "بداية فترة الحساب (يوم)" : "Period Start Day"}</label><input type="number" min="1" max="28" id="sched-start-day" value="${s.periodStartDayOfMonth}" oninput="const d = Number(this.value); if (d >= 1 && d <= 28) document.getElementById('sched-end-day').value = d > 1 ? d - 1 : 0" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
-              <div><label class="block font-bold mb-1">${ar ? "نهاية فترة الحساب (يوم)" : "Period End Day"}</label><select id="sched-end-day" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="0" ${s.periodEndDayOfMonth === 0 ? "selected" : ""}>${ar ? "آخر الشهر" : "End of month"}</option>${Array.from({ length: 28 }, (_, i) => `<option value="${i + 1}" ${s.periodEndDayOfMonth === i + 1 ? "selected" : ""}>${i + 1}</option>`).join("")}</select></div>
-            </div>
-          </div>
-          <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm">${t("saveBtn")}</button>
-        </form>
-      `);
-    };
-    window.togglePayrollScheduleFields = function() {
-      const cycle = document.getElementById("sched-cycle")?.value;
-      document.getElementById("sched-weekly-fields")?.classList.toggle("hidden", cycle !== "weekly");
-      document.getElementById("sched-monthly-fields")?.classList.toggle("hidden", cycle !== "monthly");
-    };
-    window.savePayrollScheduleSettings = async function(e, returnUid = "", returnName = "") {
-      e.preventDefault(); if (!canManageStorePolicy()) return showToast(t("noPermission"), "error");
-      const payrollSchedule = normalizePayrollSchedule({
-        cycle: document.getElementById("sched-cycle")?.value,
-        weeklyPayMode: document.getElementById("sched-weekly-mode")?.value,
-        paydayWeekday: Number(document.getElementById("sched-pay-weekday")?.value),
-        periodStartWeekday: Number(document.getElementById("sched-start-weekday")?.value),
-        periodEndWeekday: Number(document.getElementById("sched-end-weekday")?.value),
-        periodEndDayOfMonth: Number(document.getElementById("sched-end-day")?.value),
-        paydayDayOfMonth: Number(document.getElementById("sched-pay-day")?.value),
-        periodStartDayOfMonth: Number(document.getElementById("sched-start-day")?.value),
-      });
-      setLoading(true);
-      try {
-        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { payrollSchedule, updatedAt: Date.now() }));
-        state.meta = { ...(state.meta || {}), payrollSchedule };
-        showToast(t("savedToast"), "success");
-        if (returnUid) window.openStaffSalaryCalcModal(returnUid, returnName);
-        else { closeModal(); renderApp(); }
-      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
-    };
-
-    window.openPayrollMonthBreakdownModal = function(uid, memberName = "") {
-      const member = state.members?.[uid]; if (!member) return;
-      if (!isMemberInMyBranch(member)) return showToast(t("noPermission"), "error");
-      const storeTz = tz();
-      const ar = isAr();
-      const startStr = document.getElementById("sal-start")?.value || getDefaultPayrollRange(state.meta?.payrollSchedule || {}, storeTz).start;
-      const endStr = document.getElementById("sal-end")?.value || getDefaultPayrollRange(state.meta?.payrollSchedule || {}, storeTz).end;
-      const mult = Number(document.getElementById("sal-mult")?.value || 1.5);
-      const payOffDays = document.getElementById("sal-off-paid")?.value !== "0";
-      const payType = normalizePayType(document.getElementById("sal-type")?.value || member.payType);
-      const payRate = Number(document.getElementById("sal-rate")?.value || 0);
-      const displayName = memberName || member.name || uid;
-      const safeName = displayName.replace(/'/g, "\\'");
-      lastPayrollModalContext = { uid, name: displayName };
-      const days = buildPayrollDaysBreakdown(
-        { ...member, payType, payRate, payOffDays },
-        state.attendance?.[uid] || {},
-        startStr, endStr, mult,
-        { storeMeta: state.meta || {}, payOffDays }
-      );
-
-      const weekHeaders = ar ? ["أح", "إث", "ث", "أر", "خ", "ج", "س"] : ["S", "M", "T", "W", "T", "F", "S"];
-      const firstDayOffset = parseDateKeyToUtcNoon(days[0]?.dateKey || startStr, storeTz).getUTCDay();
-      const blanks = Array.from({ length: firstDayOffset }, () => `<div class="h-14 rounded-xl bg-slate-50/50"></div>`).join("");
-
-      const cells = days.map(d => {
-        const dayNum = d.dateKey.slice(-2);
-        const isDed = d.status === "absent_unpaid" || d.status === "off_unpaid" || d.earlyLeaveDeductDays > 0 || d.lateDeductDays > 0;
-        const req = earlyLeaveOf(uid, d.dateKey);
-        const fromBalance = Number(req?.salaryDays !== undefined ? req.deductedDays || 0 : 0) + Number(d.lateLeaveDays || 0);
-        const salaryShare = d.earlyLeaveDeductDays + d.lateDeductDays;
-        const leaveShare = salaryShare > 0 ? salaryShare : fromBalance;
-        const leaveTag = leaveShare > 0 ? `<span dir="ltr">-${Math.round(leaveShare * 100)}%</span>` : "";
-        const cls = d.status === "present" && fromBalance > 0 && salaryShare === 0
-          ? "bg-amber-50 border-amber-200 text-amber-800"
-          : d.status === "present" && salaryShare === 0
-          ? "bg-emerald-50 border-emerald-200 text-emerald-900"
-          : isDed
-            ? "bg-rose-50 border-rose-200 text-rose-800"
-            : d.status === "leave_covered"
-              ? "bg-sky-50 border-sky-200 text-sky-800"
-              : d.status === "off"
-                ? "bg-slate-100 border-slate-200 text-slate-600"
-                : "bg-white border-slate-100 text-slate-400";
-        const subTxt = d.netWorkedSec > 0
-            ? (leaveTag ? `<span dir="ltr">${Math.floor(d.netWorkedSec / 3600)}:${String(Math.floor(d.netWorkedSec / 60) % 60).padStart(2, "0")}</span>` : formatHM(d.netWorkedSec))
-            : d.status === "held" ? (ar ? "معلّق" : "Held") : isDed ? (ar ? "خصم" : "Ded") : d.status === "leave_covered" ? (ar ? "إجازة" : "Leave") : d.status === "off" ? (ar ? "عطلة" : "Off") : "—";
-        const titleTxt = `${d.dateKey} • ${formatTimeAMPM(d.firstIn, storeTz)} → ${formatTimeAMPM(d.lastOut, storeTz)}${d.deductionReason ? " • " + d.deductionReason : ""}`;
-        return `<button type="button" title="${titleTxt}" onclick="openTimesheetFromCalendar('${d.dateKey}', '${uid}', '${safeName}');" class="${leaveTag ? "h-[4.5rem]" : "h-14"} rounded-xl border p-1 flex flex-col items-center justify-between transition hover:ring-2 hover:ring-indigo-400 ${cls}">
-          <span class="text-[11px] font-extrabold font-mono">${dayNum}</span>
-          <span class="text-[9px] font-mono font-bold truncate w-full text-center">${subTxt}</span>
-          ${leaveTag ? `<span class="text-[9px] font-extrabold truncate w-full text-center">${leaveTag}</span>` : ""}
-        </button>`;
-      }).join("");
-
-      const legend = `
-        <div class="flex flex-wrap gap-1.5 text-[10px] font-bold">
-          <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">${ar ? "حضور" : "Present"}</span>
-          <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">${ar ? "عطلة" : "Off"}</span>
-          <span class="px-2 py-0.5 rounded-full bg-sky-100 text-sky-800">${ar ? "إجازة" : "Leave"}</span>
-          <span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800">${ar ? "خصم / مغادرة" : "Deducted"}</span>
-          <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">${ar ? "مغادرة من الرصيد" : "Early leave (balance)"}</span>
-        </div>`;
-
-      openModal(
-        `${ar ? "تقويم الفترة" : "Period Calendar"} — ${displayName}`,
-        `<div class="space-y-3 text-xs">
-          ${legend}
-          <div class="grid grid-cols-7 gap-1 text-center text-[10px] font-bold text-slate-400">${weekHeaders.map(h => `<div>${h}</div>`).join("")}</div>
-          <div class="grid grid-cols-7 gap-1">${blanks}${cells}</div>
-          <p class="text-[11px] text-slate-500">${ar ? "اضغط على أي يوم لفتح التايم شيت الكامل (الدخول، الخروج، البريك، والصافي)." : "Tap any day to open its full timesheet."}</p>
-        </div>`
-      );
-    };
-
-    window.openStaffSalaryCalcModal = function(uid, memberName = "") {
-      if (!can("canViewPayroll")) return showToast(t("noPermission"), "error");
-      const member = state.members?.[uid]; if (!member || member.role === "owner") return;
-      if (!isMemberInMyBranch(member)) return showToast(t("noPermission"), "error");
-      const storeTz = tz();
-      const schedule = normalizePayrollSchedule(state.meta?.payrollSchedule || {});
-      const { start, end, info } = getDefaultPayrollRange(schedule, storeTz);
-      const displayName = memberName || member.name || uid;
-      lastPayrollModalContext = { uid, name: displayName };
-      const payType = (schedule.cycle === "weekly" && schedule.weeklyPayMode === "hourly") ? "hourly" : normalizePayType(member.payType);
-      const offPaidDefault = member.payOffDays !== false;
-      const otModeDefault = normalizeOvertimeMode(state.meta?.overtimeMode || member.overtimeMode);
-      const ar = isAr();
-      const safeName = displayName.replace(/'/g, "\\'");
-      const countdownText = info.daysRemaining === 0
-        ? (ar ? `موعد الدفع اليوم (${info.nextPayday})` : `Payday today (${info.nextPayday})`)
-        : (ar ? `متبقي ${info.daysRemaining} يوم للدفع (${info.nextPayday})` : `${info.daysRemaining}d left (${info.nextPayday})`);
-      openModal(`${t("salaryBtn")} — ${displayName}`, `<div class="space-y-3 text-xs"><div class="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-indigo-50/80 border border-indigo-100"><span class="font-bold text-indigo-900 font-mono">${countdownText}</span>${canManageStorePolicy() ? `<button type="button" onclick="openPayrollScheduleModal('${uid}', '${safeName}')" class="px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-bold text-[11px]">${ar ? "جدولة الدفع" : "Schedule"}</button>` : ""}</div><div class="grid grid-cols-2 gap-2.5"><input type="date" id="sal-start" value="${start}" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="date" id="sal-end" value="${end}" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div class="grid grid-cols-2 gap-2.5"><label class="flex flex-col justify-end font-bold text-slate-600"><span class="mb-1">${ar ? "نوع الراتب" : "Pay type"}</span><select id="sal-type" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="fixed" ${payType === "fixed" ? "selected" : ""}>${t("payFixed")}</option><option value="hourly" ${payType === "hourly" ? "selected" : ""}>${t("payHourly")}</option></select></label><label class="flex flex-col justify-end font-bold text-slate-600"><span class="mb-1">${ar ? "الراتب (أو أجر الساعة)" : "Salary (or hourly rate)"}</span><input type="number" step="0.01" id="sal-rate" value="${Number(member.payRate || 0)}" oninput="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></label></div><div class="grid grid-cols-2 gap-2.5"><label class="flex flex-col justify-end font-bold text-slate-600"><span class="mb-1">${ar ? "الأوفر تايم" : "Overtime rate"}</span><select id="sal-mult" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="1">1x</option><option value="1.25">1.25x</option><option value="1.5" selected>1.5x</option><option value="2">2x</option></select></label><label class="flex flex-col justify-end font-bold text-slate-600"><span class="mb-1">${ar ? "أيام العطلة" : "Days off"}</span><select id="sal-off-paid" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="1" ${offPaidDefault ? "selected" : ""}>${t("offPaid")}</option><option value="0" ${!offPaidDefault ? "selected" : ""}>${t("offUnpaid")}</option></select></label></div><div><label class="block font-bold text-slate-600 mb-1">${t("overtimeModeLabel")}</label><select id="sal-ot-mode" onchange="recalcStaffSalaryUI('${uid}')" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="daily" ${otModeDefault === "daily" ? "selected" : ""}>${getOvertimePolicyLabel("daily", ar)}</option><option value="attended_days" ${otModeDefault === "attended_days" ? "selected" : ""}>${getOvertimePolicyLabel("attended_days", ar)}</option><option value="period_days" ${otModeDefault === "period_days" ? "selected" : ""}>${getOvertimePolicyLabel("period_days", ar)}</option></select></div><button type="button" onclick="openPayrollMonthBreakdownModal('${uid}', '${safeName}')" class="w-full py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-extrabold text-xs flex items-center justify-center gap-1.5"><i data-lucide="calendar-days" class="w-4 h-4"></i><span>${ar ? "عرض أيام الشهر والتفاصيل (فتح التايم شيت)" : "View Month Days & Timesheet"}</span></button><div id="sal-result-box" class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 font-mono space-y-1.5"></div><button type="button" onclick="saveStaffSalaryCalcLog('${uid}', '${safeName}')" class="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm">${t("saveBtn")}</button></div>`);
-      window.recalcStaffSalaryUI(uid);
-    };
-    window.recalcStaffSalaryUI = function(uid) {
-      const member = state.members?.[uid], box = document.getElementById("sal-result-box"); if (!member || !box) return;
-      const storeTz = tz();
-      const startStr = document.getElementById("sal-start")?.value || "";
-      const endStr = document.getElementById("sal-end")?.value || "";
-      const { start: startMs } = getDayStartEndMs(startStr, storeTz);
-      const { end: endMs } = getDayStartEndMs(endStr, storeTz);
-      const mult = Number(document.getElementById("sal-mult")?.value || 1.5), payOffDays = document.getElementById("sal-off-paid")?.value !== "0";
-      const overtimeMode = normalizeOvertimeMode(document.getElementById("sal-ot-mode")?.value || state.meta?.overtimeMode || member.overtimeMode);
-      const payType = normalizePayType(document.getElementById("sal-type")?.value || member.payType);
-      const payRate = Number(document.getElementById("sal-rate")?.value || 0);
-      const calc = calcMemberPayrollForRange({ ...member, payType, payRate, payOffDays }, state.attendance?.[uid] || {}, startMs, endMs, mult, { storeMeta: state.meta || {}, payOffDays, overtimeMode });
-      const ar = isAr();
-      const deductionAmount = Number(calc.deductionAmount || 0);
-      const earlyLeaveDeduction = Number(calc.earlyLeaveDeduction || 0);
-      const policyLabel = normalizeEarlyLeavePolicy(member.earlyLeavePolicy) === "half_day"
-        ? (ar ? "نصف يوم (0.5)" : "Half day")
-        : (ar ? "نسبة وتناسب" : "Proportional");
-      box.innerHTML = `
-        <div class="flex justify-between text-slate-700 font-bold"><span>${ar ? "نوع الحساب" : "Pay type"}</span><span>${calc.payType === "hourly" ? (ar ? `بالساعة (${formatMoney(payRate)}/h)` : "Hourly") : (ar ? "ثابت" : "Fixed")}</span></div>
-        <div class="flex justify-between text-[11px] text-slate-600"><span>${ar ? "رصيد الإجازات (ممنوح / مستخدم / متبقي)" : "Leave (allow/used/rem)"}</span><b>${calc.annualAllowance} / ${calc.annualUsed.toFixed(2)} / ${calc.annualRemaining.toFixed(2)}</b></div>
-        <div class="flex justify-between"><span>${ar ? "أيام الحضور / العطلة" : "Present / Off"}</span><b>${calc.attendedDays} / ${calc.offDaysCount}</b></div>
-        <div class="flex justify-between"><span>${ar ? "إجازة / غياب مخصوم" : "Leave / Absent"}</span><b>${calc.leaveDays} / ${calc.absentDays}</b></div>
-        ${calc.lateLeaveDays > 0 ? `<div class="flex justify-between text-amber-700 font-bold"><span>${ar ? "تأخير من رصيد الإجازات" : "Lateness from leave balance"}</span><b>${Number(calc.lateLeaveDays.toFixed(2))} ${ar ? "يوم" : "d"}</b></div>` : ""}
-        ${calc.lateDeductDays > 0 ? `<div class="flex justify-between text-rose-700 font-bold"><span>${ar ? `تأخير (${calc.lateMinutes} دقيقة)` : `Late (${calc.lateMinutes} min)`}</span><b>-${formatMoney(Number(calc.lateDeduction))}</b></div>` : ""}
-        ${calc.earlyLeaveDeductDays > 0 ? `<div class="flex justify-between text-amber-700 font-bold"><span>${ar ? `مغادرة مبكرة (${policyLabel}: ${calc.earlyLeaveDeductDays.toFixed(2)}ي)` : `Early leave (${calc.earlyLeaveDeductDays.toFixed(2)}d)`}</span><b>${calc.payType === "fixed" ? "-" + formatMoney(earlyLeaveDeduction) : (ar ? "مخصوم بالساعة" : "Hourly")}</b></div>` : ""}
-        ${calc.payType === "fixed" && deductionAmount > 0 ? `<div class="flex justify-between text-rose-700 font-bold"><span>${ar ? "إجمالي خصم الغياب/المغادرة" : "Total deduction"}</span><b>-${formatMoney(deductionAmount)}</b></div>` : ""}
-        <div class="flex justify-between"><span>${t("basePayLabel")}</span><b>${formatMoney(calc.basePay)}</b></div>
-        <div class="flex justify-between"><span>${t("overtimePayLabel")} (${mult}x)</span><b>${formatMoney(calc.overtimePay)}</b></div>
-        <div class="flex justify-between pt-1.5 border-t border-slate-200 text-emerald-700 text-sm font-extrabold"><span>${t("totalPayLabel")}</span><b>${formatMoney(calc.totalPay)}</b></div>
-      `;
-    };
-    window.saveStaffSalaryCalcLog = async function(uid, displayName) {
-      const member = state.members?.[uid]; if (!member || member.role === "owner" || !can("canViewPayroll")) return;
-      if (!isMemberInMyBranch(member)) return showToast(t("noPermission"), "error");
-      const storeTz = tz();
-      const s = document.getElementById("sal-start")?.value, e = document.getElementById("sal-end")?.value;
-      const { start: startMs } = getDayStartEndMs(s, storeTz);
-      const { end: endMs } = getDayStartEndMs(e, storeTz);
-      const mult = Number(document.getElementById("sal-mult")?.value || 1.5), payType = normalizePayType(document.getElementById("sal-type")?.value || member.payType), payRate = Number(document.getElementById("sal-rate")?.value || 0), payOffDays = document.getElementById("sal-off-paid")?.value !== "0";
-      const overtimeMode = normalizeOvertimeMode(document.getElementById("sal-ot-mode")?.value || state.meta?.overtimeMode || member.overtimeMode);
-      const calc = calcMemberPayrollForRange({ ...member, payType, payRate, payOffDays }, state.attendance?.[uid] || {}, startMs, endMs, mult, { storeMeta: state.meta || {}, payOffDays, overtimeMode });
-      setLoading(true);
-      try {
-        await update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), { payType, payRate, payOffDays, overtimeMode });
-        if (canManageStorePolicy()) await update(ref(db, `commercial_stores/${state.storeId}/meta`), { overtimeMode });
-        await push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "salary_calc", itemName: displayName, user: state.profile?.name || "", note: `${s} → ${e} • ${calc.totalPay} ${state.meta?.currency || ""} • earlyDed: ${calc.earlyLeaveDeductDays}d`, ts: Date.now() });
-        try { await writeAuditLog("salary_calc", displayName, `${calc.totalPay} ${state.meta?.currency || ""}`); } catch (_) {}
-        closeModal();
-        showToast(t("savedToast"), "success");
-      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
-    };
-    window.togglePayrollSelectAll = function(checked) { document.querySelectorAll(".payroll-staff-cb").forEach(cb => { cb.checked = Boolean(checked); }); window.updatePayrollSelectedCount(); };
-    window.updatePayrollSelectedCount = function() {
-      const all = document.querySelectorAll(".payroll-staff-cb"), selected = document.querySelectorAll(".payroll-staff-cb:checked"), countEl = document.getElementById("payroll-selected-count"), allBtn = document.getElementById("payroll-select-all-btn");
-      if (countEl) countEl.textContent = `${selected.length} / ${all.length}`;
-      if (allBtn) { const allChecked = all.length > 0 && selected.length === all.length; allBtn.textContent = allChecked ? t("deselectAll") : t("selectAll"); allBtn.dataset.checked = allChecked ? "1" : "0"; }
-    };
-    window.openExportPayrollModal = function() {
-      if (!can("canViewPayroll")) return showToast(t("noPermission"), "error");
-      const { start, end } = getDefaultPayrollRange(state.meta?.payrollSchedule || {}, tz()), members = getScopedMembers();
-      const otModeDefault = normalizeOvertimeMode(state.meta?.overtimeMode);
-      const ar = isAr();
-      openModal(ar ? "تصدير الرواتب" : "Export payroll", `<form onsubmit="exportAllStaffPayrollCSV(event)" class="space-y-3.5 text-xs"><div class="grid grid-cols-2 gap-2.5"><input type="date" id="payroll-start" value="${start}" required class="px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="date" id="payroll-end" value="${end}" required class="px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div class="grid grid-cols-2 gap-2.5"><select id="payroll-ot-mult" class="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="1">${ar ? "أوفر تايم" : "Overtime"} 1x</option><option value="1.25">${ar ? "أوفر تايم" : "Overtime"} 1.25x</option><option value="1.5" selected>${ar ? "أوفر تايم" : "Overtime"} 1.5x</option><option value="2">${ar ? "أوفر تايم" : "Overtime"} 2x</option></select><select id="payroll-ot-mode" class="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="daily" ${otModeDefault === "daily" ? "selected" : ""}>${getOvertimePolicyLabel("daily", ar)}</option><option value="attended_days" ${otModeDefault === "attended_days" ? "selected" : ""}>${getOvertimePolicyLabel("attended_days", ar)}</option><option value="period_days" ${otModeDefault === "period_days" ? "selected" : ""}>${getOvertimePolicyLabel("period_days", ar)}</option></select></div><div class="space-y-2"><div class="flex items-center justify-between"><span class="font-bold">${t("navStaff")} (<span id="payroll-selected-count" class="font-mono text-emerald-700">${members.length} / ${members.length}</span>)</span><button type="button" id="payroll-select-all-btn" data-checked="1" onclick="togglePayrollSelectAll(this.dataset.checked !== '1')" class="px-3 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-bold text-[11px]">${t("deselectAll")}</button></div><div class="max-h-52 overflow-y-auto space-y-1.5 p-2 rounded-2xl bg-slate-50 border border-slate-100">${members.map(m => `<label class="flex items-center justify-between gap-2.5 p-2.5 rounded-xl bg-white border border-slate-200 cursor-pointer"><div class="flex items-center gap-2.5 min-w-0"><input type="checkbox" value="${m.uid}" checked onchange="updatePayrollSelectedCount()" class="payroll-staff-cb w-4 h-4 accent-emerald-600 rounded shrink-0" /><span class="font-bold text-slate-900 truncate">${m.name || m.uid}</span></div><span class="text-[10px] font-mono text-slate-500">${Number(m.payRate || 0).toFixed(2)}</span></label>`).join("")}</div></div>${exportButtons()}</form>`);
-      window.updatePayrollSelectedCount();
-    };
-    window.exportAllStaffPayrollCSV = async function(e) {
-      e.preventDefault(); if (!can("canViewPayroll")) return;
-      const format = e.submitter?.value || "pdf", people = [];
-      const storeTz = tz();
-      const selectedUids = Array.from(document.querySelectorAll(".payroll-staff-cb:checked")).map(cb => cb.value).filter(uid => {
-        const m = state.members?.[uid];
-        return m && m.role !== "owner" && isMemberInMyBranch(m);
-      });
-      if (!selectedUids.length) return showToast(t("selectAtLeastOne"), "error");
-      const startStr = document.getElementById("payroll-start")?.value, endStr = document.getElementById("payroll-end")?.value, overtimeMult = Number(document.getElementById("payroll-ot-mult")?.value || 1.5);
-      const overtimeMode = normalizeOvertimeMode(document.getElementById("payroll-ot-mode")?.value || state.meta?.overtimeMode);
-      const { start: startMs } = getDayStartEndMs(startStr, storeTz);
-      const { end: endMs } = getDayStartEndMs(endStr, storeTz);
-      const currency = state.meta?.currency || "USD";
-      const headers = ["Store ID", "Store Name", "From", "To", "Staff Name", "Role", "Job Title", "Pay Type", "Overtime Mode", "Pay Rate", "Off Days Paid", "Attended Days", "Absent Days", "Early Leave Deduct Days", "Chargeable Absent Days", "Off Days Count", "Working Days Count", "Gross Hours", "Break Hours", "Total Worked Hours", "Regular Hours", "Overtime Hours", "Base Pay", "Overtime Pay", "Total Pay", "Currency"];
-      let grandTotal = 0;
-      const rows = selectedUids.map(uid => state.members?.[uid]).filter(Boolean).map(m => { const calc = calcMemberPayrollForRange(m, state.attendance?.[m.uid] || {}, startMs, endMs, overtimeMult, { storeMeta: state.meta || {}, overtimeMode }); grandTotal += Number(calc.totalPay || 0); people.push({ name: m.name || "", jobTitle: m.jobTitle || "", calc }); return [state.storeId, state.meta?.storeName || "", startStr, endStr, m.name || "", m.role || "staff", m.jobTitle || "", calc.payType, calc.overtimeMode, Number(m.payRate || 0).toFixed(2), calc.payOffDays ? "yes" : "no", calc.attendedDays, calc.absentDays, calc.earlyLeaveDeductDays, calc.chargeableAbsentDays, calc.offDaysCount, calc.workingDaysCount, calc.grossHours, calc.breakHours, calc.workedHours, calc.regularHours, calc.overtimeHours, calc.basePay, calc.overtimePay, calc.totalPay, currency]; });
-      rows.push(["", "", "", "", "TOTAL", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", grandTotal.toFixed(2), currency]);
-      setLoading(true);
-      try {
-        if (!await exportPayrollFile(format, [headers, ...rows], { ar: state.lang === "ar", storeName: state.meta?.storeName || "", from: startStr, to: endStr, currency, people, total: grandTotal.toFixed(2) }, `payroll_${state.storeId}_${startStr}_to_${endStr}`)) return;
-      } catch (err) { return showToast(formatErr(err), "error"); } finally { setLoading(false); }
-      try { await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "payroll_export", itemName: `${format.toUpperCase()} (${selectedUids.length})`, user: state.profile?.name || "", note: `${startStr} → ${endStr} • ${grandTotal.toFixed(2)} ${currency}`, ts: Date.now() })); } catch (_) {}
-      closeModal(); showToast(t("savedToast"), "success");
-    };
-    window.openFormerStaffModal = function() {
-      if (!isStoreOwner()) return;
-      const ar = isAr(), list = Object.entries(state.formerMembers || {}).sort(([, a], [, b]) => (b.deletedAt || 0) - (a.deletedAt || 0));
-      openModal(ar ? "الموظفين السابقين" : "Former staff", `<div class="space-y-2 text-xs">${list.map(([uid, m]) => `<button type="button" onclick="openFormerStaffRecord('${uid}')" class="w-full p-3 rounded-2xl bg-slate-50 border border-slate-100 text-start"><b class="block text-slate-900">${xmlEsc(m.name)}</b><span class="text-[11px] text-slate-500">${xmlEsc(m.jobTitle || "")}${m.deletedAt ? ` • ${ar ? "انحذف" : "Removed"} <bdi dir="ltr">${getDateKeyFromTs(m.deletedAt, tz())}</bdi>` : ""}</span></button>`).join("")}</div>`);
-    };
-    window.openFormerStaffRecord = function(uid, month = "") {
-      const m = state.formerMembers?.[uid]; if (!isStoreOwner() || !m) return;
-      const ar = isAr(), storeTz = tz(), att = state.attendance?.[uid] || {};
-      const activeMonth = month || getDateKeyFromTs(m.deletedAt || Date.now(), storeTz).slice(0, 7);
-      const [y, mo] = activeMonth.split("-").map(Number);
-      const clock = ts => new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: storeTz }).format(new Date(Number(ts)));
-      const names = { in: ar ? "دخول" : "In", out: ar ? "خروج" : "Out", break: ar ? "استراحة" : "Break", early_leave: ar ? "خروج مبكر" : "Early leave" };
-      let total = 0;
-      const rows = Array.from({ length: new Date(Date.UTC(y, mo, 0)).getUTCDate() }, (_, i) => {
-        const key = `${activeMonth}-${String(i + 1).padStart(2, "0")}`, entries = getEffectiveEntriesForDate(att, key, storeTz);
-        if (!entries.length) return "";
-        const sec = computeDaySummary(entries, key, storeTz).netWorkedSec; total += sec;
-        return `<div class="p-2.5 rounded-xl bg-slate-50 border border-slate-100"><div class="flex justify-between font-bold font-mono" dir="ltr"><span>${key}</span><span class="text-emerald-700">${formatHM(sec)}</span></div><p class="text-[11px] text-slate-500 mt-1">${entries.map(e => `${names[e.type] || e.type} <bdi dir="ltr">${clock(e.ts)}</bdi>`).join(" • ")}</p></div>`;
-      }).join("");
-      openModal(xmlEsc(m.name), `<div class="space-y-2 text-xs"><input type="month" value="${activeMonth}" onchange="openFormerStaffRecord('${uid}', this.value)" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /><div class="flex justify-between font-extrabold"><span>${ar ? "مجموع الشهر" : "Month total"}</span><span class="font-mono text-emerald-700" dir="ltr">${formatHM(total)}</span></div>${rows || `<p class="text-center text-slate-400 py-4">${ar ? "ما في دوام بهالشهر" : "No shifts this month"}</p>`}<button type="button" onclick="openExportSingleStaffPayrollModal('${uid}')" class="w-full py-3 rounded-2xl bg-emerald-600 text-white font-extrabold text-sm">${ar ? "تصدير الراتب" : "Export payroll"}</button><button type="button" onclick="purgeFormerStaff('${uid}')" class="w-full py-3 rounded-2xl bg-rose-50 text-rose-600 border border-rose-200 font-bold text-sm">${ar ? "حذف نهائي" : "Delete permanently"}</button></div>`);
-    };
-    window.purgeFormerStaff = async function(uid) {
-      const m = state.formerMembers?.[uid]; if (!isStoreOwner() || !m) return;
-      const ar = isAr();
-      if (!confirm(ar ? `حذف ${m.name} نهائياً؟ رح ينمسح اسمه وكل دوامه وطلبات إجازاته، وما في رجعة.` : `Permanently delete ${m.name}? Their name, attendance and leave requests will be erased. This cannot be undone.`)) return;
-      setLoading(true);
-      try {
-        const base = `commercial_stores/${state.storeId}`;
-        // الدوام والإجازات أولاً، واسمه آخر إشي: إذا انقطع النت بيضل بالقائمة وبتعيد المحاولة
-        await withTimeout(set(ref(db, `${base}/attendance/${uid}`), null));
-        for (const [id, r] of Object.entries(state.leaveRequests || {})) if (r.uid === uid) await withTimeout(set(ref(db, `${base}/leaveRequests/${id}`), null));
-        await withTimeout(set(ref(db, `${base}/members/${uid}`), null));
-        closeModal({ forceAll: true }); showToast(t("savedToast"), "success");
-      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
-    };
-    window.openExportSingleStaffPayrollModal = function(uid, memberName = "") {
-      if (!can("canViewPayroll")) return;
-      const member = state.members?.[uid] || (isStoreOwner() ? state.formerMembers?.[uid] : null); if (!member || member.role === "owner") return;
-      if (!isMemberInMyBranch(member)) return showToast(t("noPermission"), "error");
-      let { start, end } = getDefaultPayrollRange(state.meta?.payrollSchedule || {}, tz());
-      // الموظف السابق: الفترة بتوقف عند يوم حذفه حتى ما تنحسب الأيام بعدها غياب
-      if (member.deletedAt) { const left = getDateKeyFromTs(member.deletedAt, tz()); if (left < end) end = left; if (start > end) start = `${end.slice(0, 7)}-01`; }
-      const displayName = memberName || member.name || uid;
-      const otModeDefault = normalizeOvertimeMode(state.meta?.overtimeMode || member.overtimeMode);
-      const ar = isAr();
-      openModal(`${ar ? "تصدير" : "Export"} — ${displayName}`, `<form onsubmit="exportSingleStaffPayrollCSV(event, '${uid}', '${displayName.replace(/'/g, "\\'")}')" class="space-y-3.5 text-xs"><div class="grid grid-cols-2 gap-2.5"><input type="date" id="single-payroll-start" value="${start}" required class="px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="date" id="single-payroll-end" value="${end}" required class="px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div class="grid grid-cols-2 gap-2.5"><select id="single-payroll-ot-mult" class="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="1">${ar ? "أوفر تايم" : "Overtime"} 1x</option><option value="1.25">${ar ? "أوفر تايم" : "Overtime"} 1.25x</option><option value="1.5" selected>${ar ? "أوفر تايم" : "Overtime"} 1.5x</option><option value="2">${ar ? "أوفر تايم" : "Overtime"} 2x</option></select><select id="single-payroll-ot-mode" class="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="daily" ${otModeDefault === "daily" ? "selected" : ""}>${getOvertimePolicyLabel("daily", ar)}</option><option value="attended_days" ${otModeDefault === "attended_days" ? "selected" : ""}>${getOvertimePolicyLabel("attended_days", ar)}</option><option value="period_days" ${otModeDefault === "period_days" ? "selected" : ""}>${getOvertimePolicyLabel("period_days", ar)}</option></select></div>${exportButtons()}</form>`);
-    };
-    window.exportSingleStaffPayrollCSV = async function(e, uid, memberName = "") {
-      e.preventDefault(); if (!can("canViewPayroll")) return;
-      const format = e.submitter?.value || "pdf";
-      const storeTz = tz();
-      const member = state.members?.[uid] || (isStoreOwner() ? state.formerMembers?.[uid] : null); if (!member || member.role === "owner") return;
-      if (!isMemberInMyBranch(member)) return showToast(t("noPermission"), "error");
-      const startStr = document.getElementById("single-payroll-start")?.value, endStr = document.getElementById("single-payroll-end")?.value, overtimeMult = Number(document.getElementById("single-payroll-ot-mult")?.value || 1.5);
-      const overtimeMode = normalizeOvertimeMode(document.getElementById("single-payroll-ot-mode")?.value || state.meta?.overtimeMode || member.overtimeMode);
-      const { start: startMs } = getDayStartEndMs(startStr, storeTz);
-      const { end: endMs } = getDayStartEndMs(endStr, storeTz);
-      const currency = state.meta?.currency || "USD";
-      const calc = calcMemberPayrollForRange(member, state.attendance?.[uid] || {}, startMs, endMs, overtimeMult, { storeMeta: state.meta || {}, overtimeMode });
-      const headers = ["Store ID", "Store Name", "From", "To", "Staff Name", "Role", "Job Title", "Pay Type", "Overtime Mode", "Pay Rate", "Off Days Paid", "Attended Days", "Absent Days", "Early Leave Deduct Days", "Chargeable Absent Days", "Off Days Count", "Working Days Count", "Gross Hours", "Break Hours", "Total Worked Hours", "Regular Hours", "Overtime Hours", "Base Pay", "Overtime Pay", "Total Pay", "Currency"];
-      const row = [state.storeId, state.meta?.storeName || "", startStr, endStr, member.name || memberName || "", member.role || "staff", member.jobTitle || "", calc.payType, calc.overtimeMode, Number(member.payRate || 0).toFixed(2), calc.payOffDays ? "yes" : "no", calc.attendedDays, calc.absentDays, calc.earlyLeaveDeductDays, calc.chargeableAbsentDays, calc.offDaysCount, calc.workingDaysCount, calc.grossHours, calc.breakHours, calc.workedHours, calc.regularHours, calc.overtimeHours, calc.basePay, calc.overtimePay, calc.totalPay, currency];
-      setLoading(true);
-      try {
-        const fileName = `payroll_${state.storeId}_${String(member.name || uid).replace(/[^\w\u0600-\u06FF-]+/g, "_")}_${startStr}_to_${endStr}`;
-        const pdfData = { ar: state.lang === "ar", storeName: state.meta?.storeName || "", from: startStr, to: endStr, currency, people: [{ name: member.name || memberName || "", jobTitle: member.jobTitle || "", calc }], total: calc.totalPay };
-        if (!await exportPayrollFile(format, [headers, row], pdfData, fileName)) return;
-      } catch (err) { return showToast(formatErr(err), "error"); } finally { setLoading(false); }
-      try { await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "payroll_export_single", itemName: member.name || memberName || uid, user: state.profile?.name || "", note: `${startStr} → ${endStr} • ${calc.totalPay} ${currency}`, ts: Date.now() })); } catch (_) {}
-      closeModal(); showToast(t("savedToast"), "success");
-    };
-  }
-
-  return { renderLongShiftAlerts, getShiftTimerSnapshot, syncShiftTimerOnly, renderEmployeeShiftTab, renderEmployeeLeavesTab, renderTimesheetsBoardOwner, renderTimesheetsTabOwner, registerWindowHandlers };
-}
+  document.addEventListener("touchstart", e => {
+    reset();
+    const t0 = e.touches[0];
+    if (e.touches.length !== 1 || t0.clientX > EDGE) return;
+    start = { x: t0.clientX, y: t0.clientY }; target = e.target;
+    target.addEventListener("touchmove", move, { passive: false });
+    target.addEventListener("touchend", end);
+    target.addEventListener("touchcancel", reset);
+  }, { passive: true, capture: true });
+})();
