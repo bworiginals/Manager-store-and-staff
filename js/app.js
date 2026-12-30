@@ -3,6 +3,7 @@ import { ref, set, get, push, update, remove, off, query, orderByChild, equalTo 
 import { onValue, resetNet } from "./net.js";
 import { auth, db, secondaryAuth, BILLING_CONFIG, CURRENCIES } from "./firebase.js";
 import { createT, createFormatMoney } from "./i18n.js";
+import { pushSupported, pushEnabled, enablePush, disablePush, syncPush } from "./push.js";
 import { PERMISSION_KEYS, buildPermissionsPreset, normalizeMemberPermissions, createPermissionHelpers } from "./permissions.js";
 import { createTasksLeaveModule, getLeaveInfo, normalizeLeaveConfig, getCurrentYearlyPeriodKey, getCurrentMonthlyPeriodKey } from "./tasks-leave.js";
 import { createInventoryModule } from "./inventory.js";
@@ -14,7 +15,7 @@ import { createSupportLegalModule } from "./modules/support-legal.js";
 import { createStaffAdminModule } from "./modules/staff-admin.js";
 
 const BRANCH_FILTER_STORAGE_KEY = "almudeer_branch_filter";
-const WORKER_BOOTSTRAP_URL = "https://almudeer.ayhamqawasmi14.workers.dev/bootstrap";
+const WORKER_BOOTSTRAP_URL = "https://api.tillcrew.app/bootstrap";
 const SESSION_CACHE_KEY = "almudeer_session_cache_v1";
 
 function saveFullCache() {
@@ -166,7 +167,7 @@ function syncLeaveSectionUI() {
 }
 
 // رقم الإصدار الظاهر للمستخدم (نفس رقم الكاش بملف sw.js)
-const APP_VERSION = "1.45";
+const APP_VERSION = "1.46";
 const versionLabel = document.getElementById("app-version");
 if (versionLabel) versionLabel.textContent = `v${APP_VERSION}`;
 
@@ -385,12 +386,14 @@ async function bootWorkspace(uid, storeId) {
   }
 
   document.getElementById("auth-screen").classList.add("hidden"); document.getElementById("app-shell").classList.remove("hidden"); renderApp(true);
+  syncPush(state.profile, state.lang);
 }
 
 window.handleLogout = async function() {
   state.tabChosen = false;
   try { sessionStorage.removeItem("almudeer-tab"); } catch (_) {}
   stopBarcodeScanner();
+  await stopPushHere();
   detachListeners();
   try { localStorage.removeItem(SESSION_CACHE_KEY); } catch (_) {}
   await signOut(auth);
@@ -478,12 +481,12 @@ function renderSettingsSection(canManageCfg) {
       settingsRow("banknote", ui("موعد دفع الرواتب", "Payroll schedule"), meta.payrollSchedule?.cycle === "weekly" ? ui("أسبوعي", "Weekly") : ui("شهري", "Monthly"), "openPayrollScheduleModal()", "text-emerald-600 bg-emerald-50"),
     ]));
     groups.push(settingsGroup(ui("التطبيق والبيانات", "App & data"), [
-      settingsRow("bell", ui("الإشعارات", "Notifications"), "", "enableBrowserNotifications()"),
       settingsRow("download", ui("نسخة احتياطية", "Backup"), "JSON", "exportStoreBackupJson()", "text-slate-600 bg-slate-100"),
       `<label class="block cursor-pointer">${settingsRow("upload", ui("استعادة نسخة احتياطية", "Restore backup"), "JSON", "this.closest('label').querySelector('input').click()", "text-slate-600 bg-slate-100")}<input type="file" accept=".json,application/json" onchange="importStoreBackupJson(this.files[0]); this.value='';" class="hidden" /></label>`,
     ]));
   }
   groups.push(settingsGroup(ui("الحساب", "Account"), [
+    settingsRow("bell", ui("الإشعارات على هذا الجهاز", "Notifications on this device"), pushEnabled() ? ui("مفعّلة", "On") : ui("متوقفة", "Off"), "togglePushNotifications()"),
     settingsRow("user", t("myInfo"), ui("الاسم، البريد، كلمة السر", "Name, email, password"), "openMyInfoModal()"),
     ...(ownerStore ? [settingsRow("credit-card", ui("الاشتراك", "Subscription"), "", "switchTab('subscriptions')")] : []),
     settingsRow("log-out", t("logoutBtn"), "", "handleLogout()", "text-slate-600 bg-slate-100"),
@@ -491,7 +494,18 @@ function renderSettingsSection(canManageCfg) {
   return `<div class="space-y-3 text-xs">${header}${groups.join("")}${ownerStore ? `<button type="button" onclick="confirmDeleteAccount()" class="w-full py-3 rounded-2xl bg-rose-50 text-rose-600 font-bold">${t("deleteAccount")}</button>` : `<button type="button" onclick="openDeleteMyAccount()" class="w-full py-3 rounded-2xl bg-rose-50 text-rose-600 font-bold">${ui("حذف حسابي", "Delete my account")}</button>`}<p class="text-center text-[11px] text-slate-400 font-mono pt-1" dir="ltr">v${APP_VERSION}</p></div>`;
 }
 
-window.enableBrowserNotifications = async () => { if (!isStoreOwner() || !("Notification" in window)) return showToast(ui("المتصفح لا يدعم الإشعارات", "Notifications not supported"), "error"); if ((await Notification.requestPermission()) !== "granted") return showToast(t("noPermission"), "error"); await update(ref(db, `commercial_stores/${state.storeId}/meta`), { notificationsEnabled: true }); showToast(t("savedToast"), "success"); window.renderApp(); };
+window.togglePushNotifications = async () => {
+  if (pushEnabled()) { await disablePush(); showToast(ui("تم إيقاف الإشعارات على هذا الجهاز", "Notifications turned off"), "info"); return window.renderApp(); }
+  if (!pushSupported()) return showToast(ui("على الآيفون: ضيف التطبيق للشاشة الرئيسية وافتحه من الأيقونة، بعدين فعّل الإشعارات", "On iPhone: add the app to your Home Screen, open it from the icon, then turn notifications on"), "error");
+  try {
+    const result = await enablePush(state.profile, state.lang);
+    if (result === "denied") return showToast(ui("الإذن مرفوض. فعّله من إعدادات التلفون", "Permission denied. Allow it in phone settings"), "error");
+    if (result !== "ok") return showToast(ui("ما قدرنا نفعّل الإشعارات", "Could not turn notifications on"), "error");
+    showToast(ui("تم تفعيل الإشعارات", "Notifications are on"), "success"); window.renderApp();
+  } catch (err) { showToast(formatErr(err, ui("ما قدرنا نفعّل الإشعارات", "Could not turn notifications on")), "error"); }
+};
+// ما بنعلّق الخروج إذا ما في إنترنت
+const stopPushHere = () => Promise.race([disablePush().catch(() => {}), new Promise(r => setTimeout(r, 2500))]);
 window.confirmDeleteAccount = () => { if (!isStoreOwner()) return; openModal(t("deleteAccount"), `<form onsubmit="executeDeleteAccount(event)" class="space-y-3 text-xs"><p class="p-3 rounded-2xl bg-rose-50 text-rose-700 font-bold leading-relaxed">${ui("سيتم حذف حسابك والمتجر وكل بياناته نهائياً، وما في تراجع.", "Your account, the store and all its data are permanently deleted.")}</p><input type="password" id="delete-owner-pass" required autocomplete="current-password" placeholder="${ui("كلمة السر للتأكيد", "Password to confirm")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><button type="submit" class="w-full py-3 rounded-2xl bg-rose-600 text-white font-bold text-sm">${t("deleteAccount")}</button></form>`); };
 // حذف حساب الموظف: بينحذف الدخول والإيميل والصلاحيات، وسجلات الشغل بتضل عند المتجر
 window.openDeleteMyAccount = () => { if (isStoreOwner()) return; openModal(ui("حذف حسابي", "Delete my account"), `<form onsubmit="deleteMyAccount(event)" class="space-y-3 text-xs"><div class="p-3 rounded-2xl bg-rose-50 text-rose-700 font-bold leading-relaxed space-y-1"><p>${ui("• بينحذف دخولك وإيميلك نهائياً، وما في تراجع.", "• Your login and email are deleted permanently.")}</p><p>${ui("• اسمك وسجلات دوامك وراتبك بتضل عند صاحب المتجر كسجلات عمل.", "• Your name, attendance and pay records stay with the store owner as work records.")}</p></div><input type="password" id="delete-my-pass" required autocomplete="current-password" placeholder="${ui("كلمة السر للتأكيد", "Password to confirm")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><button type="submit" class="w-full py-3 rounded-2xl bg-rose-600 text-white font-bold text-sm">${ui("احذف حسابي", "Delete my account")}</button></form>`); };
@@ -504,6 +518,7 @@ window.deleteMyAccount = async e => {
   try {
     await withTimeout(reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, pass)));
     try { await writeAuditLog("account_deleted", state.profile?.name || uid, "profile"); } catch (_) {}
+    await stopPushHere();
     detachListeners();
     await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), { status: "deleted", deletedAt: Date.now(), email: null, permissions: null, canAccessInventory: false }), 35000);
     await withTimeout(deleteUser(user), 35000);
