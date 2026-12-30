@@ -15,7 +15,7 @@ export function createUiShellModule(ctx) {
     const ownerStore = isStoreOwner(), logsBtn = document.getElementById("drawer-logs-btn"), subsBtn = document.getElementById("drawer-subs-btn"), settingsBtn = document.getElementById("drawer-settings-btn");
     if (logsBtn) logsBtn.classList.toggle("hidden", !can("canViewLogs"));
     if (subsBtn) subsBtn.classList.toggle("hidden", !ownerStore);
-    if (settingsBtn) { settingsBtn.classList.remove("hidden"); settingsBtn.classList.toggle("is-locked", !can("canManageSettings")); settingsBtn.classList.toggle("bg-indigo-50", state.activeTab === "settings"); settingsBtn.classList.toggle("text-indigo-700", state.activeTab === "settings"); }
+    if (settingsBtn) { settingsBtn.classList.remove("hidden"); settingsBtn.classList.remove("is-locked"); /* كل مستخدم إله إعدادات حسابه */ settingsBtn.classList.toggle("bg-indigo-50", state.activeTab === "settings"); settingsBtn.classList.toggle("text-indigo-700", state.activeTab === "settings"); }
   }
 
   function showToast(msg, type = "info") {
