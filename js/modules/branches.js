@@ -14,7 +14,7 @@ export function formatStoreOffDaysLabel(weeklyOffDays, isAr = true) {
   const names = isAr ? OFF_DAY_NAMES_AR : OFF_DAY_NAMES_EN;
   return days.map(d => names[d]).join("، ");
 }
-import { planForLimit } from "../firebase.js";
+import { planForLimit, isExpired } from "../firebase.js";
 
 export function createBranchesModule(ctx) {
   const {
@@ -92,7 +92,7 @@ export function createBranchesModule(ctx) {
       if (!canManageBranches() || !can("canManageSettings")) return showToast(t("noPermission"), "error");
       const name = (document.getElementById("new-branch-name")?.value || "").trim();
       if (!name) return;
-      const plan = planForLimit(state.meta?.staffLimit ?? 5);
+      const plan = planForLimit(isExpired(state.meta) ? 5 : state.meta?.staffLimit ?? 5);
       // +1 للفرع الرئيسي
       if (Object.keys(state.branches || {}).length + 1 >= plan.branchLimit) return showToast(state.lang === "ar" ? `خطتك بتسمح ${plan.branchLimit === 1 ? "بفرع واحد" : `بـ ${plan.branchLimit} فروع`}. رقّي الخطة لتضيف أكثر` : `Your plan allows ${plan.branchLimit} branch(es). Upgrade to add more`, "error");
       setLoading(true);
