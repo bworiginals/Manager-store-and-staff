@@ -1,4 +1,4 @@
-import { ref, push, update, get } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { ref, set, push, update, get } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { db, isExpired } from "./firebase.js";
 import { getLeaveInfo as leaveInfoOf } from "./tasks-leave.js";
 import { notify } from "./push.js";
@@ -1226,7 +1226,7 @@ export function createAttendanceModule(ctx) {
   }
 
   function renderTimesheetsTabOwner() {
-    return `${renderTimesheetsBoardOwner()}<div id="owner-leave-host">${renderOwnerLeaveRequestsSection()}</div><div id="tasks-host">${renderTasksSection(true)}</div>`;
+    return renderTimesheetsBoardOwner();
   }
 
   function registerWindowHandlers() {
@@ -2040,11 +2040,49 @@ export function createAttendanceModule(ctx) {
       try { await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "payroll_export", itemName: `${format.toUpperCase()} (${selectedUids.length})`, user: state.profile?.name || "", note: `${startStr} → ${endStr} • ${grandTotal.toFixed(2)} ${currency}`, ts: Date.now() })); } catch (_) {}
       closeModal(); showToast(t("savedToast"), "success");
     };
+    window.openFormerStaffModal = function() {
+      if (!isStoreOwner()) return;
+      const ar = isAr(), list = Object.entries(state.formerMembers || {}).sort(([, a], [, b]) => (b.deletedAt || 0) - (a.deletedAt || 0));
+      openModal(ar ? "الموظفين السابقين" : "Former staff", `<div class="space-y-2 text-xs">${list.map(([uid, m]) => `<button type="button" onclick="openFormerStaffRecord('${uid}')" class="w-full p-3 rounded-2xl bg-slate-50 border border-slate-100 text-start"><b class="block text-slate-900">${xmlEsc(m.name)}</b><span class="text-[11px] text-slate-500">${xmlEsc(m.jobTitle || "")}${m.deletedAt ? ` • ${ar ? "انحذف" : "Removed"} <bdi dir="ltr">${getDateKeyFromTs(m.deletedAt, tz())}</bdi>` : ""}</span></button>`).join("")}</div>`);
+    };
+    window.openFormerStaffRecord = function(uid, month = "") {
+      const m = state.formerMembers?.[uid]; if (!isStoreOwner() || !m) return;
+      const ar = isAr(), storeTz = tz(), att = state.attendance?.[uid] || {};
+      const activeMonth = month || getDateKeyFromTs(m.deletedAt || Date.now(), storeTz).slice(0, 7);
+      const [y, mo] = activeMonth.split("-").map(Number);
+      const clock = ts => new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: storeTz }).format(new Date(Number(ts)));
+      const names = { in: ar ? "دخول" : "In", out: ar ? "خروج" : "Out", break: ar ? "استراحة" : "Break", early_leave: ar ? "خروج مبكر" : "Early leave" };
+      let total = 0;
+      const rows = Array.from({ length: new Date(Date.UTC(y, mo, 0)).getUTCDate() }, (_, i) => {
+        const key = `${activeMonth}-${String(i + 1).padStart(2, "0")}`, entries = getEffectiveEntriesForDate(att, key, storeTz);
+        if (!entries.length) return "";
+        const sec = computeDaySummary(entries, key, storeTz).netWorkedSec; total += sec;
+        return `<div class="p-2.5 rounded-xl bg-slate-50 border border-slate-100"><div class="flex justify-between font-bold font-mono" dir="ltr"><span>${key}</span><span class="text-emerald-700">${formatHM(sec)}</span></div><p class="text-[11px] text-slate-500 mt-1">${entries.map(e => `${names[e.type] || e.type} <bdi dir="ltr">${clock(e.ts)}</bdi>`).join(" • ")}</p></div>`;
+      }).join("");
+      openModal(xmlEsc(m.name), `<div class="space-y-2 text-xs"><input type="month" value="${activeMonth}" onchange="openFormerStaffRecord('${uid}', this.value)" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /><div class="flex justify-between font-extrabold"><span>${ar ? "مجموع الشهر" : "Month total"}</span><span class="font-mono text-emerald-700" dir="ltr">${formatHM(total)}</span></div>${rows || `<p class="text-center text-slate-400 py-4">${ar ? "ما في دوام بهالشهر" : "No shifts this month"}</p>`}<button type="button" onclick="openExportSingleStaffPayrollModal('${uid}')" class="w-full py-3 rounded-2xl bg-emerald-600 text-white font-extrabold text-sm">${ar ? "تصدير الراتب" : "Export payroll"}</button><button type="button" onclick="purgeFormerStaff('${uid}')" class="w-full py-3 rounded-2xl bg-rose-50 text-rose-600 border border-rose-200 font-bold text-sm">${ar ? "حذف نهائي" : "Delete permanently"}</button></div>`);
+    };
+    window.purgeFormerStaff = async function(uid) {
+      const m = state.formerMembers?.[uid]; if (!isStoreOwner() || !m) return;
+      const ar = isAr();
+      if (!confirm(ar ? `حذف ${m.name} نهائياً؟ رح ينمسح اسمه وكل دوامه وطلبات إجازاته، وما في رجعة.` : `Permanently delete ${m.name}? Their name, attendance and leave requests will be erased. This cannot be undone.`)) return;
+      setLoading(true);
+      try {
+        const base = `commercial_stores/${state.storeId}`;
+        // الدوام والإجازات أولاً، واسمه آخر إشي: إذا انقطع النت بيضل بالقائمة وبتعيد المحاولة
+        await withTimeout(set(ref(db, `${base}/attendance/${uid}`), null));
+        for (const [id, r] of Object.entries(state.leaveRequests || {})) if (r.uid === uid) await withTimeout(set(ref(db, `${base}/leaveRequests/${id}`), null));
+        await withTimeout(set(ref(db, `${base}/members/${uid}`), null));
+        closeModal({ forceAll: true }); showToast(t("savedToast"), "success");
+      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
+    };
     window.openExportSingleStaffPayrollModal = function(uid, memberName = "") {
       if (!can("canViewPayroll")) return;
-      const member = state.members?.[uid]; if (!member || member.role === "owner") return;
+      const member = state.members?.[uid] || (isStoreOwner() ? state.formerMembers?.[uid] : null); if (!member || member.role === "owner") return;
       if (!isMemberInMyBranch(member)) return showToast(t("noPermission"), "error");
-      const { start, end } = getDefaultPayrollRange(state.meta?.payrollSchedule || {}, tz()), displayName = memberName || member.name || uid;
+      let { start, end } = getDefaultPayrollRange(state.meta?.payrollSchedule || {}, tz());
+      // الموظف السابق: الفترة بتوقف عند يوم حذفه حتى ما تنحسب الأيام بعدها غياب
+      if (member.deletedAt) { const left = getDateKeyFromTs(member.deletedAt, tz()); if (left < end) end = left; if (start > end) start = `${end.slice(0, 7)}-01`; }
+      const displayName = memberName || member.name || uid;
       const otModeDefault = normalizeOvertimeMode(state.meta?.overtimeMode || member.overtimeMode);
       const ar = isAr();
       openModal(`${ar ? "تصدير" : "Export"} — ${displayName}`, `<form onsubmit="exportSingleStaffPayrollCSV(event, '${uid}', '${displayName.replace(/'/g, "\\'")}')" class="space-y-3.5 text-xs"><div class="grid grid-cols-2 gap-2.5"><input type="date" id="single-payroll-start" value="${start}" required class="px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="date" id="single-payroll-end" value="${end}" required class="px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div class="grid grid-cols-2 gap-2.5"><select id="single-payroll-ot-mult" class="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="1">${ar ? "أوفر تايم" : "Overtime"} 1x</option><option value="1.25">${ar ? "أوفر تايم" : "Overtime"} 1.25x</option><option value="1.5" selected>${ar ? "أوفر تايم" : "Overtime"} 1.5x</option><option value="2">${ar ? "أوفر تايم" : "Overtime"} 2x</option></select><select id="single-payroll-ot-mode" class="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="daily" ${otModeDefault === "daily" ? "selected" : ""}>${getOvertimePolicyLabel("daily", ar)}</option><option value="attended_days" ${otModeDefault === "attended_days" ? "selected" : ""}>${getOvertimePolicyLabel("attended_days", ar)}</option><option value="period_days" ${otModeDefault === "period_days" ? "selected" : ""}>${getOvertimePolicyLabel("period_days", ar)}</option></select></div>${exportButtons()}</form>`);
@@ -2053,7 +2091,7 @@ export function createAttendanceModule(ctx) {
       e.preventDefault(); if (!can("canViewPayroll")) return;
       const format = e.submitter?.value || "pdf";
       const storeTz = tz();
-      const member = state.members?.[uid]; if (!member || member.role === "owner") return;
+      const member = state.members?.[uid] || (isStoreOwner() ? state.formerMembers?.[uid] : null); if (!member || member.role === "owner") return;
       if (!isMemberInMyBranch(member)) return showToast(t("noPermission"), "error");
       const startStr = document.getElementById("single-payroll-start")?.value, endStr = document.getElementById("single-payroll-end")?.value, overtimeMult = Number(document.getElementById("single-payroll-ot-mult")?.value || 1.5);
       const overtimeMode = normalizeOvertimeMode(document.getElementById("single-payroll-ot-mode")?.value || state.meta?.overtimeMode || member.overtimeMode);
