@@ -42,6 +42,15 @@ export const BILLING_CONFIG = {
 // الخطة بتتحدد من حد الموظفين (ما بيقدر العميل يغيّره)
 export const planForLimit = limit => BILLING_CONFIG.plans.find(p => Number(limit) <= p.staffLimit) || BILLING_CONFIG.plans[BILLING_CONFIG.plans.length - 1];
 
+// انتهاء الاشتراك: meta.paidUntil بصيغة "2027-01-30" (بنحط من Firebase بس)، شغال لآخر هداك اليوم
+export const daysLeft = meta => {
+  if (!meta?.paidUntil) return null;
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: meta.timezone || "Asia/Amman" }).format(new Date());
+  const left = Math.round((Date.parse(meta.paidUntil) - Date.parse(today)) / 86400000);
+  return Number.isNaN(left) ? null : left;
+};
+export const isExpired = meta => (daysLeft(meta) ?? 0) < 0;
+
 export const app = initializeApp(firebaseConfig);
 export const auth = (() => {
   try {
