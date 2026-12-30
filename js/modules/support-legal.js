@@ -52,6 +52,7 @@ export function createSupportLegalModule(ctx) {
 
       openModal(`${t("contactUs")} — ${ui("دعم المشتركين", "Support")}`, `
         <form onsubmit="submitPlatformSupportTicket(event)" class="space-y-3 text-xs">
+          <p class="text-center text-slate-600">${ui("أو راسلنا على", "Or email us at")} <a href="mailto:support@tillcrew.app" dir="ltr" class="font-bold text-indigo-700 underline">support@tillcrew.app</a></p>
           <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-1 text-[11px] text-slate-600">
             <div>${ui("المتجر", "Store")}: <b class="text-slate-900">${escapeSupportHtml(state.meta?.storeName || state.storeId || "—")}</b></div>
             <div>${ui("الحساب", "Account")}: <b class="text-slate-900">${escapeSupportHtml(user.email || user.uid)}</b></div>
