@@ -34,6 +34,8 @@
         }
       }
       window.addEventListener("error", function (e) {
+        // "Script error." بدون اسم ملف: من كود خارجي (مثل قائمة المشاركة بالآيفون)، مش من التطبيق
+        if (!e.filename && /^Script error\.?$/.test(e.message || "")) return;
         const msg = e.message || (e.error && e.error.message) || "Script error";
         const src = e.filename ? ` (${e.filename.split("/").pop()}:${e.lineno})` : "";
         showBootError(msg + src);
