@@ -1,4 +1,6 @@
 // الدفع بالفيزا والماستركارد ع الموقع عن طريق Paddle (مش داخل تطبيق الآيفون)
+import { auth } from "./firebase.js";
+
 const PADDLE = {
   env: "live", // للتجربة: "sandbox" مع مفتاح وأرقام أسعار التجريبي
   token: "live_15c3e4ba9e3065b2c1847969bf0", // client-side token، مش سري
@@ -12,6 +14,21 @@ const PADDLE = {
 
 // اشتراك بيتجدد لحاله فعلاً (الاشتراكات التجريبية القديمة ما بتنحسب)
 export const autoRenewing = meta => !!meta?.autoRenew && meta.paddleEnv === PADDLE.env;
+
+// في اشتراك بنقدر نلغيه؟ (شغال وبيتجدد، أو متأخر بالدفع)
+export const canCancel = meta => meta?.paddleEnv === PADDLE.env && !!meta.paddleSubscriptionId
+  && meta.billingStatus !== "canceled" && (!!meta.autoRenew || meta.billingStatus !== "active");
+
+// الإلغاء بيمر على سيرفرنا، ورابط كامل عشان يشتغل من تطبيق الآيفون كمان
+export async function cancelSubscription({ storeId, now = false }) {
+  const token = await auth.currentUser.getIdToken();
+  const res = await fetch("https://tillcrew.app/api/cancel", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ storeId, now })
+  });
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `http_${res.status}`);
+}
 
 export const paddleAvailable = storeId =>
   !window.Capacitor?.isNativePlatform?.() && (PADDLE.env === "live" || PADDLE.testStores.includes(storeId));
