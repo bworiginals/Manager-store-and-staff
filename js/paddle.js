@@ -1,14 +1,17 @@
 // الدفع بالفيزا والماستركارد ع الموقع عن طريق Paddle (مش داخل تطبيق الآيفون)
 const PADDLE = {
-  env: "sandbox", // بس نصير حقيقيين: "live" مع مفتاح وأرقام أسعار جديدة
-  token: "test_1b6f3739e19cc8b6a4036f0491e", // مفتاح عرض، مش سري
+  env: "live", // للتجربة: "sandbox" مع مفتاح وأرقام أسعار التجريبي
+  token: "live_15c3e4ba9e3065b2c1847969bf0", // client-side token، مش سري
   testStores: ["ST-YSPFD8"], // بالوضع التجريبي الدفع ظاهر لهدول المتاجر بس
   prices: {
-    team15: { monthly: "pri_01mb5z69h2yvage7jzf5w64td8", annual: "pri_01mb5z8zww6ne1rh5sgm23dtav" },
-    team30: { monthly: "pri_01mb5zcdd74p3xky5npnyq1r66", annual: "pri_01mb5zdgx0tsnc5zh13zrtcs73" },
-    unlimited: { monthly: "pri_01mb60ag9ehkx2v4edm6s9seq7", annual: "pri_01mb60kz2nab4rs0sd7bg9fk4v" }
+    team15: { monthly: "pri_01mb68qk49as4sj0385r188pbc", annual: "pri_01mb68rfvc50y7k726h8gcpve7" },
+    team30: { monthly: "pri_01mb68v13x0mrh7xnmd1cpjw4e", annual: "pri_01mb68vvejsyvzpvrv4s9be5j0" },
+    unlimited: { monthly: "pri_01mb68ywdpjd842ww5nj72mrqj", annual: "pri_01mb69029yp4p9aj938seewfd9" }
   }
 };
+
+// اشتراك بيتجدد لحاله فعلاً (الاشتراكات التجريبية القديمة ما بتنحسب)
+export const autoRenewing = meta => !!meta?.autoRenew && meta.paddleEnv === PADDLE.env;
 
 export const paddleAvailable = storeId =>
   !window.Capacitor?.isNativePlatform?.() && (PADDLE.env === "live" || PADDLE.testStores.includes(storeId));
