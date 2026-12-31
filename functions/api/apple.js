@@ -133,6 +133,24 @@ export function onRequestOptions({ request }) {
   return new Response(null, { status: 204, headers: cors(request) });
 }
 
+// فحص المفتاح: بنفتح /api/apple بالمتصفح. ما بيرجّع أي سر
+export async function onRequestGet({ env }) {
+  const names = ["APPLE_IAP_KEY", "APPLE_IAP_KEY_ID", "APPLE_IAP_ISSUER_ID", "FIREBASE_SERVICE_ACCOUNT"];
+  const missing = names.filter(name => !env[name]);
+  let result;
+  if (missing.length) result = `ناقص: ${missing.join(", ")}`;
+  else {
+    try {
+      const res = await fetch(`${APPLE_HOSTS[1]}/inApps/v1/subscriptions/1`, { headers: { Authorization: `Bearer ${await appleToken(env)}` } });
+      result = res.status === 401 ? "Apple رفضت المفتاح. تأكد من التلات قيم"
+        : res.status < 500 ? "تمام ✅ المفتاح شغال" : `Apple ما ردّت (${res.status}). جرّب كمان شوي`;
+    } catch (_) {
+      result = "نص APPLE_IAP_KEY غلط. لازم يكون محتوى ملف .p8 كله";
+    }
+  }
+  return new Response(result, { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+}
+
 export async function onRequestPost({ request, env }) {
   if (!env.APPLE_IAP_KEY || !env.APPLE_IAP_KEY_ID || !env.APPLE_IAP_ISSUER_ID || !env.FIREBASE_SERVICE_ACCOUNT)
     return answer(request, 503, { error: "not_configured" });
