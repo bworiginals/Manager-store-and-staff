@@ -1,6 +1,8 @@
 import { ref, set, update } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { createUserWithEmailAndPassword, sendPasswordResetEmail, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { normalizeOffDaysList, formatStoreOffDaysLabel } from "./branches.js";
+import { policyMeta } from "../tasks-leave.js";
+import { getDateKeyFromTs, getStoreTimeZone } from "../attendance.js";
 
 const OFF_DAY_NAMES_AR = ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
 const OFF_DAY_NAMES_EN = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -61,24 +63,21 @@ export function createStaffAdminModule(ctx) {
   function renderStaffShiftInputs(prefix = "staff", offPrefix = "staff", member = null, isAr = true) {
     const startId = `${prefix}-shift-start`;
     const endId = `${prefix}-shift-end`;
-    const graceId = `${prefix}-grace-min`;
     const startVal = member?.shiftStart || "09:00";
     const endVal = member?.shiftEnd || "17:00";
-    const graceVal = Number(member?.graceMinutes ?? 10);
     const shiftHours = computeShiftDurationHours(startVal, endVal);
     const syncCall = `syncStaffShiftPolicyLabel('${prefix}', '${offPrefix}')`;
 
     return `
       <div class="space-y-2.5 text-xs overflow-hidden">
         <div class="flex items-center justify-between gap-2">
-          <span class="font-extrabold text-slate-800">${isAr ? "مواعيد الدوام والسماح" : "Shift & Grace Period"}</span>
+          <span class="font-extrabold text-slate-800">${isAr ? "مواعيد الدوام" : "Shift hours"}</span>
           <span id="${prefix}-shift-hours-badge" class="text-[10px] font-mono font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-full shrink-0" dir="ltr">${shiftHours}h</span>
         </div>
         <div class="space-y-2">
           <div class="min-w-0"><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "بداية الدوام" : "Shift start"}</label><input type="time" id="${startId}" value="${startVal}" oninput="${syncCall}" onchange="${syncCall}" onblur="${syncCall}" class="block w-full max-w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200 bg-white font-mono text-sm appearance-none" dir="ltr" /></div>
           <div class="min-w-0"><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "نهاية الدوام" : "Shift end"}</label><input type="time" id="${endId}" value="${endVal}" oninput="${syncCall}" onchange="${syncCall}" onblur="${syncCall}" class="block w-full max-w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200 bg-white font-mono text-sm appearance-none" dir="ltr" /></div>
         </div>
-        <div class="min-w-0"><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "سماح التأخير (دقيقة)" : "Grace period (min)"}</label><input type="number" min="0" max="120" id="${graceId}" value="${graceVal}" class="block w-full max-w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200 bg-white font-mono text-sm" dir="ltr" /></div>
       </div>
     `;
   }
@@ -87,8 +86,6 @@ export function createStaffAdminModule(ctx) {
     const mode = member?.offDayMode || "inherit";
     const selectedDays = new Set(normalizeOffDaysList(member?.weeklyOffDays));
     const payOff = member?.payOffDays !== false;
-    const earlyLeavePolicy = member?.earlyLeavePolicy === "half_day" ? "half_day" : "proportional";
-    const shiftHours = computeShiftDurationHours(member?.shiftStart || "09:00", member?.shiftEnd || "17:00");
     const dayNames = isAr ? OFF_DAY_NAMES_AR : OFF_DAY_NAMES_EN;
     const storeOffLabel = formatStoreOffDaysLabel(state.meta?.weeklyOffDays ?? [5], isAr);
 
@@ -98,16 +95,10 @@ export function createStaffAdminModule(ctx) {
           <div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "نظام العطلة الأسبوعية" : "Weekly off-day rule"}</label><select id="${prefix}-off-mode" onchange="toggleStaffOffDaysBox('${prefix}')" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="inherit" ${mode === "inherit" ? "selected" : ""}>${isAr ? "يتبع عطلة الإدارة" : "Inherit store off days"}</option><option value="none" ${mode === "none" ? "selected" : ""}>${isAr ? "بدون عطل أسبوعية" : "No weekly off days"}</option><option value="custom" ${mode === "custom" ? "selected" : ""}>${isAr ? "أيام عطلة خاصة" : "Custom off days"}</option></select></div>
           <div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "أجر العطلة" : "Off-day pay"}</label><select id="${prefix}-pay-off" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="1" ${payOff ? "selected" : ""}>${isAr ? "أجر العطلة: مدفوع" : "Off days: Paid"}</option><option value="0" ${!payOff ? "selected" : ""}>${isAr ? "أجر العطلة: غير مدفوع" : "Off days: Unpaid"}</option></select></div>
         </div>
+        <p class="text-[10px] leading-relaxed text-slate-500">${isAr ? "مدفوعة: العطلة بتنحسب بأجرها. غير مدفوعة: بتنخصم من رصيد الإجازات، وإذا خلص الرصيد بتكون بدون أجر." : "Paid: off days are paid. Unpaid: they use the leave balance, then go unpaid."}</p>
         <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-indigo-50/70 border border-indigo-100 text-[11px]">
           <span class="text-slate-700">${isAr ? "عطلة الإدارة الحالية:" : "Current admin off days:"} <b class="text-indigo-900">${escapeSupportHtml(storeOffLabel)}</b></span>
           ${isStoreOwner() && can("canManageSettings") ? `<button type="button" onclick="openStoreOffDaysModal('${prefix}')" class="px-2.5 py-1 rounded-lg bg-white border border-indigo-200 text-indigo-700 font-bold shrink-0">${isAr ? "تعديل" : "Edit"}</button>` : ""}
-        </div>
-        <div class="space-y-1">
-          <label class="block text-[10px] font-bold text-slate-600">${isAr ? "خصم المغادرة المبكرة (بعد نفاد الرصيد)" : "Early leave deduction (after balance)"}</label>
-          <select id="${prefix}-early-leave-policy" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold">
-            <option value="proportional" ${earlyLeavePolicy === "proportional" ? "selected" : ""}>${isAr ? `نسبة وتناسب (حسب الساعات الناقصة من ${shiftHours}h)` : `Proportional (${shiftHours}h shift)`}</option>
-            <option value="half_day" ${earlyLeavePolicy === "half_day" ? "selected" : ""}>${isAr ? "نصف يوم ثابت (0.5 يوم)" : "Fixed half day (0.5)"}</option>
-          </select>
         </div>
         <div id="${prefix}-off-days-box" class="${mode === "custom" ? "" : "hidden"} space-y-1.5 pt-1">
           <span class="block text-[11px] font-bold text-slate-600">${isAr ? "اختر أيام العطلة الخاصة بالموظف:" : "Select custom off days:"}</span>
@@ -117,20 +108,85 @@ export function createStaffAdminModule(ctx) {
     `;
   }
 
+  // خصم التأخير الخاص بالموظف
+  function renderLateHtml(prefix = "staff", member = null, isAr = true) {
+    const cfg = (member?.lateDeduction || state.meta?.lateDeduction) || {};
+    const grace = Number(member?.lateDeduction ? member.graceMinutes ?? 10 : (cfg.enabled ? cfg.graceMinutes : member?.graceMinutes) ?? 10);
+    const label = "block text-[10px] font-bold text-slate-600 mb-1", field = "w-full px-2.5 py-2 rounded-xl border border-slate-200 bg-white font-bold";
+    const select = (name, title, value, options, extra = "") => `<div ${extra}><label class="${label}">${title}</label><select id="${prefix}-late-${name}" onchange="syncLateForm('${prefix}')" class="${field}">${options.map(([v, text]) => `<option value="${v}" ${String(value) === String(v) ? "selected" : ""}>${text}</option>`).join("")}</select></div>`;
+    const source = cfg.source || "salary", method = cfg.method || "actual";
+    const hide = show => (show ? "" : 'class="hidden"');
+    const graceHtml = `<div><label class="${label}">${isAr ? "سماح التأخير (دقيقة)" : "Grace period (min)"}</label><input type="number" min="0" max="180" id="${prefix}-grace-min" value="${grace}" class="${field} font-mono" dir="ltr" /></div>`;
+    if (!isStoreOwner()) return `<div class="space-y-2.5 text-xs">${graceHtml}</div>`;
+    return `
+      <div class="space-y-2.5 text-xs">
+        ${graceHtml}
+        <label class="flex items-center justify-between p-3 rounded-xl bg-white border border-slate-200 font-bold"><span>${isAr ? "خصم على التأخير" : "Deduct for lateness"}</span><input type="checkbox" id="${prefix}-late-enabled" ${cfg.enabled ? "checked" : ""} onchange="syncLateForm('${prefix}')" class="w-5 h-5 accent-indigo-600" /></label>
+        <div id="${prefix}-late-options" class="space-y-2.5 ${cfg.enabled ? "" : "hidden"}">
+          ${select("source", isAr ? "من وين ينخصم" : "Deduct from", source, [["salary", isAr ? "الراتب" : "Salary"], ["annual", isAr ? "الإجازة السنوية" : "Annual leave"], ["monthly", isAr ? "الإجازة الشهرية" : "Monthly leave"], ["balance", isAr ? "رصيد الموظف (حسب نوعه)" : "Employee's own leave type"]])}
+          ${select("fallback", isAr ? "إذا خلص الرصيد (وما كان مسموح بالسالب)" : "When balance runs out", cfg.fallback || "salary", [["salary", isAr ? "الباقي من الراتب" : "Take the rest from salary"], ["none", isAr ? "ما ينخصم إشي" : "No deduction"]], `data-late="leave" ${hide(source !== "salary")}`)}
+          ${select("method", isAr ? "كيف تنحسب المدة" : "How much", method, [["actual", isAr ? "دقايق التأخير بالزبط" : "Exact minutes late"], ["round", isAr ? "تقريب لأعلى" : "Round up"], ["fixed", isAr ? "قيمة ثابتة لكل مرة" : "Fixed per lateness"]])}
+          ${select("round", isAr ? "التقريب لأقرب" : "Round up to", cfg.roundMinutes || 30, [[15, isAr ? "ربع ساعة" : "15 min"], [30, isAr ? "نص ساعة" : "30 min"], [60, isAr ? "ساعة" : "1 hour"]], `data-late="round" ${hide(method === "round")}`)}
+          ${select("fixed", isAr ? "كل تأخير بيساوي" : "Each lateness counts as", cfg.fixedDays || 0.25, [[0.25, isAr ? "ربع يوم" : "Quarter day"], [0.5, isAr ? "نص يوم" : "Half day"], [1, isAr ? "يوم كامل" : "Full day"]], `data-late="fixed" ${hide(method === "fixed")}`)}
+          ${select("multiplier", isAr ? "مضاعفة الخصم" : "Multiplier", cfg.multiplier || 1, [[1, isAr ? "بدون مضاعفة" : "None"], [1.5, "×1.5"], [2, "×2"]])}
+          <div><label class="${label}">${isAr ? "مرات تأخير بالشهر بدون خصم" : "Free late arrivals per month"}</label><input type="number" id="${prefix}-late-free" min="0" max="31" value="${cfg.freePerMonth || 0}" class="${field} font-mono" dir="ltr" /></div>
+          <p class="p-2.5 rounded-xl bg-amber-50 text-amber-900 text-[10px] leading-relaxed">${isAr ? "إذا تعدّى السماح بتنحسب الدقايق من بداية الدوام. بينحسب من يوم التشغيل وطالع، وصاحب الأجر بالساعة ما عليه خصم إضافي." : "Past the grace period, minutes count from shift start. Applies from the day you turn it on; hourly employees get no extra deduction."}${cfg.enabled && cfg.since ? ` <span dir="ltr">(${cfg.since})</span>` : ""}</p>
+        </div>
+      </div>
+    `;
+  }
+
+  // يقرأ إعدادات الخصم (للمالك فقط)
+  function readDeductionsFromForm(prefix, prevMember = null) {
+    const toggle = document.getElementById(`${prefix}-late-enabled`);
+    if (!isStoreOwner() || !toggle) return {};
+    const val = name => document.getElementById(`${prefix}-late-${name}`)?.value;
+    const old = (prevMember?.lateDeduction || state.meta?.lateDeduction) || {}, enabled = toggle.checked;
+    const clamp = (n, max) => (Number.isFinite(n) ? Math.min(max, Math.max(0, Math.round(n))) : 0);
+    const lateDeduction = {
+      enabled, since: enabled ? (old.enabled && old.since ? old.since : getDateKeyFromTs(Date.now(), getStoreTimeZone(state.meta))) : null,
+      graceMinutes: clamp(parseFloat(document.getElementById(`${prefix}-grace-min`)?.value ?? 10), 180), freePerMonth: clamp(parseFloat(val("free")), 31),
+      source: val("source"), fallback: val("fallback"), method: val("method"),
+      roundMinutes: Number(val("round")), fixedDays: Number(val("fixed")), multiplier: Number(val("multiplier"))
+    };
+    return { lateDeduction, leaveOverdraft: document.getElementById(`${prefix}-overdraft`)?.value === "negative" };
+  }
+
+  function lateSummary(member, isAr) {
+    const cfg = (member?.lateDeduction || state.meta?.lateDeduction) || {};
+    if (!cfg.enabled) return isAr ? "متوقف" : "Off";
+    const from = { salary: isAr ? "الراتب" : "salary", annual: isAr ? "الإجازة السنوية" : "annual leave", monthly: isAr ? "الإجازة الشهرية" : "monthly leave", balance: isAr ? "رصيد الإجازات" : "leave balance" }[cfg.source || "salary"];
+    return isAr ? `شغّال • من ${from}` : `On • from ${from}`;
+  }
+
   function renderLeavesBalanceHtml(prefix = "staff", member = null, isAr = true) {
     const cfg = normalizeLeaveConfig(member || {}, state.meta || {});
     const leave = getLeaveInfo(member || {}, state.meta || {});
+    const overdraft = Boolean(policyMeta(member || {}, state.meta).leaveOverdraft);
+    const early = member?.earlyLeavePolicy === "half_day" ? "half_day" : "proportional";
+    const shiftHours = computeShiftDurationHours(member?.shiftStart || "09:00", member?.shiftEnd || "17:00");
+    const label = "block text-[10px] font-bold text-slate-600 mb-1", field = "w-full px-2.5 py-2 rounded-xl border border-slate-200 bg-white font-bold";
+    return `
+      <div class="space-y-2.5 text-xs">
+        <div class="grid grid-cols-3 gap-2">
+          <div><label class="${label}">${isAr ? "رصيد شهري (يوم)" : "Monthly days"}</label><input type="number" step="0.5" min="0" id="${prefix}-leave-monthly" value="${cfg.monthlyAllowance}" class="${field} font-mono" dir="ltr" /></div>
+          <div><label class="${label}">${isAr ? "رصيد سنوي (يوم)" : "Annual days"}</label><input type="number" step="0.5" min="0" id="${prefix}-leave-annual" value="${cfg.annualAllowance}" class="${field} font-mono" dir="ltr" /></div>
+          <div><label class="${label}">${isAr ? "المستخدم (تلقائي)" : "Used (auto)"}</label><div id="${prefix}-leave-used-display" class="w-full px-2.5 py-2 rounded-xl border border-slate-200 bg-slate-100 text-slate-700 font-mono" dir="ltr">${Number(leave.used ?? 0).toFixed(2)}</div></div>
+        </div>
+        ${isStoreOwner() ? `<div><label class="${label}">${isAr ? "لما يخلص الرصيد" : "When balance runs out"}</label><select id="${prefix}-overdraft" class="${field}"><option value="salary" ${overdraft ? "" : "selected"}>${isAr ? "يخصم من الراتب" : "Deduct from salary"}</option><option value="negative" ${overdraft ? "selected" : ""}>${isAr ? "الرصيد ينزل للسالب" : "Balance goes negative"}</option></select></div>` : ""}
+        <div><label class="${label}">${isAr ? "المغادرة المبكرة بتنحسب" : "Early leave counts as"}</label><select id="${prefix}-early-leave-policy" class="${field}"><option value="proportional" ${early === "proportional" ? "selected" : ""}>${isAr ? `نسبة وتناسب (حسب الساعات الناقصة من ${shiftHours}h)` : `Proportional (${shiftHours}h shift)`}</option><option value="half_day" ${early === "half_day" ? "selected" : ""}>${isAr ? "نصف يوم ثابت (0.5 يوم)" : "Fixed half day (0.5)"}</option></select></div>
+        <p class="text-[10px] leading-relaxed text-slate-500">${isAr ? "الإجازة المقبولة والمغادرة المبكرة بينخصموا من الرصيد أول." : "Approved leave and early leave use the balance first."}</p>
+      </div>
+    `;
+  }
+
+  function renderRolloverHtml(prefix = "staff", member = null, isAr = true) {
+    const cfg = normalizeLeaveConfig(member || {}, state.meta || {});
     const showHireDate = cfg.renewalAnchor === "hire_date" || cfg.monthlyAnchorMode === "hire_day";
     const syncCall = `syncHireDateVisibility('${prefix}')`;
 
     return `
       <div class="space-y-2.5 text-xs">
-        <div class="grid grid-cols-3 gap-2">
-          <div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "إجازات شهرية" : "Monthly"}</label><input type="number" step="0.5" min="0" id="${prefix}-leave-monthly" value="${cfg.monthlyAllowance}" class="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white font-mono" dir="ltr" /></div>
-          <div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "إجازات سنوية" : "Annual"}</label><input type="number" step="0.5" min="0" id="${prefix}-leave-annual" value="${cfg.annualAllowance}" class="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white font-mono" dir="ltr" /></div>
-          <div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "المستخدم (تلقائي)" : "Used (auto)"}</label><div id="${prefix}-leave-used-display" class="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-100 text-slate-700 font-mono text-xs" dir="ltr">${Number(leave.used ?? 0).toFixed(2)}</div></div>
-        </div>
-
         <div class="grid grid-cols-2 gap-2">
           <div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "مرجع التجديد السنوي" : "Annual renewal"}</label><select id="${prefix}-renewal-anchor" onchange="${syncCall}" class="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white font-bold text-[11px]"><option value="calendar_year" ${cfg.renewalAnchor === "calendar_year" ? "selected" : ""}>${isAr ? "بداية السنة" : "Calendar year"}</option><option value="hire_date" ${cfg.renewalAnchor === "hire_date" ? "selected" : ""}>${isAr ? "من تاريخ التعيين" : "From hire date"}</option></select></div>
           <div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "مرجع التجديد الشهري" : "Monthly renewal"}</label><select id="${prefix}-monthly-anchor" onchange="${syncCall}" class="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white font-bold text-[11px]"><option value="calendar_month" ${cfg.monthlyAnchorMode === "calendar_month" ? "selected" : ""}>${isAr ? "بداية كل شهر" : "Monthly"}</option><option value="hire_day" ${cfg.monthlyAnchorMode === "hire_day" ? "selected" : ""}>${isAr ? "حسب يوم التعيين" : "Hire day"}</option></select></div>
@@ -290,6 +346,14 @@ export function createStaffAdminModule(ctx) {
       box.classList.toggle("hidden", !shouldShow);
     };
 
+    window.syncLateForm = function(prefix = "staff") {
+      const val = name => document.getElementById(`${prefix}-late-${name}`)?.value;
+      const show = { leave: val("source") !== "salary", round: val("method") === "round", fixed: val("method") === "fixed" };
+      const box = document.getElementById(`${prefix}-late-options`); if (!box) return;
+      box.classList.toggle("hidden", !document.getElementById(`${prefix}-late-enabled`)?.checked);
+      box.querySelectorAll("[data-late]").forEach(el => el.classList.toggle("hidden", !show[el.dataset.late]));
+    };
+
     window.toggleStaffOffDaysBox = function(prefix = "staff") {
       const mode = document.getElementById(`${prefix}-off-mode`)?.value;
       const box = document.getElementById(`${prefix}-off-days-box`);
@@ -333,7 +397,7 @@ export function createStaffAdminModule(ctx) {
       const roleSelectHtml = isStoreOwner()
         ? `<div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "الدور" : "Role"}</label><select id="staff-role" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="staff">${isAr ? "موظف" : "Staff"}</option><option value="branch_manager">${isAr ? "مدير فرع" : "Branch Manager"}</option></select></div>`
         : `<div><label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "الدور" : "Role"}</label><div class="px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-700">${isAr ? "موظف" : "Staff"}</div></div>`;
-      openModal(t("addStaff"), `<form onsubmit="createStaffAccount(event)" class="space-y-3 text-xs"><input type="text" id="staff-name" required placeholder="${t("staffNameLabel")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="text" id="staff-job-title" placeholder="${escapeSupportHtml(jobTitlePh)}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><div class="grid grid-cols-2 gap-2.5">${branchSelectHtml}${isStoreOwner() ? "" : roleSelectHtml}</div><input type="email" id="staff-email" required placeholder="staff@store.com" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="password" id="staff-password" required minlength="6" placeholder="${t("passwordLabel")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />${canSeePay() ? `<div class="grid grid-cols-2 gap-2.5"><select id="staff-pay-type" class="px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="fixed">${t("payFixed")}</option><option value="hourly">${t("payHourly")}</option></select><input type="number" step="0.01" id="staff-pay-rate" value="0" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200" /></div>` : ""}<div class="p-3 rounded-2xl bg-slate-50 border border-slate-200">${renderStaffShiftInputs("staff", "add-staff", null, isAr)}</div><div class="p-3 rounded-2xl bg-slate-50 border border-slate-200">${renderOffDaysOnlyHtml("add-staff", null, isAr)}</div><div class="p-3 rounded-2xl bg-slate-50 border border-slate-200">${renderLeavesBalanceHtml("add-staff", null, isAr)}</div><div class="p-3 rounded-2xl bg-slate-50 border border-slate-200">${renderPermissionsEditorHtml("staff", buildPermissionsPreset("basic", false))}</div><button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">${t("saveBtn")}</button></form>`);
+      openModal(t("addStaff"), `<form onsubmit="createStaffAccount(event)" class="space-y-3 text-xs"><input type="text" id="staff-name" required placeholder="${t("staffNameLabel")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="text" id="staff-job-title" placeholder="${escapeSupportHtml(jobTitlePh)}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><div class="grid grid-cols-2 gap-2.5">${branchSelectHtml}${isStoreOwner() ? "" : roleSelectHtml}</div><input type="email" id="staff-email" required placeholder="staff@store.com" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><input type="password" id="staff-password" required minlength="6" placeholder="${t("passwordLabel")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" />${canSeePay() ? `<div class="grid grid-cols-2 gap-2.5"><select id="staff-pay-type" class="px-3 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="fixed">${t("payFixed")}</option><option value="hourly">${t("payHourly")}</option></select><input type="number" step="0.01" id="staff-pay-rate" value="0" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200" /></div>` : ""}<div class="p-3 rounded-2xl bg-slate-50 border border-slate-200">${renderStaffShiftInputs("staff", "add-staff", null, isAr)}</div>${wrapAccordionSection("add-late", isAr ? "التأخير وخصمه" : "Lateness", "", renderLateHtml("staff", null, isAr))}${wrapAccordionSection("add-off", isAr ? "العطل الأسبوعية" : "Weekly off days", "", renderOffDaysOnlyHtml("add-staff", null, isAr))}${wrapAccordionSection("add-leaves", isAr ? "رصيد الإجازات وخصمه" : "Leave balance", "", renderLeavesBalanceHtml("add-staff", null, isAr))}${wrapAccordionSection("add-rollover", isAr ? "تجديد وترحيل الرصيد" : "Renewal & rollover", "", renderRolloverHtml("add-staff", null, isAr))}<div class="p-3 rounded-2xl bg-slate-50 border border-slate-200">${renderPermissionsEditorHtml("staff", buildPermissionsPreset("basic", false))}</div><button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">${t("saveBtn")}</button></form>`);
     };
 
     window.createStaffAccount = async e => {
@@ -346,11 +410,13 @@ export function createStaffAdminModule(ctx) {
       const shiftStart = document.getElementById("staff-shift-start")?.value || "09:00";
       const shiftEnd = document.getElementById("staff-shift-end")?.value || "17:00";
       const { offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, hireDate, leaveConfig } = readStaffOffDaysFromForm("add-staff", null);
+      const newDeductions = readDeductionsFromForm("staff", null);
+      if (newDeductions.lateDeduction) newDeductions.leaveOverdraft = document.getElementById("add-staff-overdraft")?.value === "negative";
       const now = Date.now();
       setLoading(true, ui("جاري إنشاء حساب الموظف...", "Creating account..."));
       try {
         const cred = await withTimeout(createUserWithEmailAndPassword(secondaryAuth, email, document.getElementById("staff-password").value), 25000);
-        await withTimeout(set(ref(db, `commercial_stores/${state.storeId}/members/${cred.user.uid}`), { uid: cred.user.uid, name, jobTitle, email, role, branchId, hireDate, status: "active", canAccessInventory: Boolean(finalPerms.canManageInventory), permissions: finalPerms, payType: document.getElementById("staff-pay-type")?.value === "hourly" ? "hourly" : "fixed", payRate: Number(document.getElementById("staff-pay-rate")?.value || 0), shiftStart, shiftEnd, graceMinutes: Math.max(0, Number(document.getElementById("staff-grace-min")?.value ?? 10)), offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, leaveConfig, createdAt: now }), 25000);
+        await withTimeout(set(ref(db, `commercial_stores/${state.storeId}/members/${cred.user.uid}`), { uid: cred.user.uid, name, jobTitle, email, role, branchId, hireDate, status: "active", canAccessInventory: Boolean(finalPerms.canManageInventory), permissions: finalPerms, payType: document.getElementById("staff-pay-type")?.value === "hourly" ? "hourly" : "fixed", payRate: Number(document.getElementById("staff-pay-rate")?.value || 0), shiftStart, shiftEnd, graceMinutes: Math.max(0, Number(document.getElementById("staff-grace-min")?.value ?? 10)), offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, leaveConfig, ...newDeductions, createdAt: now }), 25000);
         await signOut(secondaryAuth); await writeAuditLog("staff_add", name, `${role} • ${getBranchName(branchId)}`); closeModal({ forceAll: true }); showToast(t("savedToast"), "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
@@ -426,9 +492,11 @@ export function createStaffAdminModule(ctx) {
 
       openModal(`${t("editTask")} — ${m.name}`, `<form onsubmit="saveStaffEdit(event, '${uid}')" class="space-y-2.5 text-xs">
         ${wrapAccordionSection("acc-basic", canSeePay() ? (isAr ? "البيانات والراتب" : "Profile & Salary") : (isAr ? "البيانات" : "Profile"), canSeePay() ? `${getBranchName(m.branchId)} • ${Number(m.payRate || 0)}` : getBranchName(m.branchId), basicBody, false)}
-        ${wrapAccordionSection("acc-shift", isAr ? "الدوام والسماح" : "Shift & Grace", `${m.shiftStart || "09:00"} - ${m.shiftEnd || "17:00"}`, renderStaffShiftInputs("edit-staff", "edit-staff", m, isAr), false)}
-        ${wrapAccordionSection("acc-off-days", isAr ? "العطل الأسبوعية والخصومات" : "Off Days & Deductions", `${isAr ? "الإدارة" : "Admin"}: ${storeOffLabel}`, renderOffDaysOnlyHtml("edit-staff", m, isAr), false)}
-        ${wrapAccordionSection("acc-leaves", isAr ? "الإجازات والترحيل" : "Leave & Rollover", `${isAr ? `شهري ${cfg.monthlyAllowance} • سنوي ${cfg.annualAllowance}` : `M ${cfg.monthlyAllowance} • Y ${cfg.annualAllowance}`}`, renderLeavesBalanceHtml("edit-staff", m, isAr), false)}
+        ${wrapAccordionSection("acc-shift", isAr ? "مواعيد الدوام" : "Shift hours", `<span dir="ltr">${m.shiftStart || "09:00"} - ${m.shiftEnd || "17:00"}</span>`, renderStaffShiftInputs("edit-staff", "edit-staff", m, isAr), false)}
+        ${wrapAccordionSection("acc-late", isStoreOwner() ? (isAr ? "التأخير وخصمه" : "Lateness") : (isAr ? "سماح التأخير" : "Grace period"), isStoreOwner() ? lateSummary(m, isAr) : "", renderLateHtml("edit-staff", m, isAr), false)}
+        ${wrapAccordionSection("acc-off-days", isAr ? "العطل الأسبوعية" : "Weekly off days", `${m.offDayMode === "none" ? (isAr ? "بدون عطل" : "None") : m.offDayMode === "custom" ? formatStoreOffDaysLabel(m.weeklyOffDays || [], isAr) : `${isAr ? "حسب المتجر" : "Store"}: ${storeOffLabel}`} • ${m.payOffDays === false ? (isAr ? "غير مدفوعة" : "Unpaid") : (isAr ? "مدفوعة" : "Paid")}`, renderOffDaysOnlyHtml("edit-staff", m, isAr), false)}
+        ${wrapAccordionSection("acc-leaves", isAr ? "رصيد الإجازات وخصمه" : "Leave balance", `${isAr ? `شهري ${cfg.monthlyAllowance} • سنوي ${cfg.annualAllowance} • بعد الرصيد: ${policyMeta(m, state.meta).leaveOverdraft ? "بالسالب" : "من الراتب"}` : `M ${cfg.monthlyAllowance} • Y ${cfg.annualAllowance} • then ${policyMeta(m, state.meta).leaveOverdraft ? "negative" : "salary"}`}`, renderLeavesBalanceHtml("edit-staff", m, isAr), false)}
+        ${wrapAccordionSection("acc-rollover", isAr ? "تجديد وترحيل الرصيد" : "Renewal & rollover", cfg.renewalAnchor === "hire_date" ? (isAr ? "بيتجدد من تاريخ التعيين" : "Renews on hire date") : (isAr ? "بيتجدد بداية السنة" : "Renews each year"), renderRolloverHtml("edit-staff", m, isAr), false)}
         ${isStoreOwner() ? wrapAccordionSection("acc-perms", isAr ? "الصلاحيات" : "Permissions", isAr ? "اضغط لعرض أو تعديل الصلاحيات" : "Tap to view or edit permissions", renderPermissionsEditorHtml("edit-staff", { ...perms, _role: m.role }), false) : ""}
         <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">${t("saveBtn")}</button>
         ${isStoreOwner() ? `<button type="button" onclick="deleteStaffMember('${uid}')" class="w-full py-3 rounded-2xl bg-rose-50 text-rose-600 border border-rose-200 font-bold text-sm">${isAr ? "حذف الموظف" : "Delete employee"}</button>` : ""}
@@ -461,9 +529,10 @@ export function createStaffAdminModule(ctx) {
       const shiftEnd = document.getElementById("edit-staff-shift-end")?.value || "17:00";
       const { offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, hireDate, leaveConfig, applyRolloverNow } = readStaffOffDaysFromForm("edit-staff", m);
 
+      const deductions = readDeductionsFromForm("edit-staff", m);
       const finalLeaveConfig = { ...leaveConfig };
       if (applyRolloverNow) {
-        const info = getLeaveInfo({ ...m, leaveConfig }, state.meta || {});
+        const info = getLeaveInfo({ ...m, ...deductions, leaveConfig }, state.meta || {});
         if (leaveConfig.rolloverYearly !== false) {
           const remY = Number(info.annualRemaining || 0);
           const capY = leaveConfig.yearlyRolloverCap;
@@ -483,11 +552,12 @@ export function createStaffAdminModule(ctx) {
 
       setLoading(true);
       try {
-        const changes = { name, jobTitle, email, role, branchId, hireDate, payType: document.getElementById("edit-staff-pay-type")?.value === "hourly" ? "hourly" : "fixed", payRate: Number(document.getElementById("edit-staff-pay-rate")?.value || 0), canAccessInventory: Boolean(permissions.canManageInventory), permissions, shiftStart, shiftEnd, graceMinutes: Math.max(0, Number(document.getElementById("edit-staff-grace-min")?.value ?? 10)), offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, leaveConfig: finalLeaveConfig };
+        const changes = { name, jobTitle, email, role, branchId, hireDate, payType: document.getElementById("edit-staff-pay-type")?.value === "hourly" ? "hourly" : "fixed", payRate: Number(document.getElementById("edit-staff-pay-rate")?.value || 0), canAccessInventory: Boolean(permissions.canManageInventory), permissions, shiftStart, shiftEnd, graceMinutes: Math.max(0, Number(document.getElementById("edit-staff-grace-min")?.value ?? 10)), offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, leaveConfig: finalLeaveConfig, ...deductions };
         if (!isStoreOwner()) { delete changes.role; delete changes.branchId; delete changes.permissions; delete changes.canAccessInventory; }
         if (!can("canViewPayroll")) delete changes.leaveConfig;
         if (!canSeePay()) { delete changes.payType; delete changes.payRate; }
         await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), changes), 25000);
+        if (deductions.lateDeduction) window.applyLateLedger?.();
         await writeAuditLog("staff_edit", name, `${role} • ${getBranchName(branchId)}${applyRolloverNow ? " • rollover" : ""}`); closeModal({ forceAll: true }); showToast(t("savedToast"), "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
