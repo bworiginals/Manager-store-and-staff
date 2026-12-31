@@ -105,11 +105,16 @@ async function apply(db, storeId, sub) {
   const mine = meta.billingSource === "apple" && meta.appleOriginalTransactionId === sub.id;
   const plan = String(sub.tx.productId || "").split(".")[2];
   const active = (sub.status === 1 || sub.status === 4) && !sub.tx.revocationDate;
-  let changes;
+  let changes, next = null;
   if (active) {
     const end = Math.max(sub.tx.expiresDate || 0, sub.renewal.gracePeriodExpiresDate || 0);
     if (!PLANS[plan] || !end) return { active: false };
+    // تحويل مؤجل: Apple بتطبقه عند التجديد (تنزيل الخطة أو تغيير المدة)
+    const cycleOf = id => String(id).endsWith(".annual") ? "annual" : "monthly";
+    const nextId = sub.renewal.autoRenewStatus === 1 ? sub.renewal.autoRenewProductId : null;
+    if (nextId && nextId !== sub.tx.productId && PLANS[nextId.split(".")[2]]) next = { plan: nextId.split(".")[2], cycle: cycleOf(nextId) };
     changes = {
+      billingCycle: cycleOf(sub.tx.productId), nextPlan: next?.plan || null, nextCycle: next?.cycle || null,
       plan, ...PLANS[plan], billingStatus: "active", billingSource: "apple",
       appleOriginalTransactionId: sub.id, appleEnv: sub.environment,
       paidUntil: dayIn(end + 2 * 86400000, timeZone), // يومين سماح للتجديد
@@ -119,14 +124,14 @@ async function apply(db, storeId, sub) {
   } else if (!mine) {
     return { active: false };
   } else if (sub.status === 3) {
-    changes = { billingStatus: "past_due", autoRenew: false };
+    changes = { billingStatus: "past_due", autoRenew: false, nextPlan: null, nextCycle: null };
   } else {
     // منتهي أو مسترجع
     const end = dayIn(sub.tx.revocationDate ? Date.now() - 86400000 : sub.tx.expiresDate || Date.now(), timeZone);
-    changes = { billingStatus: "canceled", autoRenew: false, paidUntil: meta.paidUntil && meta.paidUntil < end ? meta.paidUntil : end };
+    changes = { billingStatus: "canceled", autoRenew: false, nextPlan: null, nextCycle: null, paidUntil: meta.paidUntil && meta.paidUntil < end ? meta.paidUntil : end };
   }
   await db(`commercial_stores/${storeId}/meta`, "PATCH", { ...changes, updatedAt: Date.now() });
-  return { active, plan: active ? plan : null };
+  return { active, plan: active ? plan : null, next };
 }
 
 export function onRequestOptions({ request }) {
