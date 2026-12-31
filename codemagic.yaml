@@ -1,9 +1,14 @@
 workflows:
-  ios-test:
-    name: iOS test build
+  ios-testflight:
+    name: iOS TestFlight
     instance_type: mac_mini_m2
-    max_build_duration: 30
+    max_build_duration: 45
+    integrations:
+      app_store_connect: tillcrew
     environment:
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: app.tillcrew
       node: 24
       xcode: latest
     scripts:
@@ -16,21 +21,52 @@ workflows:
           cd mobile
           npm install
           npx cap add ios
-          /usr/libexec/PlistBuddy -c "Add :NSLocationWhenInUseUsageDescription string 'Tillcrew uses your location to confirm you are at the store when you clock in or out.'" ios/App/App/Info.plist
+          P=ios/App/App/Info.plist
+          /usr/libexec/PlistBuddy -c "Add :NSLocationWhenInUseUsageDescription string 'Tillcrew uses your location to confirm you are at the store when you clock in or out.'" $P
+          /usr/libexec/PlistBuddy -c "Add :NSCameraUsageDescription string 'Tillcrew uses the camera when you attach a photo or video to a support message.'" $P
+          /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string 'Tillcrew uses the microphone when you record a video for a support message.'" $P
+          /usr/libexec/PlistBuddy -c "Add :NSPhotoLibraryUsageDescription string 'Tillcrew lets you attach photos or videos to a support message.'" $P
+          /usr/libexec/PlistBuddy -c "Add :ITSAppUsesNonExemptEncryption bool false" $P
           npx cap sync ios
-      - name: Build for the simulator
+      - name: App icon
         script: |
-          cd mobile
-          xcodebuild -project ios/App/App.xcodeproj -scheme App -sdk iphonesimulator -configuration Debug -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
-      - name: Take a screenshot
+          python3 - <<'PY'
+          import zlib, struct
+          N = 1024
+          BG, WHITE, GOLD = (79, 70, 229), (255, 255, 255), (251, 191, 36)
+          # نفس شعار التطبيق (مرسوم على 512 ومكبّر مرتين): (x, y1, y2, r, color)
+          shapes = [(276, 324, 324, 104, WHITE), (512, 324, 324, 104, GOLD), (748, 324, 324, 104, WHITE), (512, 576, 720, 104, GOLD)]
+          rows = bytearray()
+          for y in range(N):
+              row = bytearray(bytes(BG) * N)
+              for cx, y1, y2, r, color in shapes:
+                  dy = y + 0.5 - min(max(y + 0.5, y1), y2)
+                  if abs(dy) > r + 1:
+                      continue
+                  for x in range(cx - r - 2, cx + r + 2):
+                      a = min(1.0, max(0.0, r + 0.5 - ((x + 0.5 - cx) ** 2 + dy * dy) ** 0.5))
+                      if a:
+                          for c in range(3):
+                              row[x * 3 + c] = round(row[x * 3 + c] * (1 - a) + color[c] * a)
+              rows += b"\x00" + row
+          def chunk(tag, data):
+              return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+          png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", N, N, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(bytes(rows), 9)) + chunk(b"IEND", b"")
+          open("mobile/ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png", "wb").write(png)
+          PY
+      - name: Set the build number
         script: |
-          cd mobile
-          ID=$(xcrun simctl list devices available | grep -m1 "iPhone" | grep -oE "[0-9A-F-]{36}")
-          xcrun simctl boot "$ID"
-          xcrun simctl bootstatus "$ID" -b
-          xcrun simctl install "$ID" build/Build/Products/Debug-iphonesimulator/App.app
-          xcrun simctl launch "$ID" app.tillcrew
-          sleep 30
-          xcrun simctl io "$ID" screenshot screen.png
+          cd mobile/ios/App
+          agvtool new-version -all "$PROJECT_BUILD_NUMBER"
+      - name: Sign the app
+        script: |
+          xcode-project use-profiles --project mobile/ios/App/App.xcodeproj
+      - name: Build the app file
+        script: |
+          xcode-project build-ipa --project mobile/ios/App/App.xcodeproj --scheme App
     artifacts:
-      - mobile/screen.png
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+    publishing:
+      app_store_connect:
+        auth: integration
