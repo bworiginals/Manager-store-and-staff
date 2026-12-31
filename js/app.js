@@ -189,7 +189,7 @@ function syncLeaveSectionUI() {
 }
 
 // رقم الإصدار الظاهر للمستخدم (نفس رقم الكاش بملف sw.js)
-const APP_VERSION = "1.63";
+const APP_VERSION = "1.64";
 const versionLabel = document.getElementById("app-version");
 if (versionLabel) versionLabel.textContent = `v${APP_VERSION}`;
 
@@ -508,7 +508,7 @@ function renderSettingsSection(canManageCfg) {
   if (canEditStoreCfg) {
     const dayNames = isArLang() ? ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"] : ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     const offDays = [].concat(meta.weeklyOffDays ?? [5]).map(Number).filter(d => d >= 0 && d <= 6);
-    const off = ui("متوقف", "Off"), geo = meta.geoFence || {}, late = meta.lateDeduction || {};
+    const off = ui("متوقف", "Off"), geo = meta.geoFence || {};
     groups.push(settingsGroup(ui("المتجر", "Store"), [
       settingsRow("store", ui("بيانات المتجر", "Store details"), `${escapeSupportHtml(meta.currency || "JOD")} • <span dir="ltr">${escapeSupportHtml(storeTz)}</span>`, "openStoreInfoModal()"),
       settingsRow("map-pin", ui("الفروع", "Branches"), `${Object.keys(state.branches || {}).length + 1}`, "openBranchesModal()", "text-amber-600 bg-amber-50"),
@@ -516,8 +516,6 @@ function renderSettingsSection(canManageCfg) {
     groups.push(settingsGroup(ui("الدوام والرواتب", "Attendance & payroll"), [
       settingsRow("calendar-off", ui("أيام العطلة", "Weekly off days"), offDays.length ? offDays.map(d => dayNames[d]).join("، ") : ui("لا يوجد", "None"), "openStoreOffDaysModal()"),
       settingsRow("locate-fixed", ui("موقع الدوام (GPS)", "Work location (GPS)"), geo.enabled ? `${ui("مفعّل", "On")} • ${Number(geo.radiusMeters || 100)} ${ui("متر", "m")}` : off, "openGeoFenceModal()"),
-      settingsRow("alarm-clock", ui("خصم التأخير", "Late deduction"), late.enabled ? `${ui("من", "From")} ${{ salary: ui("الراتب", "salary"), annual: ui("الإجازة السنوية", "annual leave"), monthly: ui("الإجازة الشهرية", "monthly leave"), balance: ui("رصيد الموظف", "leave balance") }[late.source || "salary"]} • ${ui("سماح", "Grace")} ${Number(late.graceMinutes ?? 10)} ${ui("د", "min")}` : off, "openLateModal()", "text-rose-600 bg-rose-50"),
-      settingsRow("calendar-minus", ui("عند انتهاء رصيد الإجازات", "When leave runs out"), meta.leaveOverdraft ? ui("الرصيد ينزل للسالب", "Balance goes negative") : ui("يخصم من الراتب", "Deduct from salary"), "openLeaveOverdraftModal()", "text-amber-600 bg-amber-50"),
       settingsRow("banknote", ui("موعد دفع الرواتب", "Payroll schedule"), meta.payrollSchedule?.cycle === "weekly" ? ui("أسبوعي", "Weekly") : ui("شهري", "Monthly"), "openPayrollScheduleModal()", "text-emerald-600 bg-emerald-50"),
     ]));
     groups.push(settingsGroup(ui("التطبيق والبيانات", "App & data"), [
