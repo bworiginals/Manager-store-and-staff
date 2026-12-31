@@ -2,7 +2,7 @@
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title id="page-title">Tillcrew</title>
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -22,6 +22,19 @@
     .no-scrollbar::-webkit-scrollbar { display: none; }
     .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
     #side-drawer { transition: transform 0.22s ease; }
+    /* الآيفون: ما نخلي إشي يتخبى ورا شريط الساعة فوق أو خط الرجوع تحت */
+    :root { --sat: env(safe-area-inset-top, 0px); --sab: env(safe-area-inset-bottom, 0px); }
+    body { padding-top: var(--sat); }
+    body::before { content: ""; position: fixed; top: 0; left: 0; right: 0; height: var(--sat); background: #fff; z-index: 45; pointer-events: none; }
+    #app-shell header { top: var(--sat); }
+    #app-shell nav { padding-bottom: calc(0.375rem + var(--sab)); }
+    #toast-container { top: calc(1rem + var(--sat)); }
+    #side-drawer { padding-top: calc(1.25rem + var(--sat)); padding-bottom: calc(1.25rem + var(--sab)); }
+    #modal-backdrop { padding-top: calc(1rem + var(--sat)); padding-bottom: calc(1rem + var(--sab)); }
+    #modal-backdrop > div { max-height: min(88vh, 100%); }
+    /* حقول التاريخ على الآيفون كانت تطلع برا المربع */
+    input[type="date"], input[type="month"] { -webkit-appearance: none; appearance: none; display: block; box-sizing: border-box; min-width: 0; max-width: 100%; min-height: 2.4em; }
+    input[type="date"]::-webkit-date-and-time-value { margin: 0; min-height: 1.4em; }
   </style>
   <script>
     (function () {
@@ -238,7 +251,7 @@
   </div>
 
   <!-- Single Module Entry Point -->
-  <script type="module" src="js/app.js?v=1.65"></script>
+  <script type="module" src="js/app.js?v=1.66"></script>
   <script>if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("sw.js"));</script>
   <script>
     // السحب للتحديث: الشريط العلوي ثابت والمحتوى ينزل من تحته
