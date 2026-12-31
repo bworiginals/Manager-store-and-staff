@@ -189,7 +189,7 @@ function syncLeaveSectionUI() {
 }
 
 // رقم الإصدار الظاهر للمستخدم (نفس رقم الكاش بملف sw.js)
-const APP_VERSION = "1.64";
+const APP_VERSION = "1.65";
 const versionLabel = document.getElementById("app-version");
 if (versionLabel) versionLabel.textContent = `v${APP_VERSION}`;
 
