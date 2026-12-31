@@ -140,12 +140,17 @@ export async function onRequestGet({ env }) {
   let result;
   if (missing.length) result = `ناقص: ${missing.join(", ")}`;
   else {
-    try {
-      const res = await fetch(`${APPLE_HOSTS[1]}/inApps/v1/subscriptions/1`, { headers: { Authorization: `Bearer ${await appleToken(env)}` } });
-      result = res.status === 401 ? "Apple رفضت المفتاح. تأكد من التلات قيم"
-        : res.status < 500 ? "تمام ✅ المفتاح شغال" : `Apple ما ردّت (${res.status}). جرّب كمان شوي`;
-    } catch (_) {
-      result = "نص APPLE_IAP_KEY غلط. لازم يكون محتوى ملف .p8 كله";
+    // معلومات عن شكل القيمة بس (الطول وأولها وآخرها)، مش محتواها
+    const value = String(env.APPLE_IAP_KEY).trim();
+    const shape = `الطول ${value.length}، BEGIN ${value.includes("BEGIN PRIVATE KEY") ? "✅" : "❌"}، END ${value.includes("END PRIVATE KEY") ? "✅" : "❌"}`;
+    let token;
+    try { token = await appleToken(env); } catch (err) { result = `نص APPLE_IAP_KEY ما انقرأ (${err.name}). ${shape}`; }
+    if (token) {
+      try {
+        const res = await fetch(`${APPLE_HOSTS[1]}/inApps/v1/subscriptions/1`, { headers: { Authorization: `Bearer ${token}` } });
+        result = res.status === 401 ? "Apple رفضت المفتاح. تأكد من التلات قيم"
+          : res.status < 500 ? "تمام ✅ المفتاح شغال" : `Apple ما ردّت (${res.status}). جرّب كمان شوي`;
+      } catch (err) { result = `ما قدرنا نوصل لـ Apple (${err.name}). جرّب كمان شوي`; }
     }
   }
   return new Response(result, { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
