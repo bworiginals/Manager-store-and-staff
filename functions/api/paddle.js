@@ -1,12 +1,12 @@
 // بيستقبل إشعارات Paddle وبيفعّل الخطة بقاعدة البيانات
-// الأسرار بـ Cloudflare مش هون: PADDLE_WEBHOOK_SECRET و FIREBASE_SERVICE_ACCOUNT
+// الأسرار بـ Cloudflare مش هون: PADDLE_LIVE_WEBHOOK_SECRET و FIREBASE_SERVICE_ACCOUNT
 const DB = "https://manager-store-and-staf-default-rtdb.europe-west1.firebasedatabase.app";
-const SANDBOX = true;
+const SANDBOX = false;
 const TEST_STORES = ["ST-YSPFD8"];
 const PLANS = {
-  team15: { staffLimit: 15, branchLimit: 3, prices: ["pri_01mb5z69h2yvage7jzf5w64td8", "pri_01mb5z8zww6ne1rh5sgm23dtav"] },
-  team30: { staffLimit: 30, branchLimit: 6, prices: ["pri_01mb5zcdd74p3xky5npnyq1r66", "pri_01mb5zdgx0tsnc5zh13zrtcs73"] },
-  unlimited: { staffLimit: 9999, branchLimit: 9999, prices: ["pri_01mb60ag9ehkx2v4edm6s9seq7", "pri_01mb60kz2nab4rs0sd7bg9fk4v"] }
+  team15: { staffLimit: 15, branchLimit: 3, prices: ["pri_01mb68qk49as4sj0385r188pbc", "pri_01mb68rfvc50y7k726h8gcpve7"] },
+  team30: { staffLimit: 30, branchLimit: 6, prices: ["pri_01mb68v13x0mrh7xnmd1cpjw4e", "pri_01mb68vvejsyvzpvrv4s9be5j0"] },
+  unlimited: { staffLimit: 9999, branchLimit: 9999, prices: ["pri_01mb68ywdpjd842ww5nj72mrqj", "pri_01mb69029yp4p9aj938seewfd9"] }
 };
 const enc = new TextEncoder();
 const reply = (text, status = 200) => new Response(text, { status });
@@ -48,9 +48,9 @@ async function googleToken(account) {
 const dayIn = (time, timeZone) => new Intl.DateTimeFormat("en-CA", { timeZone }).format(new Date(time));
 
 export async function onRequestPost({ request, env }) {
-  if (!env.PADDLE_WEBHOOK_SECRET || !env.FIREBASE_SERVICE_ACCOUNT) return reply("not configured", 503);
+  if (!env.PADDLE_LIVE_WEBHOOK_SECRET || !env.FIREBASE_SERVICE_ACCOUNT) return reply("not configured", 503);
   const body = await request.text();
-  if (!(await validSignature(request.headers.get("Paddle-Signature"), body, env.PADDLE_WEBHOOK_SECRET))) return reply("bad signature", 401);
+  if (!(await validSignature(request.headers.get("Paddle-Signature"), body, env.PADDLE_LIVE_WEBHOOK_SECRET))) return reply("bad signature", 401);
 
   const event = JSON.parse(body);
   if (!String(event.event_type).startsWith("subscription.")) return reply("ignored");
@@ -96,7 +96,7 @@ export async function onRequestPost({ request, env }) {
 
   const saved = await fetch(url, {
     method: "PATCH", headers,
-    body: JSON.stringify({ ...changes, paddleSubscriptionId: sub.id, paddleEventAt: at, updatedAt: Date.now() })
+    body: JSON.stringify({ ...changes, paddleSubscriptionId: sub.id, paddleEnv: SANDBOX ? "sandbox" : "live", paddleEventAt: at, updatedAt: Date.now() })
   });
   if (!saved.ok) throw new Error(`write ${saved.status}`);
   return reply("ok");
