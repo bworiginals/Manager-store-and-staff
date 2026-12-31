@@ -1,6 +1,7 @@
 import { ref, update } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { planForLimit, daysLeft } from "../firebase.js";
 import { notify } from "../push.js";
+import { paddleAvailable, openPaddleCheckout } from "../paddle.js";
 
 export function createBillingUiModule(ctx) {
   const {
@@ -20,11 +21,11 @@ export function createBillingUiModule(ctx) {
   const billingCycle = () => state.billingCycle === "annual" ? "annual" : "monthly";
   const legalLinks = () => `<a href="https://tillcrew.app/privacy.html" target="_blank" rel="noopener noreferrer" class="underline hover:text-indigo-700">${L("سياسة الخصوصية", "Privacy Policy")}</a><a href="https://tillcrew.app/terms.html" target="_blank" rel="noopener noreferrer" class="underline hover:text-indigo-700">${L("شروط الاستخدام", "Terms of Use")}</a>`;
 
-  const expiringSoon = () => { const d = daysLeft(state.meta); return d !== null && d >= 0 && d <= 5; };
+  const expiringSoon = () => { const d = daysLeft(state.meta); return d !== null && d >= 0 && d <= 5 && !state.meta?.autoRenew; };
 
   function renderExpiryBanner() {
     const d = daysLeft(state.meta);
-    if (!isStoreOwner() || d === null || d > 5) return "";
+    if (!isStoreOwner() || d === null || d > 5 || (d >= 0 && state.meta?.autoRenew)) return "";
     const text = d < 0
       ? L("انتهى اشتراكك ورجعت للخطة المجانية. الفرع الرئيسي بس شغال، وأقدم 5 موظفين فيه بقدروا يسجلوا دوام. بياناتك محفوظة.", "Your subscription ended and you are on the free plan. Only the main branch works: its 5 longest-standing staff can clock in. Your data is safe.")
       : d === 0 ? L("اشتراكك بينتهي اليوم. جدّده عشان ما يتوقف إشي.", "Your subscription ends today. Renew to keep everything running.")
@@ -74,6 +75,22 @@ export function createBillingUiModule(ctx) {
     `;
   }
 
+  async function payByCard(plan) {
+    // ما نفتح اشتراك تاني فوق اشتراك شغال، عشان ما ينسحب من الزبون مرتين
+    if (state.meta?.autoRenew && (daysLeft(state.meta) ?? -1) >= 0) {
+      showToast(L("عندك اشتراك شغال. لتغيير الخطة تواصل معنا.", "You already have an active subscription. Contact us to change plans."), "info");
+      return window.openContactModal?.();
+    }
+    setLoading(true);
+    try {
+      await openPaddleCheckout({
+        planId: plan.id, cycle: billingCycle(), storeId: state.storeId, email: state.profile?.email || "",
+        locale: isArLang() ? "ar" : "en",
+        onCompleted: () => showToast(L("تم الدفع، خطتك بتتفعل خلال دقيقة", "Payment received. Your plan activates within a minute."), "success")
+      });
+    } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
+  }
+
   function registerWindowHandlers() {
     window.setBillingCycle = function(cycle) {
       state.billingCycle = cycle === "annual" ? "annual" : "monthly";
@@ -84,6 +101,7 @@ export function createBillingUiModule(ctx) {
       if (!isStoreOwner()) return;
       const plan = plans().find(p => p.id === planId);
       if (!plan) return;
+      if (paddleAvailable(state.storeId)) return payByCard(plan);
       openModal(planName(plan), `
         <form onsubmit="confirmSubscriptionCheckout(event, '${plan.id}')" class="space-y-3 text-xs">
           <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-1.5">
