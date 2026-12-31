@@ -1,7 +1,7 @@
 import { ref, update } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { planForLimit, daysLeft } from "../firebase.js";
 import { notify } from "../push.js";
-import { paddleAvailable, openPaddleCheckout } from "../paddle.js";
+import { paddleAvailable, openPaddleCheckout, autoRenewing } from "../paddle.js";
 
 export function createBillingUiModule(ctx) {
   const {
@@ -21,11 +21,11 @@ export function createBillingUiModule(ctx) {
   const billingCycle = () => state.billingCycle === "annual" ? "annual" : "monthly";
   const legalLinks = () => `<a href="https://tillcrew.app/privacy.html" target="_blank" rel="noopener noreferrer" class="underline hover:text-indigo-700">${L("سياسة الخصوصية", "Privacy Policy")}</a><a href="https://tillcrew.app/terms.html" target="_blank" rel="noopener noreferrer" class="underline hover:text-indigo-700">${L("شروط الاستخدام", "Terms of Use")}</a>`;
 
-  const expiringSoon = () => { const d = daysLeft(state.meta); return d !== null && d >= 0 && d <= 5 && !state.meta?.autoRenew; };
+  const expiringSoon = () => { const d = daysLeft(state.meta); return d !== null && d >= 0 && d <= 5 && !autoRenewing(state.meta); };
 
   function renderExpiryBanner() {
     const d = daysLeft(state.meta);
-    if (!isStoreOwner() || d === null || d > 5 || (d >= 0 && state.meta?.autoRenew)) return "";
+    if (!isStoreOwner() || d === null || d > 5 || (d >= 0 && autoRenewing(state.meta))) return "";
     const text = d < 0
       ? L("انتهى اشتراكك ورجعت للخطة المجانية. الفرع الرئيسي بس شغال، وأقدم 5 موظفين فيه بقدروا يسجلوا دوام. بياناتك محفوظة.", "Your subscription ended and you are on the free plan. Only the main branch works: its 5 longest-standing staff can clock in. Your data is safe.")
       : d === 0 ? L("اشتراكك بينتهي اليوم. جدّده عشان ما يتوقف إشي.", "Your subscription ends today. Renew to keep everything running.")
@@ -77,7 +77,7 @@ export function createBillingUiModule(ctx) {
 
   async function payByCard(plan) {
     // ما نفتح اشتراك تاني فوق اشتراك شغال، عشان ما ينسحب من الزبون مرتين
-    if (state.meta?.autoRenew && (daysLeft(state.meta) ?? -1) >= 0) {
+    if (autoRenewing(state.meta) && (daysLeft(state.meta) ?? -1) >= 0) {
       showToast(L("عندك اشتراك شغال. لتغيير الخطة تواصل معنا.", "You already have an active subscription. Contact us to change plans."), "info");
       return window.openContactModal?.();
     }
