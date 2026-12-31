@@ -20,7 +20,7 @@ export function createBillingUiModule(ctx) {
   const branchText = p => p.branchLimit >= 9999 ? L("فروع بلا حدود", "Unlimited branches") : p.branchLimit === 1 ? L("فرع واحد", "1 branch") : L(`لحد ${p.branchLimit} فروع`, `Up to ${p.branchLimit} branches`);
   const priceText = (p, cycle) => !p.monthlyUsd ? L("مجاناً", "Free")
     : isIosApp() && applePrice(p.id, cycle) ? `${applePrice(p.id, cycle)} / ${cycle === "annual" ? L("سنة", "year") : L("شهر", "month")}` : cycle === "annual" ? L(`$${p.annualUsd} / سنة`, `$${p.annualUsd}/yr`) : L(`$${p.monthlyUsd} / شهر`, `$${p.monthlyUsd}/mo`);
-  const billingCycle = () => state.billingCycle === "annual" ? "annual" : "monthly";
+  const billingCycle = () => (state.billingCycle || state.meta?.billingCycle) === "annual" ? "annual" : "monthly";
   const legalLinks = () => `<a href="https://tillcrew.app/privacy.html" target="_blank" rel="noopener noreferrer" class="underline hover:text-indigo-700">${L("سياسة الخصوصية", "Privacy Policy")}</a><a href="https://tillcrew.app/terms.html" target="_blank" rel="noopener noreferrer" class="underline hover:text-indigo-700">${L("شروط الاستخدام", "Terms of Use")}</a>`;
 
   const expiringSoon = () => { const d = daysLeft(state.meta); return d !== null && d >= 0 && d <= 5 && !autoRenewing(state.meta); };
@@ -46,6 +46,19 @@ export function createBillingUiModule(ctx) {
     return `<button type="button" onclick="switchTab('subscriptions')" class="w-full text-start p-3.5 mb-3 rounded-2xl border text-xs font-bold ${d < 0 ? "bg-rose-50 border-rose-200 text-rose-900" : "bg-amber-50 border-amber-200 text-amber-900"}">${text}</button>`;
   }
 
+  const cycleName = c => c === "annual" ? L("سنوي", "yearly") : L("شهري", "monthly");
+
+  // تحت "خطتك الحالية": المدة المشترك فيها، وزر التحويل للمدة التانية
+  function currentPlanActions(p, cycle) {
+    const meta = state.meta || {};
+    const apple = meta.billingSource === "apple" && meta.billingStatus === "active" && !!meta.billingCycle;
+    const label = `<p class="text-center py-2 rounded-xl bg-slate-800 text-white text-xs font-extrabold">${L("خطتك الحالية", "Your current plan")}${apple ? ` (${cycleName(meta.billingCycle)})` : ""}</p>`;
+    const button = text => `<button type="button" onclick="prepareSubscriptionPlan('${p.id}')" class="w-full py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-extrabold">${text}</button>`;
+    if (apple && isIosApp() && cycle !== meta.billingCycle && !(meta.nextPlan === p.id && meta.nextCycle === cycle))
+      return label + button(cycle === "annual" ? L("حوّل للسنوي", "Switch to yearly") : L("حوّل للشهري", "Switch to monthly"));
+    return label + (p.monthlyUsd && expiringSoon() ? button(L("تجديد الاشتراك", "Renew")) : "");
+  }
+
   function renderSubscriptionsSection() {
     if (!isStoreOwner()) return "";
     const cycle = billingCycle(), current = currentPlan();
@@ -64,6 +77,7 @@ export function createBillingUiModule(ctx) {
           ${tab("annual", L("سنوي (شهرين ببلاش)", "Annual (2 months free)"))}
         </div>
         ${pending ? `<div class="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 font-bold">${L("طلبك قيد المتابعة", "Request in progress")}: ${planName(pending)}</div>` : ""}
+        ${state.meta?.billingSource === "apple" && state.meta.nextPlan ? `<div class="p-3 rounded-2xl bg-sky-50 border border-sky-200 text-xs text-sky-900 font-bold">${L("عند التجديد الجاي رح تتحول لـ", "At your next renewal you will switch to")} ${planName(plans().find(p => p.id === state.meta.nextPlan) || current)} (${cycleName(state.meta.nextCycle)})</div>` : ""}
         <p class="text-[11px] text-slate-600">${L("كل الميزات مفتوحة بكل الخطط.", "Every feature is included in every plan.")}</p>
         <div class="grid grid-cols-1 gap-3">
           ${plans().map(p => `
@@ -76,7 +90,7 @@ export function createBillingUiModule(ctx) {
                 <span class="text-xs font-extrabold text-indigo-700 shrink-0">${priceText(p, cycle)}</span>
               </div>
               ${p.id === current.id
-                ? `<p class="text-center py-2 rounded-xl bg-slate-800 text-white text-xs font-extrabold">${L("خطتك الحالية", "Your current plan")}</p>${p.monthlyUsd && expiringSoon() ? `<button type="button" onclick="prepareSubscriptionPlan('${p.id}')" class="w-full py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-extrabold">${L("تجديد الاشتراك", "Renew")}</button>` : ""}`
+                ? currentPlanActions(p, cycle)
                 : p.monthlyUsd ? `<button type="button" onclick="prepareSubscriptionPlan('${p.id}')" class="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold">${L("اختيار الخطة", "Choose plan")}</button>` : ""}
             </div>`).join("")}
         </div>
@@ -122,8 +136,8 @@ export function createBillingUiModule(ctx) {
     }
     setLoading(true);
     try {
-      await buyApple({ planId: plan.id, cycle: billingCycle(), storeId: state.storeId });
-      showToast(L("تم الاشتراك", "Subscribed"), "success");
+      const result = await buyApple({ planId: plan.id, cycle: billingCycle(), storeId: state.storeId });
+      showToast(result?.next ? L("تم. التحويل بيصير عند التجديد الجاي", "Done. The change applies at your next renewal.") : L("تم الاشتراك", "Subscribed"), "success");
     } catch (err) {
       if (!/cancel/i.test(err?.message || "")) showToast(L("ما اكتملت العملية. إذا انسحب المبلغ اكبس «استعادة المشتريات».", "The purchase did not complete. If you were charged, tap Restore purchases.") + ` (${err?.message || err})`, "error");
     } finally { setLoading(false); }
