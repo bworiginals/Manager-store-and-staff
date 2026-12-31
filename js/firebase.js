@@ -23,17 +23,17 @@ export const BILLING_CONFIG = {
     },
     {
       id: "team15", nameAr: "الصغيرة", nameEn: "Small", staffLimit: 15, branchLimit: 3, monthlyUsd: 14.99, annualUsd: 149.99,
-      productIdIos: "com.tillcrew.seats.15", productIdIosAnnual: "com.tillcrew.seats.15.annual",
+      productIdIos: "app.tillcrew.team15.monthly", productIdIosAnnual: "app.tillcrew.team15.annual",
       productIdAndroid: "seats_15", productIdAndroidAnnual: "seats_15_annual",
     },
     {
       id: "team30", nameAr: "المتوسطة", nameEn: "Medium", staffLimit: 30, branchLimit: 6, monthlyUsd: 29.99, annualUsd: 299.99,
-      productIdIos: "com.tillcrew.seats.30", productIdIosAnnual: "com.tillcrew.seats.30.annual",
+      productIdIos: "app.tillcrew.team30.monthly", productIdIosAnnual: "app.tillcrew.team30.annual",
       productIdAndroid: "seats_30", productIdAndroidAnnual: "seats_30_annual",
     },
     {
       id: "unlimited", nameAr: "غير المحدودة", nameEn: "Unlimited", staffLimit: 9999, branchLimit: 9999, monthlyUsd: 49.99, annualUsd: 499.99,
-      productIdIos: "com.tillcrew.seats.unlimited", productIdIosAnnual: "com.tillcrew.seats.unlimited.annual",
+      productIdIos: "app.tillcrew.unlimited.monthly", productIdIosAnnual: "app.tillcrew.unlimited.annual",
       productIdAndroid: "seats_unlimited", productIdAndroidAnnual: "seats_unlimited_annual",
     }
   ]
