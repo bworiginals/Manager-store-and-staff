@@ -13,10 +13,10 @@ const PADDLE = {
 };
 
 // اشتراك بيتجدد لحاله فعلاً (الاشتراكات التجريبية القديمة ما بتنحسب)
-export const autoRenewing = meta => !!meta?.autoRenew && meta.paddleEnv === PADDLE.env;
+export const autoRenewing = meta => !!meta?.autoRenew && (meta.billingSource === "apple" || meta.paddleEnv === PADDLE.env);
 
 // في اشتراك بنقدر نلغيه؟ (شغال وبيتجدد، أو متأخر بالدفع)
-export const canCancel = meta => meta?.paddleEnv === PADDLE.env && !!meta.paddleSubscriptionId
+export const canCancel = meta => meta?.billingSource !== "apple" && meta?.paddleEnv === PADDLE.env && !!meta.paddleSubscriptionId
   && meta.billingStatus !== "canceled" && (!!meta.autoRenew || meta.billingStatus !== "active");
 
 // الإلغاء بيمر على سيرفرنا، ورابط كامل عشان يشتغل من تطبيق الآيفون كمان
