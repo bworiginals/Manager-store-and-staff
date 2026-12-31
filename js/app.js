@@ -189,7 +189,7 @@ function syncLeaveSectionUI() {
 }
 
 // رقم الإصدار الظاهر للمستخدم (نفس رقم الكاش بملف sw.js)
-const APP_VERSION = "1.66";
+const APP_VERSION = "1.67";
 const versionLabel = document.getElementById("app-version");
 if (versionLabel) versionLabel.textContent = `v${APP_VERSION}`;
 
@@ -527,6 +527,8 @@ function renderSettingsSection(canManageCfg) {
     settingsRow("bell", ui("الإشعارات على هذا الجهاز", "Notifications on this device"), pushEnabled() ? ui("مفعّلة", "On") : ui("متوقفة", "Off"), "togglePushNotifications()"),
     settingsRow("user", t("myInfo"), ui("الاسم، البريد، كلمة السر", "Name, email, password"), "openMyInfoModal()"),
     ...(ownerStore ? [settingsRow("credit-card", ui("الاشتراك", "Subscription"), "", "switchTab('subscriptions')")] : []),
+    settingsRow("shield-check", ui("سياسة الخصوصية", "Privacy Policy"), "", "openLegalModal('privacy')"),
+    settingsRow("file-text", ui("شروط الاستخدام", "Terms of Use"), "", "openLegalModal('terms')"),
     settingsRow("log-out", t("logoutBtn"), "", "handleLogout()", "text-slate-600 bg-slate-100"),
   ]));
   return `<div class="space-y-3 text-xs">${header}${groups.join("")}${ownerStore ? `<button type="button" onclick="confirmDeleteAccount()" class="w-full py-3 rounded-2xl bg-rose-50 text-rose-600 font-bold">${t("deleteAccount")}</button>` : `<button type="button" onclick="openDeleteMyAccount()" class="w-full py-3 rounded-2xl bg-rose-50 text-rose-600 font-bold">${ui("حذف حسابي", "Delete my account")}</button>`}<p class="text-center text-[11px] text-slate-400 font-mono pt-1" dir="ltr">v${APP_VERSION}</p></div>`;
