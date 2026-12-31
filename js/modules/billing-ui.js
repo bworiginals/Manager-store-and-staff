@@ -2,6 +2,7 @@ import { ref, update } from "https://www.gstatic.com/firebasejs/10.12.2/firebase
 import { planForLimit, daysLeft } from "../firebase.js";
 import { notify } from "../push.js";
 import { paddleAvailable, openPaddleCheckout, autoRenewing, canCancel, cancelSubscription } from "../paddle.js";
+import { isIosApp, applePrice, loadApplePrices, buyApple, syncApple, restoreApple, manageApple } from "../apple.js";
 
 export function createBillingUiModule(ctx) {
   const {
@@ -17,13 +18,25 @@ export function createBillingUiModule(ctx) {
   const planName = p => L(`الخطة ${p.nameAr}`, `${p.nameEn} plan`);
   const staffText = p => p.staffLimit >= 9999 ? L("موظفين بلا حدود", "Unlimited staff") : L(`لحد ${p.staffLimit} موظف`, `Up to ${p.staffLimit} staff`);
   const branchText = p => p.branchLimit >= 9999 ? L("فروع بلا حدود", "Unlimited branches") : p.branchLimit === 1 ? L("فرع واحد", "1 branch") : L(`لحد ${p.branchLimit} فروع`, `Up to ${p.branchLimit} branches`);
-  const priceText = (p, cycle) => !p.monthlyUsd ? L("مجاناً", "Free") : cycle === "annual" ? L(`$${p.annualUsd} / سنة`, `$${p.annualUsd}/yr`) : L(`$${p.monthlyUsd} / شهر`, `$${p.monthlyUsd}/mo`);
+  const priceText = (p, cycle) => !p.monthlyUsd ? L("مجاناً", "Free")
+    : isIosApp() && applePrice(p.id, cycle) ? `${applePrice(p.id, cycle)} / ${cycle === "annual" ? L("سنة", "year") : L("شهر", "month")}` : cycle === "annual" ? L(`$${p.annualUsd} / سنة`, `$${p.annualUsd}/yr`) : L(`$${p.monthlyUsd} / شهر`, `$${p.monthlyUsd}/mo`);
   const billingCycle = () => state.billingCycle === "annual" ? "annual" : "monthly";
   const legalLinks = () => `<a href="https://tillcrew.app/privacy.html" target="_blank" rel="noopener noreferrer" class="underline hover:text-indigo-700">${L("سياسة الخصوصية", "Privacy Policy")}</a><a href="https://tillcrew.app/terms.html" target="_blank" rel="noopener noreferrer" class="underline hover:text-indigo-700">${L("شروط الاستخدام", "Terms of Use")}</a>`;
 
   const expiringSoon = () => { const d = daysLeft(state.meta); return d !== null && d >= 0 && d <= 5 && !autoRenewing(state.meta); };
 
+  // بتطبيق الآيفون: أسعار المتجر، ومزامنة الاشتراك مرة بكل فتحة
+  let synced = "";
+  function prepareApple() {
+    if (!isIosApp() || !isStoreOwner() || !state.storeId) return;
+    loadApplePrices().then(changed => changed && renderApp()).catch(() => {});
+    if (synced === state.storeId || !navigator.onLine) return;
+    synced = state.storeId;
+    syncApple(state.storeId).catch(() => {});
+  }
+
   function renderExpiryBanner() {
+    prepareApple();
     const d = daysLeft(state.meta);
     if (!isStoreOwner() || d === null || d > 5 || (d >= 0 && autoRenewing(state.meta))) return "";
     const text = d < 0
@@ -71,6 +84,12 @@ export function createBillingUiModule(ctx) {
           ? `<button type="button" onclick="openCancelSubscription()" class="w-full py-3 rounded-2xl border border-rose-200 bg-rose-50 text-rose-700 text-xs font-extrabold">${L("إلغاء الاشتراك", "Cancel subscription")}</button>`
           : state.meta?.paddleSubscriptionId && state.meta.billingStatus === "active" && !state.meta.autoRenew
             ? `<p class="p-3 rounded-2xl bg-slate-100 text-slate-700 text-xs font-bold">${L("التجديد ملغي. خطتك شغالة لآخر المدة المدفوعة.", "Renewal is cancelled. Your plan stays active until the end of the paid period.")}</p>` : ""}
+        ${state.meta?.billingSource === "apple" && state.meta.billingStatus !== "canceled"
+          ? isIosApp()
+            ? `<button type="button" onclick="manageAppleSubscription()" class="w-full py-3 rounded-2xl border border-slate-200 bg-slate-50 text-slate-800 text-xs font-extrabold">${L("إدارة أو إلغاء الاشتراك", "Manage or cancel subscription")}</button>`
+            : `<p class="p-3 rounded-2xl bg-slate-100 text-slate-700 text-xs font-bold">${L("اشتراكك من App Store. بتديره أو بتلغيه من إعدادات الآيفون.", "Your subscription is through the App Store. Manage or cancel it in your iPhone settings.")}</p>` : ""}
+        ${isIosApp() ? `<button type="button" onclick="restoreApplePurchases()" class="w-full py-2.5 rounded-2xl text-indigo-700 text-xs font-extrabold underline">${L("استعادة المشتريات", "Restore purchases")}</button>
+        <p class="text-[10px] leading-5 text-slate-500">${L("الدفع من حساب Apple تبعك. الاشتراك بيتجدد تلقائياً بنفس المدة والسعر، إلا إذا ألغيته قبل نهاية المدة بـ 24 ساعة على الأقل. بتديره وبتلغيه من إعدادات حسابك بـ App Store.", "Payment is charged to your Apple Account. The subscription renews automatically for the same period and price unless cancelled at least 24 hours before the end of the period. Manage or cancel it in your App Store account settings.")}</p>` : ""}
         <div class="pt-2 border-t border-slate-100 flex items-center justify-center gap-4 text-[11px] font-bold text-slate-600">
           ${legalLinks()}
           <button type="button" onclick="openContactModal()" class="underline hover:text-indigo-700">${t("contactUs")}</button>
@@ -95,7 +114,31 @@ export function createBillingUiModule(ctx) {
     } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
   }
 
+  async function payByApple(plan) {
+    // اشتراك الموقع شغال: ما نسحب من الزبون مرتين
+    if (state.meta?.billingSource !== "apple" && autoRenewing(state.meta) && (daysLeft(state.meta) ?? -1) >= 0) {
+      showToast(L("عندك اشتراك شغال. لتغيير الخطة تواصل معنا.", "You already have an active subscription. Contact us to change plans."), "info");
+      return window.openContactModal?.();
+    }
+    setLoading(true);
+    try {
+      await buyApple({ planId: plan.id, cycle: billingCycle(), storeId: state.storeId });
+      showToast(L("تم الاشتراك", "Subscribed"), "success");
+    } catch (err) {
+      if (!/cancel/i.test(err?.message || "")) showToast(L("ما اكتملت العملية. إذا انسحب المبلغ اكبس «استعادة المشتريات».", "The purchase did not complete. If you were charged, tap Restore purchases.") + ` (${err?.message || err})`, "error");
+    } finally { setLoading(false); }
+  }
+
   function registerWindowHandlers() {
+    window.manageAppleSubscription = () => manageApple()?.catch(err => showToast(formatErr(err), "error"));
+    window.restoreApplePurchases = async () => {
+      if (!isStoreOwner()) return;
+      setLoading(true);
+      try {
+        const found = await restoreApple(state.storeId);
+        showToast(found ? L("رجع اشتراكك", "Subscription restored") : L("ما لقينا اشتراك لهاد المتجر", "No subscription found for this store"), found ? "success" : "info");
+      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
+    };
     window.setBillingCycle = function(cycle) {
       state.billingCycle = cycle === "annual" ? "annual" : "monthly";
       renderApp();
@@ -129,6 +172,8 @@ export function createBillingUiModule(ctx) {
       if (!isStoreOwner()) return;
       const plan = plans().find(p => p.id === planId);
       if (!plan) return;
+      if (isIosApp()) return payByApple(plan);
+      if (state.meta?.billingSource === "apple" && autoRenewing(state.meta)) return showToast(L("اشتراكك من App Store. غيّر الخطة من تطبيق الآيفون.", "Your subscription is through the App Store. Change plans in the iPhone app."), "info");
       if (paddleAvailable(state.storeId)) return payByCard(plan);
       openModal(planName(plan), `
         <form onsubmit="confirmSubscriptionCheckout(event, '${plan.id}')" class="space-y-3 text-xs">
