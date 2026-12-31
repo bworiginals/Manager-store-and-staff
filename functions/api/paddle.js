@@ -81,6 +81,7 @@ export async function onRequestPost({ request, env }) {
     const [plan, limits] = found;
     changes = {
       plan, staffLimit: limits.staffLimit, branchLimit: limits.branchLimit, billingStatus: "active", billingSource: "paddle",
+      billingCycle: limits.prices.indexOf(priceId) === 1 ? "annual" : "monthly", nextPlan: null, nextCycle: null,
       paidUntil: dayIn(end + 2 * 86400000, timeZone), // يومين سماح لتجديد البطاقة
       autoRenew: sub.scheduled_change?.action !== "cancel",
       pendingPlan: null, pendingBillingCycle: null, pendingStaffLimit: null, pendingBranchLimit: null
