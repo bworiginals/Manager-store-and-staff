@@ -18,7 +18,7 @@ export function createBillingUiModule(ctx) {
   const branchText = p => p.branchLimit >= 9999 ? L("فروع بلا حدود", "Unlimited branches") : p.branchLimit === 1 ? L("فرع واحد", "1 branch") : L(`لحد ${p.branchLimit} فروع`, `Up to ${p.branchLimit} branches`);
   const priceText = (p, cycle) => !p.monthlyUsd ? L("مجاناً", "Free") : cycle === "annual" ? L(`$${p.annualUsd} / سنة`, `$${p.annualUsd}/yr`) : L(`$${p.monthlyUsd} / شهر`, `$${p.monthlyUsd}/mo`);
   const billingCycle = () => state.billingCycle === "annual" ? "annual" : "monthly";
-  const legalLinks = () => `<a href="privacy.html" target="_blank" rel="noopener noreferrer" class="underline hover:text-indigo-700">${L("سياسة الخصوصية", "Privacy Policy")}</a><a href="terms.html" target="_blank" rel="noopener noreferrer" class="underline hover:text-indigo-700">${L("شروط الاستخدام", "Terms of Use")}</a>`;
+  const legalLinks = () => `<a href="https://tillcrew.app/privacy.html" target="_blank" rel="noopener noreferrer" class="underline hover:text-indigo-700">${L("سياسة الخصوصية", "Privacy Policy")}</a><a href="https://tillcrew.app/terms.html" target="_blank" rel="noopener noreferrer" class="underline hover:text-indigo-700">${L("شروط الاستخدام", "Terms of Use")}</a>`;
 
   const expiringSoon = () => { const d = daysLeft(state.meta); return d !== null && d >= 0 && d <= 5; };
 
