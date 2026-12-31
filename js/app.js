@@ -11,6 +11,7 @@ import { createAttendanceModule, formatTimeAMPM, formatHM, getDateKeyFromTs, gro
 import { createUiShellModule } from "./modules/ui-shell.js";
 import { createBranchesModule } from "./modules/branches.js";
 import { createBillingUiModule } from "./modules/billing-ui.js";
+import { canCancel, cancelSubscription } from "./paddle.js";
 import { createSupportLegalModule } from "./modules/support-legal.js";
 import { createStaffAdminModule } from "./modules/staff-admin.js";
 
@@ -189,7 +190,7 @@ function syncLeaveSectionUI() {
 }
 
 // رقم الإصدار الظاهر للمستخدم (نفس رقم الكاش بملف sw.js)
-const APP_VERSION = "1.70";
+const APP_VERSION = "1.71";
 const versionLabel = document.getElementById("app-version");
 if (versionLabel) versionLabel.textContent = `v${APP_VERSION}`;
 
@@ -581,6 +582,8 @@ window.executeDeleteAccount = async e => {
   try {
     // كلمة السر أولاً: ما بينحذف أي إشي قبل ما تتأكد
     await withTimeout(reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, pass)));
+    // لازم يتلغى الاشتراك قبل الحذف، وإلا بضل ينسحب من صاحبه
+    if (canCancel(state.meta)) await withTimeout(cancelSubscription({ storeId: state.storeId, now: true }), 30000);
     started = true; detachListeners();
     await withTimeout(remove(ref(db, `commercial_stores/${state.storeId}`)), 35000);
     await withTimeout(deleteUser(user), 35000);
