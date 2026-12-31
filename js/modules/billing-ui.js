@@ -1,7 +1,7 @@
 import { ref, update } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { planForLimit, daysLeft } from "../firebase.js";
 import { notify } from "../push.js";
-import { paddleAvailable, openPaddleCheckout, autoRenewing } from "../paddle.js";
+import { paddleAvailable, openPaddleCheckout, autoRenewing, canCancel, cancelSubscription } from "../paddle.js";
 
 export function createBillingUiModule(ctx) {
   const {
@@ -67,6 +67,10 @@ export function createBillingUiModule(ctx) {
                 : p.monthlyUsd ? `<button type="button" onclick="prepareSubscriptionPlan('${p.id}')" class="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold">${L("اختيار الخطة", "Choose plan")}</button>` : ""}
             </div>`).join("")}
         </div>
+        ${canCancel(state.meta)
+          ? `<button type="button" onclick="openCancelSubscription()" class="w-full py-3 rounded-2xl border border-rose-200 bg-rose-50 text-rose-700 text-xs font-extrabold">${L("إلغاء الاشتراك", "Cancel subscription")}</button>`
+          : state.meta?.paddleSubscriptionId && state.meta.billingStatus === "active" && !state.meta.autoRenew
+            ? `<p class="p-3 rounded-2xl bg-slate-100 text-slate-700 text-xs font-bold">${L("التجديد ملغي. خطتك شغالة لآخر المدة المدفوعة.", "Renewal is cancelled. Your plan stays active until the end of the paid period.")}</p>` : ""}
         <div class="pt-2 border-t border-slate-100 flex items-center justify-center gap-4 text-[11px] font-bold text-slate-600">
           ${legalLinks()}
           <button type="button" onclick="openContactModal()" class="underline hover:text-indigo-700">${t("contactUs")}</button>
@@ -95,6 +99,30 @@ export function createBillingUiModule(ctx) {
     window.setBillingCycle = function(cycle) {
       state.billingCycle = cycle === "annual" ? "annual" : "monthly";
       renderApp();
+    };
+
+    window.openCancelSubscription = () => {
+      if (!isStoreOwner() || !canCancel(state.meta)) return;
+      openModal(L("إلغاء الاشتراك", "Cancel subscription"), `
+        <div class="space-y-3 text-xs">
+          <p class="text-slate-700 leading-6">${L("ما رح ينسحب منك إشي بعد هيك. خطتك بتضل شغالة لآخر المدة المدفوعة، وبعدها بترجع للمجانية وبياناتك محفوظة.", "You will not be charged again. Your plan stays active until the end of the paid period, then you move to the free plan. Your data is kept.")}</p>
+          <button type="button" onclick="confirmCancelSubscription()" class="w-full py-3 rounded-2xl bg-rose-600 text-white font-extrabold text-sm">${L("تأكيد الإلغاء", "Confirm cancellation")}</button>
+        </div>`);
+    };
+
+    window.confirmCancelSubscription = async () => {
+      if (!isStoreOwner()) return;
+      setLoading(true);
+      try {
+        await withTimeout(cancelSubscription({ storeId: state.storeId }), 30000);
+        state.meta = { ...(state.meta || {}), autoRenew: false };
+        writeAuditLog("subscription_cancel", state.storeId, "billing").catch(() => {});
+        closeModal({ forceAll: true });
+        showToast(L("تم إلغاء الاشتراك", "Subscription cancelled"), "success");
+        renderApp();
+      } catch (err) {
+        showToast(L("ما قدرنا نلغي الاشتراك. جرّب كمان شوي أو تواصل معنا.", "Could not cancel. Try again shortly or contact us.") + ` (${err.message})`, "error");
+      } finally { setLoading(false); }
     };
 
     window.prepareSubscriptionPlan = planId => {
