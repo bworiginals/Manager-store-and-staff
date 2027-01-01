@@ -87,6 +87,7 @@ workflows:
         script: |
           cd mobile
           npm install
+          npm install @capacitor/filesystem@8.1.7 @capacitor/share@8.0.4
           npx cap add android
           python3 - <<'PY'
           p = "android/app/src/main/AndroidManifest.xml"
