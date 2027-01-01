@@ -1014,8 +1014,22 @@ async function buildPayrollPdf({ ar, storeName, from, to, currency, people, tota
   add(`xref\n0 ${count}\n0000000000 65535 f \n${offsets.slice(1).map(o => `${String(o).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<< /Size ${count} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`);
   return new Blob(chunks, { type: "application/pdf" });
 }
+// تطبيق الأندرويد ما بنزّل الملفات لحاله: بنكتب الملف وبنفتح قائمة المشاركة
+async function shareFromAndroid(blob, filename) {
+  const { Filesystem, Share } = window.Capacitor.Plugins;
+  const data = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",")[1]);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+  const { uri } = await Filesystem.writeFile({ path: filename.replace(/[\\/:*?"<>|]+/g, "_"), data, directory: "CACHE" });
+  try { await Share.share({ files: [uri] }); return true; }
+  catch (err) { if (/cancel/i.test(err?.message || "")) return false; throw err; }
+}
 // على التلفون بنفتح قائمة المشاركة (حفظ أو واتساب)، وغير هيك تنزيل عادي
-async function saveFile(blob, filename) {
+export async function saveFile(blob, filename) {
+  if (window.Capacitor?.getPlatform?.() === "android") return shareFromAndroid(blob, filename);
   const file = new File([blob], filename, { type: blob.type });
   if (window.matchMedia?.("(pointer: coarse)").matches && navigator.canShare?.({ files: [file] })) {
     try { await navigator.share({ files: [file] }); return true; }
