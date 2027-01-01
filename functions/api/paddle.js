@@ -86,7 +86,7 @@ export async function onRequestPost({ request, env }) {
       autoRenew: sub.scheduled_change?.action !== "cancel",
       pendingPlan: null, pendingBillingCycle: null, pendingStaffLimit: null, pendingBranchLimit: null
     };
-  } else if (!sameSub || meta.billingSource === "apple") {
+  } else if (!sameSub || meta.billingSource === "apple" || meta.billingSource === "google") {
     return reply("ignored");
   } else if (sub.status === "canceled") {
     const end = dayIn(Date.parse(sub.canceled_at) || at, timeZone);
