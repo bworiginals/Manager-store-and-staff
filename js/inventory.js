@@ -1,6 +1,7 @@
 import { ref, push, update, remove } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { db } from "./firebase.js";
 import { notifyLowStock } from "./push.js";
+import { saveFile } from "./attendance.js";
 
 export function createInventoryModule(ctx) {
   const { state, t, formatMoney, formatErr, withTimeout, setLoading, showToast, writeAuditLog, openModal, closeModal, renderApp, can, stopBarcodeScanner, setBarcodeScannerRefs } = ctx;
@@ -256,14 +257,14 @@ export function createInventoryModule(ctx) {
       `);
     };
 
-    window.exportRestockCSV = function() {
+    window.exportRestockCSV = async function() {
       const lowItems = Object.values(state.inventory || {}).filter(i => Number(i.qty || 0) <= Number(i.minStock || 5));
       const headers = ["Name", "Barcode", "Current Qty", "Min Stock", "Suggested Order"];
       const rows = lowItems.map(i => [i.name || "", i.barcode || i.sku || "", i.qty || 0, i.minStock || 5, Math.max(10, Number(i.minStock || 5) * 2 - Number(i.qty || 0))].map(escapeCsvCell).join(","));
       const csv = "\uFEFF" + [headers.map(escapeCsvCell).join(","), ...rows].join("\n");
-      const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
-      const a = document.createElement("a"); a.href = url; a.download = `restock_${state.storeId}_${new Date().toISOString().slice(0, 10)}.csv`;
-      document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+      try {
+        if (!await saveFile(new Blob([csv], { type: "text/csv;charset=utf-8;" }), `restock_${state.storeId}_${new Date().toISOString().slice(0, 10)}.csv`)) return;
+      } catch (err) { return showToast(formatErr(err), "error"); }
       showToast(t("savedToast"), "success");
     };
 
