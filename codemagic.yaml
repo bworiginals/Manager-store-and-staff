@@ -79,11 +79,13 @@ workflows:
       node: 24
       java: 21
     scripts:
-      - name: Copy web files into the app
+      - &android_web
+        name: Copy web files into the app
         script: |
           mkdir -p mobile/www
           cp -R index.html privacy.html terms.html manifest.webmanifest sw.js css js mobile/www/
-      - name: Create the Android project
+      - &android_project
+        name: Create the Android project
         script: |
           cd mobile
           npm install
@@ -93,10 +95,12 @@ workflows:
           p = "android/app/src/main/AndroidManifest.xml"
           s = open(p).read()
           perms = "".join('    <uses-permission android:name="android.permission.%s" />\n' % n for n in ("ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION"))
+          s = s.replace('android:launchMode="singleTask"', 'android:launchMode="singleTop"')
           open(p, "w").write(s.replace("</manifest>", perms + "</manifest>"))
           PY
           npx cap sync android
-      - name: App icon
+      - &android_icon
+        name: App icon
         script: |
           python3 - <<'PY'
           import zlib, struct
@@ -137,3 +141,65 @@ workflows:
           ./gradlew assembleDebug
     artifacts:
       - mobile/android/app/build/outputs/apk/debug/*.apk
+
+  # بتتشغل مرة وحدة بس: بتعمل مفتاح التوقيع. نزّل الملفين، ارفع المفتاح على Codemagic، واحفظهم بمكان آمن
+  android-keystore:
+    name: Android Keystore (once)
+    instance_type: mac_mini_m2
+    max_build_duration: 10
+    environment:
+      java: 21
+    scripts:
+      - name: Create the signing key
+        script: |
+          mkdir -p keystore
+          PASS=$(openssl rand -hex 16)
+          keytool -genkeypair -keystore keystore/tillcrew-upload.jks -storetype JKS -alias upload -keyalg RSA -keysize 2048 -validity 10000 -storepass "$PASS" -keypass "$PASS" -dname "CN=Tillcrew, O=Tillcrew, C=JO"
+          printf 'Keystore password: %s\nKey alias: upload\nKey password: %s\nReference name: tillcrew_upload\n' "$PASS" "$PASS" > keystore/tillcrew-keystore-password.txt
+          echo "Done. Download both files from Artifacts."
+    artifacts:
+      - keystore/*
+
+  android-release:
+    name: Android Release
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    environment:
+      android_signing:
+        - tillcrew_upload
+      node: 24
+      java: 21
+    scripts:
+      - *android_web
+      - *android_project
+      - *android_icon
+      - name: Set the version and signing
+        script: |
+          cd mobile/android/app
+          sed -i '' "s/versionCode 1$/versionCode $PROJECT_BUILD_NUMBER/" build.gradle
+          grep -q "versionCode $PROJECT_BUILD_NUMBER" build.gradle
+          cat >> build.gradle <<'GRADLE'
+
+          android {
+              signingConfigs {
+                  release {
+                      storeFile file(System.getenv("CM_KEYSTORE_PATH"))
+                      storePassword System.getenv("CM_KEYSTORE_PASSWORD")
+                      keyAlias System.getenv("CM_KEY_ALIAS")
+                      keyPassword System.getenv("CM_KEY_PASSWORD")
+                  }
+              }
+              buildTypes {
+                  release {
+                      signingConfig signingConfigs.release
+                  }
+              }
+          }
+          GRADLE
+      - name: Build the app file
+        script: |
+          cd mobile/android
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
+          ./gradlew bundleRelease
+    artifacts:
+      - mobile/android/app/build/outputs/bundle/release/*.aab
