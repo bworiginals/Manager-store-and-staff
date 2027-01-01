@@ -190,7 +190,7 @@ function syncLeaveSectionUI() {
 }
 
 // رقم الإصدار الظاهر للمستخدم (نفس رقم الكاش بملف sw.js)
-const APP_VERSION = "1.73";
+const APP_VERSION = "1.74";
 const versionLabel = document.getElementById("app-version");
 if (versionLabel) versionLabel.textContent = `v${APP_VERSION}`;
 
@@ -527,6 +527,7 @@ function renderSettingsSection(canManageCfg) {
   groups.push(settingsGroup(ui("الحساب", "Account"), [
     settingsRow("bell", ui("الإشعارات على هذا الجهاز", "Notifications on this device"), pushEnabled() ? ui("مفعّلة", "On") : ui("متوقفة", "Off"), "togglePushNotifications()"),
     settingsRow("user", t("myInfo"), ui("الاسم، البريد، كلمة السر", "Name, email, password"), "openMyInfoModal()"),
+    ...(!ownerStore && hasManagerAccess() ? [settingsRow("wallet", ui("راتبي", "My pay"), "", "switchTab('salary')")] : []),
     ...(ownerStore ? [settingsRow("credit-card", ui("الاشتراك", "Subscription"), "", "switchTab('subscriptions')")] : []),
     settingsRow("shield-check", ui("سياسة الخصوصية", "Privacy Policy"), "", "openLegalModal('privacy')"),
     settingsRow("file-text", ui("شروط الاستخدام", "Terms of Use"), "", "openLegalModal('terms')"),
@@ -631,6 +632,7 @@ function renderApp(fromData = false) {
         { id: "shift", label: t("navShift"), icon: "clock" },
         ...(canViewInv ? [{ id: "inventory", label: t("navInventory"), icon: "boxes" }] : []),
         { id: "leaves", label: ui("إجازاتي", "Leaves"), icon: "calendar-off" },
+        { id: "salary", label: ui("راتبي", "My pay"), icon: "wallet" },
         { id: "tasks", label: t("navTasks"), icon: "check-square" }
       ];
   paint(document.getElementById("bottom-nav-items"), navItems.map(n => `<button type="button" onclick="switchTab('${n.id}')" class="flex flex-col items-center gap-0.5 py-1.5 px-3 rounded-2xl text-[11px] font-bold transition ${state.activeTab === n.id ? "text-indigo-600 bg-indigo-50" : "text-slate-500"}"><i data-lucide="${n.icon}" class="w-4 h-4"></i><span>${n.label}</span></button>`).join(""), fromData);
@@ -646,6 +648,7 @@ function renderApp(fromData = false) {
   else if (state.activeTab === "settings") html = renderSettingsSection(canManageCfg);
   else if (state.activeTab === "shift") html = ownerStore ? renderOwnerOverview() : attendanceMod.renderEmployeeShiftTab();
   else if (state.activeTab === "leaves") html = ownerStore ? renderOwnerOverview() : attendanceMod.renderEmployeeLeavesTab();
+  else if (state.activeTab === "salary") html = ownerStore ? renderOwnerOverview() : attendanceMod.renderMySalaryTab();
   else if (state.activeTab === "requests") html = mgrMode && can("canViewTimesheets") ? `<div id="owner-leave-host">${tasksLeaveMod.renderOwnerLeaveRequestsSection()}</div>` : renderOwnerOverview();
   else if (state.activeTab === "tasks") html = `<div id="tasks-host">${tasksLeaveMod.renderTasksSection(mgrMode)}</div>`;
   if (html !== undefined && ["overview", "shift", "timesheets"].includes(state.activeTab)) html = attendanceMod.renderLongShiftAlerts(state.activeTab === "shift" && !isStoreOwner()) + html;
@@ -657,7 +660,7 @@ function renderApp(fromData = false) {
   lastTab = state.activeTab; goingBack = false;
   if (state.activeTab === (mgrMode ? "overview" : "shift")) tabTrail.length = 0;
   saveTrail();
-  if (html !== undefined && (["settings", "subscriptions", "logs", "requests"].includes(state.activeTab) || (mgrMode && state.activeTab === "tasks"))) html = `<button type="button" onclick="goBack()" class="flex items-center gap-1.5 px-3 py-2 mb-2 rounded-xl bg-white border border-slate-200 text-slate-700 text-xs font-bold"><i data-lucide="${isArLang() ? "arrow-right" : "arrow-left"}" class="w-4 h-4"></i>${ui("رجوع", "Back")}</button>` + html;
+  if (html !== undefined && (["settings", "subscriptions", "logs", "requests"].includes(state.activeTab) || (mgrMode && state.activeTab === "salary") || (mgrMode && state.activeTab === "tasks"))) html = `<button type="button" onclick="goBack()" class="flex items-center gap-1.5 px-3 py-2 mb-2 rounded-xl bg-white border border-slate-200 text-slate-700 text-xs font-bold"><i data-lucide="${isArLang() ? "arrow-right" : "arrow-left"}" class="w-4 h-4"></i>${ui("رجوع", "Back")}</button>` + html;
   if (html !== undefined) paint(main, html, fromData);
   const strip = document.getElementById("last-7-days-strip"); if (strip && shiftStripScrollLeft > 0) strip.scrollLeft = shiftStripScrollLeft;
   lucide.createIcons();
