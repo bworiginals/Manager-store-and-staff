@@ -70,3 +70,69 @@ workflows:
     publishing:
       app_store_connect:
         auth: integration
+
+  android-test:
+    name: Android Test
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    environment:
+      node: 24
+      java: 21
+    scripts:
+      - name: Copy web files into the app
+        script: |
+          mkdir -p mobile/www
+          cp -R index.html privacy.html terms.html manifest.webmanifest sw.js css js mobile/www/
+      - name: Create the Android project
+        script: |
+          cd mobile
+          npm install
+          npx cap add android
+          python3 - <<'PY'
+          p = "android/app/src/main/AndroidManifest.xml"
+          s = open(p).read()
+          perms = "".join('    <uses-permission android:name="android.permission.%s" />\n' % n for n in ("ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION"))
+          open(p, "w").write(s.replace("</manifest>", perms + "</manifest>"))
+          PY
+          npx cap sync android
+      - name: App icon
+        script: |
+          python3 - <<'PY'
+          import zlib, struct
+          BG, WHITE, GOLD = (79, 70, 229), (255, 255, 255), (251, 191, 36)
+          # نفس شعار التطبيق (مرسوم على 1024)
+          shapes = [(276, 324, 324, 104, WHITE), (512, 324, 324, 104, GOLD), (748, 324, 324, 104, WHITE), (512, 576, 720, 104, GOLD)]
+          def png(path, n, scale, background):
+              rows = bytearray()
+              for py in range(n):
+                  rows.append(0)
+                  for px in range(n):
+                      x = ((px + 0.5) / n - 0.5) * 1024 / scale + 512
+                      y = ((py + 0.5) / n - 0.5) * 1024 / scale + 512
+                      color, alpha = (BG, 1.0) if background else (WHITE, 0.0)
+                      for cx, y1, y2, r, c in shapes:
+                          dy = y - min(max(y, y1), y2)
+                          a = min(1.0, max(0.0, (r - ((x - cx) ** 2 + dy * dy) ** 0.5) * n * scale / 1024 + 0.5))
+                          if a:
+                              color = tuple(round(o * (1 - a) + v * a) for o, v in zip(color, c)) if alpha else c
+                              alpha = max(alpha, a)
+                      rows.extend(color)
+                      rows.append(round(alpha * 255))
+              def chunk(tag, data):
+                  return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+              open(path, "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", n, n, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(bytes(rows), 9)) + chunk(b"IEND", b""))
+          res = "mobile/android/app/src/main/res"
+          for name, size in (("mdpi", 48), ("hdpi", 72), ("xhdpi", 96), ("xxhdpi", 144), ("xxxhdpi", 192)):
+              folder = "%s/mipmap-%s/" % (res, name)
+              png(folder + "ic_launcher.png", size, 1.0, True)
+              png(folder + "ic_launcher_round.png", size, 0.85, True)
+              png(folder + "ic_launcher_foreground.png", size * 9 // 4, 0.65, False)
+          open(res + "/values/ic_launcher_background.xml", "w").write('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#4F46E5</color>\n</resources>\n')
+          PY
+      - name: Build the app file
+        script: |
+          cd mobile/android
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
+          ./gradlew assembleDebug
+    artifacts:
+      - mobile/android/app/build/outputs/apk/debug/*.apk
