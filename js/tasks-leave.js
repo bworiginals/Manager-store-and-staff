@@ -57,6 +57,9 @@ export function normalizeLeaveConfig(member = {}, storeMeta = {}) {
     annualAllowance,
     annualUsed,
     yearlyCarriedOver,
+    yearlyPending: Number(lc.yearlyPending || 0),
+    absenceDays: lc.absenceDays || {},
+    monthlyPending: Number(lc.monthlyPending || 0),
     yearlyRolloverCap: normalizeCap(lc.yearlyRolloverCap),
     lastYearlyPeriodKey: lc.lastYearlyPeriodKey || "",
   };
@@ -123,8 +126,9 @@ export function computeLeaveRollover(member = {}, storeMeta = {}, refDate = new 
 
   if (cfg.lastYearlyPeriodKey && cfg.lastYearlyPeriodKey !== currentYearKey) {
     const rawY = cfg.yearlyCarriedOver + cfg.annualAllowance - cfg.annualUsed, prevRem = policyMeta(member, storeMeta).leaveOverdraft ? rawY : Math.max(0, rawY);
-    const carried = cfg.yearlyRolloverCap === null ? prevRem : Math.min(prevRem, cfg.yearlyRolloverCap);
-    nextCfg.yearlyCarriedOver = Number(carried.toFixed(2));
+    // الترحيل يدوي: الباقي بنعرضه للمدير، والدين (رصيد سالب) بس هو اللي بيترحل لحاله
+    nextCfg.yearlyPending = Number(Math.max(0, prevRem).toFixed(2));
+    nextCfg.yearlyCarriedOver = Number(Math.min(0, prevRem).toFixed(2));
     nextCfg.annualUsed = 0;
     nextCfg.lastYearlyPeriodKey = currentYearKey;
     changed = true;
@@ -138,8 +142,8 @@ export function computeLeaveRollover(member = {}, storeMeta = {}, refDate = new 
   if (hasMonthlyActivity) {
     if (cfg.lastMonthlyPeriodKey && cfg.lastMonthlyPeriodKey !== currentMonthKey) {
       const rawM = cfg.monthlyCarriedOver + cfg.monthlyAllowance - cfg.monthlyUsed, prevRem = policyMeta(member, storeMeta).leaveOverdraft ? rawM : Math.max(0, rawM);
-      const carried = cfg.monthlyRolloverCap === null ? prevRem : Math.min(prevRem, cfg.monthlyRolloverCap);
-      nextCfg.monthlyCarriedOver = Number(carried.toFixed(2));
+      nextCfg.monthlyPending = Number(Math.max(0, prevRem).toFixed(2));
+      nextCfg.monthlyCarriedOver = Number(Math.min(0, prevRem).toFixed(2));
       nextCfg.monthlyUsed = 0;
       nextCfg.lastMonthlyPeriodKey = currentMonthKey;
       changed = true;
@@ -817,7 +821,7 @@ export function createTasksLeaveModule(ctx) {
       // المغادرة المبكرة: من الرصيد بقدر المتبقي (شهري أو سنوي حسب الموظف)، والباقي من الراتب
       const info = getLeaveInfo(member, state.meta || {});
       let salaryDays = 0;
-      if (isEarly && approve) {
+      if (approve) {
         const covered = policyMeta(member, state.meta).leaveOverdraft ? days : Number(Math.min(days, info.remaining).toFixed(2));
         salaryDays = Number((days - covered).toFixed(2));
         days = covered;
@@ -828,7 +832,7 @@ export function createTasksLeaveModule(ctx) {
         const decision = {
           status: approve ? "approved" : "rejected",
           deductedDays: approve ? days : 0,
-          ...(isEarly && approve ? { salaryDays } : {}),
+          ...(approve ? { salaryDays } : {}),
           reviewedBy: state.profile.name,
           reviewedAt: Date.now()
         };
