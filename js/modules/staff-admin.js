@@ -2,7 +2,7 @@ import { ref, set, update } from "https://www.gstatic.com/firebasejs/10.12.2/fir
 import { createUserWithEmailAndPassword, sendPasswordResetEmail, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { normalizeOffDaysList, formatStoreOffDaysLabel } from "./branches.js";
 import { policyMeta } from "../tasks-leave.js";
-import { getDateKeyFromTs, getStoreTimeZone } from "../attendance.js";
+import { getDateKeyFromTs, getStoreTimeZone, getPayrollPeriodAndNextPayday } from "../attendance.js";
 
 const OFF_DAY_NAMES_AR = ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
 const OFF_DAY_NAMES_EN = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -148,7 +148,11 @@ export function createStaffAdminModule(ctx) {
       source: val("source"), fallback: val("fallback"), method: val("method"),
       roundMinutes: Number(val("round")), fixedDays: Number(val("fixed")), multiplier: Number(val("multiplier"))
     };
-    return { lateDeduction, leaveOverdraft: document.getElementById(`${prefix}-overdraft`)?.value === "negative" };
+    const absenceSource = document.getElementById(`${prefix}-absence-source`)?.value === "balance" ? "balance" : "salary";
+    // لموظف موجود بينطبق من أول فترة الراتب الحالية، وللجديد من اليوم
+    const absenceSince = absenceSource !== "balance" ? null : prevMember?.absenceSource === "balance" && prevMember.absenceSince ? prevMember.absenceSince
+      : prevMember ? getPayrollPeriodAndNextPayday(state.meta?.payrollSchedule || {}, new Date(), getStoreTimeZone(state.meta)).start : getDateKeyFromTs(Date.now(), getStoreTimeZone(state.meta));
+    return { lateDeduction, leaveOverdraft: document.getElementById(`${prefix}-overdraft`)?.value === "negative", absenceSource, absenceSince };
   }
 
   function renderDeductionsHtml(latePrefix, prefix, member, isAr) {
@@ -180,9 +184,10 @@ export function createStaffAdminModule(ctx) {
           <div><label class="${label}">${isAr ? "رصيد سنوي (يوم)" : "Annual days"}</label><input type="number" step="0.5" min="0" id="${prefix}-leave-annual" value="${cfg.annualAllowance}" class="${field} font-mono" dir="ltr" /></div>
           <div><label class="${label}">${isAr ? "المستخدم (تلقائي)" : "Used (auto)"}</label><div id="${prefix}-leave-used-display" class="w-full px-2.5 py-2 rounded-xl border border-slate-200 bg-slate-100 text-slate-700 font-mono" dir="ltr">${Number(leave.used ?? 0).toFixed(2)}</div></div>
         </div>
-        ${isStoreOwner() ? `<div><label class="${label}">${isAr ? "لما يخلص الرصيد" : "When balance runs out"}</label><select id="${prefix}-overdraft" class="${field}"><option value="salary" ${overdraft ? "" : "selected"}>${isAr ? "يخصم من الراتب" : "Deduct from salary"}</option><option value="negative" ${overdraft ? "selected" : ""}>${isAr ? "الرصيد ينزل للسالب" : "Balance goes negative"}</option></select><div class="mt-1.5 text-[10px] leading-relaxed text-slate-500 space-y-1"><p><b>${isAr ? "يخصم من الراتب:" : "Salary:"}</b> ${isAr ? "الزيادة عن الرصيد بتنخصم من الراتب." : "Anything above the balance is taken from salary."}</p><p><b>${isAr ? "بالسالب:" : "Negative:"}</b> ${isAr ? "الإجازات المقبولة والتأخير بينخصموا من الرصيد حتى لو صار بالسالب، وبيترحّل السالب. الغياب بدون طلب بعد ما يخلص الرصيد بيضل من الراتب." : "Approved leave and lateness keep using the balance below zero, and it carries over. Unapproved absence with no balance left is still taken from salary."}</p></div></div>` : ""}
+        ${isStoreOwner() ? `<div><label class="${label}">${isAr ? "لما يخلص الرصيد" : "When balance runs out"}</label><select id="${prefix}-overdraft" class="${field}"><option value="salary" ${overdraft ? "" : "selected"}>${isAr ? "يخصم من الراتب" : "Deduct from salary"}</option><option value="negative" ${overdraft ? "selected" : ""}>${isAr ? "الرصيد ينزل للسالب" : "Balance goes negative"}</option></select><div class="mt-1.5 text-[10px] leading-relaxed text-slate-500 space-y-1"><p><b>${isAr ? "يخصم من الراتب:" : "Salary:"}</b> ${isAr ? "الزيادة عن الرصيد بتنخصم من الراتب." : "Anything above the balance is taken from salary."}</p><p><b>${isAr ? "بالسالب:" : "Negative:"}</b> ${isAr ? "الإجازات المقبولة والتأخير بينخصموا من الرصيد حتى لو صار بالسالب، وبيترحّل السالب. الغياب بدون طلب بينخصم من الراتب." : "Approved leave and lateness keep using the balance below zero, and it carries over. Unapproved absence with no balance left is still taken from salary."}</p></div></div>` : ""}
         <div><label class="${label}">${isAr ? "المغادرة المبكرة بتنحسب" : "Early leave counts as"}</label><select id="${prefix}-early-leave-policy" class="${field}"><option value="proportional" ${early === "proportional" ? "selected" : ""}>${isAr ? `نسبة وتناسب (حسب الساعات الناقصة من ${shiftHours}h)` : `Proportional (${shiftHours}h shift)`}</option><option value="half_day" ${early === "half_day" ? "selected" : ""}>${isAr ? "نصف يوم ثابت (0.5 يوم)" : "Fixed half day (0.5)"}</option></select></div>
-        <p class="text-[10px] leading-relaxed text-slate-500">${isAr ? "الإجازة المقبولة والمغادرة المبكرة بينخصموا من الرصيد أول." : "Approved leave and early leave use the balance first."}</p>
+        ${isStoreOwner() ? `<div><label class="${label}">${isAr ? "الغياب بدون طلب ينخصم من" : "Absence without a request comes from"}</label><select id="${prefix}-absence-source" class="${field}"><option value="salary" ${member?.absenceSource === "balance" ? "" : "selected"}>${isAr ? "الراتب" : "Salary"}</option><option value="balance" ${member?.absenceSource === "balance" ? "selected" : ""}>${isAr ? "رصيد الإجازات" : "Leave balance"}</option></select></div>` : ""}
+        <p class="text-[10px] leading-relaxed text-slate-500">${isAr ? "الإجازة المقبولة والمغادرة المبكرة بينخصموا من الرصيد أول. وإذا الغياب من الرصيد وخلص، الباقي حسب خيار (لما يخلص الرصيد)." : "Approved leave and early leave use the balance first. If absence uses the balance and it runs out, the (balance runs out) option applies."}</p>
       </div>
     `;
   }
@@ -205,46 +210,16 @@ export function createStaffAdminModule(ctx) {
         </div>
 
         <div class="p-2.5 rounded-xl bg-white border border-slate-200 space-y-2">
-          <p class="text-[10px] font-extrabold text-slate-800">${isAr ? "الترحيل التلقائي للرصيد المتبقي" : "Automatic Carryover / Rollover"}</p>
+          <p class="text-[10px] font-extrabold text-slate-800">${isAr ? "الرصيد المرحّل (يدوي)" : "Carried-over days (manual)"}</p>
           <div class="grid grid-cols-2 gap-2">
-            <label class="flex items-center justify-between gap-1.5 p-1.5 rounded-lg bg-slate-50 border border-slate-200 font-bold cursor-pointer">
-              <span class="text-[10px]">${isAr ? "ترحيل السنوي" : "Rollover yearly"}</span>
-              <input type="checkbox" id="${prefix}-rollover-yearly" ${cfg.rolloverYearly !== false ? "checked" : ""} class="w-3.5 h-3.5 accent-indigo-600" />
-            </label>
-            <label class="flex items-center justify-between gap-1.5 p-1.5 rounded-lg bg-slate-50 border border-slate-200 font-bold cursor-pointer">
-              <span class="text-[10px]">${isAr ? "ترحيل الشهري" : "Rollover monthly"}</span>
-              <input type="checkbox" id="${prefix}-rollover-monthly" ${cfg.rolloverMonthly !== false ? "checked" : ""} class="w-3.5 h-3.5 accent-indigo-600" />
-            </label>
+            ${[["yearly", isAr ? "مرحّل سنوي (يوم)" : "Annual carried", cfg.yearlyCarriedOver, cfg.yearlyPending], ["monthly", isAr ? "مرحّل شهري (يوم)" : "Monthly carried", cfg.monthlyCarriedOver, cfg.monthlyPending]].map(([kind, title, value, pending]) => `<div><label class="block text-[10px] font-bold text-slate-600 mb-1">${title}</label><input type="number" step="0.01" id="${prefix}-${kind}-carried" value="${Number(value || 0)}" class="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white font-mono text-[11px]" dir="ltr" />${pending > 0 ? `<p class="text-[10px] text-indigo-700 mt-1">${isAr ? `الباقي من الفترة الماضية: ${pending}` : `Left from last period: ${pending}`}</p>` : ""}</div>`).join("")}
           </div>
-          <div class="grid grid-cols-2 gap-2">
-            <div>
-              <label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "سقف ترحيل سنوي (اختياري)" : "Yearly cap (optional)"}</label>
-              <input type="number" step="0.5" min="0" id="${prefix}-yearly-cap" value="${cfg.yearlyRolloverCap ?? ""}" placeholder="∞" class="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white font-mono text-[11px]" dir="ltr" />
-            </div>
-            <div>
-              <label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "سقف ترحيل شهري (اختياري)" : "Monthly cap (optional)"}</label>
-              <input type="number" step="0.5" min="0" id="${prefix}-monthly-cap" value="${cfg.monthlyRolloverCap ?? ""}" placeholder="∞" class="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white font-mono text-[11px]" dir="ltr" />
-            </div>
-          </div>
-          ${member ? `
-            <div class="flex items-center justify-between gap-2 pt-1 text-[10px] text-slate-500 font-mono">
-              <span>${isAr ? `مرحّل سنوي: ${Number(cfg.yearlyCarriedOver || 0).toFixed(2)} • شهري: ${Number(cfg.monthlyCarriedOver || 0).toFixed(2)}` : `Carried Y: ${Number(cfg.yearlyCarriedOver || 0).toFixed(2)} • M: ${Number(cfg.monthlyCarriedOver || 0).toFixed(2)}`}</span>
-              <label class="flex items-center gap-1.5 text-indigo-700 font-sans font-bold cursor-pointer">
-                <input type="checkbox" id="${prefix}-apply-rollover-now" class="w-3.5 h-3.5 accent-indigo-600" />
-                <span>${isAr ? "ترحيل الآن" : "Rollover now"}</span>
-              </label>
-            </div>
-          ` : ""}
+          <p class="text-[10px] leading-relaxed text-slate-500">${isAr ? "ما بيترحّل إشي لحاله. اكتب عدد الأيام اللي بدك ترحّلها، أو 0." : "Nothing carries over automatically. Enter the days to carry, or 0."}</p>
         </div>
       </div>
     `;
   }
 
-  function parseOptionalCap(val) {
-    if (val === "" || val === null || val === undefined) return null;
-    const n = Number(val);
-    return Number.isFinite(n) && n >= 0 ? n : null;
-  }
 
   function readStaffOffDaysFromForm(prefix = "staff", prevMember = null) {
     const rawMode = document.getElementById(`${prefix}-off-mode`)?.value;
@@ -261,11 +236,9 @@ export function createStaffAdminModule(ctx) {
     const hireDate = document.getElementById(`${prefix}-hire-date`)?.value || prevCfg.hireDate;
     const renewalAnchor = document.getElementById(`${prefix}-renewal-anchor`)?.value === "hire_date" ? "hire_date" : "calendar_year";
     const monthlyAnchorMode = document.getElementById(`${prefix}-monthly-anchor`)?.value === "hire_day" ? "hire_day" : "calendar_month";
-    const rolloverYearly = document.getElementById(`${prefix}-rollover-yearly`)?.checked ?? true;
-    const rolloverMonthly = document.getElementById(`${prefix}-rollover-monthly`)?.checked ?? true;
-    const yearlyRolloverCap = parseOptionalCap(document.getElementById(`${prefix}-yearly-cap`)?.value);
-    const monthlyRolloverCap = parseOptionalCap(document.getElementById(`${prefix}-monthly-cap`)?.value);
-    const applyRolloverNow = Boolean(document.getElementById(`${prefix}-apply-rollover-now`)?.checked);
+    const carried = (kind, old) => { const v = parseFloat(document.getElementById(`${prefix}-${kind}-carried`)?.value); return Number.isFinite(v) ? v : old; };
+    const yearlyCarriedOver = carried("yearly", prevCfg.yearlyCarriedOver);
+    const monthlyCarriedOver = carried("monthly", prevCfg.monthlyCarriedOver);
     const mode = annualAllowance > 0 && monthlyAllowance === 0 ? "annual" : "monthly";
 
     const leaveConfig = {
@@ -276,13 +249,11 @@ export function createStaffAdminModule(ctx) {
       monthlyAnchorMode,
       monthlyAllowance,
       annualAllowance,
-      rolloverYearly,
-      rolloverMonthly,
-      yearlyRolloverCap,
-      monthlyRolloverCap,
+      yearlyCarriedOver,
+      monthlyCarriedOver,
     };
 
-    return { offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, hireDate, leaveConfig, applyRolloverNow };
+    return { offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, hireDate, leaveConfig };
   }
 
   // الراتب للمالك والمدير العام والمحاسب فقط
@@ -414,7 +385,11 @@ export function createStaffAdminModule(ctx) {
       const shiftEnd = document.getElementById("staff-shift-end")?.value || "17:00";
       const { offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, hireDate, leaveConfig } = readStaffOffDaysFromForm("add-staff", null);
       const newDeductions = readDeductionsFromForm("staff", null);
-      if (newDeductions.lateDeduction) newDeductions.leaveOverdraft = document.getElementById("add-staff-overdraft")?.value === "negative";
+      if (newDeductions.lateDeduction) {
+        newDeductions.leaveOverdraft = document.getElementById("add-staff-overdraft")?.value === "negative";
+        newDeductions.absenceSource = document.getElementById("add-staff-absence-source")?.value === "balance" ? "balance" : "salary";
+        newDeductions.absenceSince = newDeductions.absenceSource === "balance" ? getDateKeyFromTs(Date.now(), getStoreTimeZone(state.meta)) : null;
+      }
       const now = Date.now();
       setLoading(true, ui("جاري إنشاء حساب الموظف...", "Creating account..."));
       try {
@@ -527,38 +502,18 @@ export function createStaffAdminModule(ctx) {
       const role = isStoreOwner() && document.getElementById("edit-staff-access")?.value === "branch" ? "branch_manager" : "staff";
       const shiftStart = document.getElementById("edit-staff-shift-start")?.value || "09:00";
       const shiftEnd = document.getElementById("edit-staff-shift-end")?.value || "17:00";
-      const { offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, hireDate, leaveConfig, applyRolloverNow } = readStaffOffDaysFromForm("edit-staff", m);
+      const { offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, hireDate, leaveConfig } = readStaffOffDaysFromForm("edit-staff", m);
 
       const deductions = readDeductionsFromForm("edit-staff", m);
-      const finalLeaveConfig = { ...leaveConfig };
-      if (applyRolloverNow) {
-        const info = getLeaveInfo({ ...m, ...deductions, leaveConfig }, state.meta || {});
-        if (leaveConfig.rolloverYearly !== false) {
-          const remY = Number(info.annualRemaining || 0);
-          const capY = leaveConfig.yearlyRolloverCap;
-          finalLeaveConfig.yearlyCarriedOver = capY != null ? Math.min(remY, capY) : remY;
-          finalLeaveConfig.yearlyUsed = 0;
-          finalLeaveConfig.annualUsed = 0;
-          finalLeaveConfig.lastYearlyPeriodKey = info.yearlyPeriodKey || finalLeaveConfig.lastYearlyPeriodKey;
-        }
-        if (leaveConfig.rolloverMonthly !== false) {
-          const remM = Number(info.monthlyRemaining || 0);
-          const capM = leaveConfig.monthlyRolloverCap;
-          finalLeaveConfig.monthlyCarriedOver = capM != null ? Math.min(remM, capM) : remM;
-          finalLeaveConfig.monthlyUsed = 0;
-          finalLeaveConfig.lastMonthlyPeriodKey = info.monthlyPeriodKey || finalLeaveConfig.lastMonthlyPeriodKey;
-        }
-      }
-
       setLoading(true);
       try {
-        const changes = { name, jobTitle, email, role, branchId, hireDate, payType: document.getElementById("edit-staff-pay-type")?.value === "hourly" ? "hourly" : "fixed", payRate: Number(document.getElementById("edit-staff-pay-rate")?.value || 0), canAccessInventory: Boolean(permissions.canManageInventory), permissions, shiftStart, shiftEnd, graceMinutes: Math.max(0, Number(document.getElementById("edit-staff-grace-min")?.value ?? 10)), offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, leaveConfig: finalLeaveConfig, ...deductions };
+        const changes = { name, jobTitle, email, role, branchId, hireDate, payType: document.getElementById("edit-staff-pay-type")?.value === "hourly" ? "hourly" : "fixed", payRate: Number(document.getElementById("edit-staff-pay-rate")?.value || 0), canAccessInventory: Boolean(permissions.canManageInventory), permissions, shiftStart, shiftEnd, graceMinutes: Math.max(0, Number(document.getElementById("edit-staff-grace-min")?.value ?? 10)), offDayMode, weeklyOffDays, payOffDays, earlyLeavePolicy, leaveConfig, ...deductions };
         if (!isStoreOwner()) { delete changes.role; delete changes.branchId; delete changes.permissions; delete changes.canAccessInventory; }
         if (!can("canViewPayroll")) delete changes.leaveConfig;
         if (!canSeePay()) { delete changes.payType; delete changes.payRate; }
         await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), changes), 25000);
         if (deductions.lateDeduction) window.applyLateLedger?.();
-        await writeAuditLog("staff_edit", name, `${role} • ${getBranchName(branchId)}${applyRolloverNow ? " • rollover" : ""}`); closeModal({ forceAll: true }); showToast(t("savedToast"), "success");
+        await writeAuditLog("staff_edit", name, `${role} • ${getBranchName(branchId)}`); closeModal({ forceAll: true }); showToast(t("savedToast"), "success");
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
   }
