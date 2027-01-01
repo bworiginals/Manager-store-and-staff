@@ -1,4 +1,5 @@
 import { notify } from "../push.js";
+import { saveFile } from "../attendance.js";
 import { ref, push, set } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
 const FALLBACK_SUPPORT_CATEGORIES = [
@@ -152,10 +153,12 @@ export function createSupportLegalModule(ctx) {
       }
     };
 
-    window.exportStoreBackupJson = () => {
+    window.exportStoreBackupJson = async () => {
       if (!can("canManageSettings")) return;
-      const url = URL.createObjectURL(new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), storeId: state.storeId, meta: state.meta, branches: state.branches, inventory: state.allInventory || state.inventory, tasks: state.allTasks || state.tasks, leaveRequests: state.leaveRequests, logs: state.logs, auditLogs: state.auditLogs }, null, 2)], { type: "application/json" }));
-      const a = document.createElement("a"); a.href = url; a.download = `backup_${state.storeId}.json`; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+      const backup = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), storeId: state.storeId, meta: state.meta, branches: state.branches, inventory: state.allInventory || state.inventory, tasks: state.allTasks || state.tasks, leaveRequests: state.leaveRequests, logs: state.logs, auditLogs: state.auditLogs }, null, 2)], { type: "application/json" });
+      try {
+        if (!await saveFile(backup, `backup_${state.storeId}.json`)) return;
+      } catch (err) { return showToast(String(err?.message || err), "error"); }
       showToast(t("savedToast"), "success");
     };
 
