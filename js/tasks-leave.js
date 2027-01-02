@@ -412,7 +412,7 @@ export function createTasksLeaveModule(ctx) {
                       : `<span class="font-mono font-bold text-slate-800" dir="ltr">${escapeAttr(r.fromDate)} → ${escapeAttr(r.toDate)}</span><span class="text-slate-500 ms-1">(${escapeAttr(r.days)} ${escapeAttr(tr("dayUnit"))})</span>`
                     }
                     ${r.reason ? `<p class="text-[10px] text-slate-400 truncate">${escapeAttr(r.reason)}</p>` : ""}
-                    ${r.type === "early_leave" && r.status === "approved" && r.salaryDays !== undefined ? `<p class="text-[10px] font-bold text-slate-500 mt-0.5">${tr("fromBalance")}: ${Number(r.deductedDays || 0)} • ${tr("fromSalary")}: ${Number(r.salaryDays || 0)} ${tr("dayUnit")}</p>` : ""}
+                    ${r.type === "early_leave" && r.status === "approved" && r.salaryDays !== undefined && r.settledDays === undefined ? `<p class="text-[10px] font-bold text-slate-500 mt-0.5">${tr("fromBalance")}: ${Number(r.deductedDays || 0)} • ${tr("fromSalary")}: ${Number(r.salaryDays || 0)} ${tr("dayUnit")}</p>` : ""}
                   </div>
                   <div class="flex flex-col items-end gap-1 shrink-0">${renderStatusBadge(r.status)}${r.status === "pending" ? `<button type="button" onclick="cancelLeaveRequest('${escapeAttr(r.id)}')" class="text-[10px] font-bold text-rose-600 underline">${state.lang === "ar" ? "إلغاء الطلب" : "Cancel"}</button>` : ""}</div>
                 </div>
@@ -462,7 +462,7 @@ export function createTasksLeaveModule(ctx) {
                     : `<p class="text-[11px] font-mono text-slate-500 mt-0.5" dir="ltr">${escapeAttr(r.fromDate)} → ${escapeAttr(r.toDate)}</p>`
                   }
                   ${r.reason ? `<p class="text-[11px] text-slate-600 mt-0.5">${escapeAttr(r.reason)}</p>` : ""}
-                  ${r.type === "early_leave" && r.status === "approved" && r.salaryDays !== undefined ? `<p class="text-[10px] font-bold text-slate-500 mt-0.5">${tr("fromBalance")}: ${Number(r.deductedDays || 0)} • ${tr("fromSalary")}: ${Number(r.salaryDays || 0)} ${tr("dayUnit")}</p>` : ""}
+                  ${r.type === "early_leave" && r.status === "approved" && r.salaryDays !== undefined && r.settledDays === undefined ? `<p class="text-[10px] font-bold text-slate-500 mt-0.5">${tr("fromBalance")}: ${Number(r.deductedDays || 0)} • ${tr("fromSalary")}: ${Number(r.salaryDays || 0)} ${tr("dayUnit")}</p>` : ""}
                 </div>
                 ${renderStatusBadge(r.status)}
               </div>
