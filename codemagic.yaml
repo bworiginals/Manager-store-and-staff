@@ -23,7 +23,7 @@ workflows:
           npx cap add ios
           P=ios/App/App/Info.plist
           /usr/libexec/PlistBuddy -c "Add :NSLocationWhenInUseUsageDescription string 'Tillcrew uses your location to confirm you are at the store when you clock in or out.'" $P
-          /usr/libexec/PlistBuddy -c "Add :NSCameraUsageDescription string 'Tillcrew uses the camera when you attach a photo or video to a support message.'" $P
+          /usr/libexec/PlistBuddy -c "Add :NSCameraUsageDescription string 'Tillcrew uses the camera to scan product barcodes and to attach a photo or video to a support message.'" $P
           /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string 'Tillcrew uses the microphone when you record a video for a support message.'" $P
           /usr/libexec/PlistBuddy -c "Add :NSPhotoLibraryUsageDescription string 'Tillcrew lets you attach photos or videos to a support message.'" $P
           /usr/libexec/PlistBuddy -c "Add :ITSAppUsesNonExemptEncryption bool false" $P
@@ -94,7 +94,8 @@ workflows:
           python3 - <<'PY'
           p = "android/app/src/main/AndroidManifest.xml"
           s = open(p).read()
-          perms = "".join('    <uses-permission android:name="android.permission.%s" />\n' % n for n in ("ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION"))
+          perms = "".join('    <uses-permission android:name="android.permission.%s" />\n' % n for n in ("ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION", "CAMERA"))
+          perms += '    <uses-feature android:name="android.hardware.camera" android:required="false" />\n'
           s = s.replace('android:launchMode="singleTask"', 'android:launchMode="singleTop"')
           open(p, "w").write(s.replace("</manifest>", perms + "</manifest>"))
           PY
