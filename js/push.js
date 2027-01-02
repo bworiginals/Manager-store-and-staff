@@ -74,6 +74,6 @@ export async function notify(type, data = {}) {
 }
 
 export function notifyLowStock(item, newQty) {
-  const min = Number(item?.minStock || 5);
+  const min = Number(item?.minStock ?? 5);
   if (Number(item?.qty || 0) > min && Number(newQty) <= min) notify("low_stock", { item: item.name, qty: Number(newQty) });
 }
