@@ -1,5 +1,6 @@
-import { ref, set, push, update, get } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
-import { db, isExpired } from "./firebase.js";
+import { ref, set, push, update, get, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { db, isExpired, serverNow } from "./firebase.js";
+import { clean } from "./safe.js";
 import { getLeaveInfo as leaveInfoOf, policyMeta } from "./tasks-leave.js";
 import { notify } from "./push.js";
 
@@ -26,11 +27,18 @@ let ACTIVE_TIMEZONE = DEFAULT_STORE_TIMEZONE;
 let ACTIVE_LATE = null;
 export function setActiveLatePolicy(cfg) { ACTIVE_LATE = cfg || null; }
 
+const dtfCache = new Map();
+function dtf(locale, options) {
+  const key = locale + JSON.stringify(options);
+  if (!dtfCache.has(key)) dtfCache.set(key, new Intl.DateTimeFormat(locale, options));
+  return dtfCache.get(key);
+}
+
 export function normalizeTimeZone(tz) {
   const candidate = String(tz || "").trim();
   if (!candidate) return DEFAULT_STORE_TIMEZONE;
   try {
-    Intl.DateTimeFormat("en-US", { timeZone: candidate }).format(0);
+    dtf("en-US", { timeZone: candidate }).format(0);
     return candidate;
   } catch (_) {
     return DEFAULT_STORE_TIMEZONE;
@@ -49,9 +57,9 @@ export function getStoreTimeZone(meta = null) {
 
 function getZonedParts(ms, timeZone = ACTIVE_TIMEZONE) {
   const tz = normalizeTimeZone(timeZone);
-  const d = new Date(Number(ms || Date.now()));
+  const d = new Date(Number(ms || serverNow()));
   if (isNaN(d.getTime())) return null;
-  const parts = new Intl.DateTimeFormat("en-CA", {
+  const parts = dtf("en-CA", {
     timeZone: tz,
     year: "numeric",
     month: "2-digit",
@@ -80,7 +88,7 @@ function getZonedParts(ms, timeZone = ACTIVE_TIMEZONE) {
 function getTimeZoneOffsetMs(dateUtcMs, timeZone) {
   const tz = normalizeTimeZone(timeZone);
   const d = new Date(dateUtcMs);
-  const parts = new Intl.DateTimeFormat("en-US", {
+  const parts = dtf("en-US", {
     timeZone: tz,
     year: "numeric",
     month: "2-digit",
@@ -148,18 +156,18 @@ export function formatHMS(sec) {
   return `${String(Math.floor(s / 3600)).padStart(2, "0")}:${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
 }
 export function toDatetimeLocalValue(ms, timeZone = ACTIVE_TIMEZONE) {
-  const p = getZonedParts(ms || Date.now(), timeZone);
+  const p = getZonedParts(ms || serverNow(), timeZone);
   if (!p) return "";
   const pad = n => String(n).padStart(2, "0");
   return `${p.year}-${pad(p.month)}-${pad(p.day)}T${pad(p.hour)}:${pad(p.minute)}`;
 }
 export function getDateKeyFromTs(ms, timeZone = ACTIVE_TIMEZONE) {
-  const p = getZonedParts(ms || Date.now(), timeZone);
+  const p = getZonedParts(ms || serverNow(), timeZone);
   return p ? p.dateKey : "1970-01-01";
 }
 export function getLastNDaysKeys(days = 7, timeZone = ACTIVE_TIMEZONE) {
   const out = [];
-  const todayKey = getDateKeyFromTs(Date.now(), timeZone);
+  const todayKey = getDateKeyFromTs(serverNow(), timeZone);
   const [y, m, d] = todayKey.split("-").map(Number);
   const base = new Date(Date.UTC(y, (m || 1) - 1, d || 1, 12, 0, 0));
   for (let i = 0; i < days; i++) {
@@ -172,7 +180,7 @@ export function getLastNDaysKeys(days = 7, timeZone = ACTIVE_TIMEZONE) {
 }
 export function getMonthCalendarCells(yearMonth) {
   const [yStr, mStr] = String(yearMonth || "").split("-");
-  const nowP = getZonedParts(Date.now());
+  const nowP = getZonedParts(serverNow());
   const year = Number(yStr) || nowP.year;
   const monthIdx = (Number(mStr) || nowP.month) - 1;
   const startOffset = new Date(Date.UTC(year, monthIdx, 1, 12, 0, 0)).getUTCDay();
@@ -211,7 +219,7 @@ export function getDayStartEndMs(dateKey, timeZone = ACTIVE_TIMEZONE) {
 }
 // أي وردية أطول من هيك ما بتنحسب إلا بعد موافقة المدير (غالباً نسي يطفي)
 export const MAX_SHIFT_HOURS = 16;
-export function findLongShifts(att = {}, now = Date.now()) {
+export function findLongShifts(att = {}, now = serverNow()) {
   const all = Object.entries(att.entries || {}).map(([id, v]) => ({ id, ...v, ts: Number(v.ts || 0) })).filter(e => e.ts > 0).sort((a, b) => a.ts - b.ts);
   const found = [];
   let shift = null;
@@ -228,18 +236,31 @@ export function findLongShifts(att = {}, now = Date.now()) {
   if (shift) close(null);
   return found;
 }
+// خلال الحساب الواحد منرتب سجل الموظف مرة وحدة بس، مش مرة لكل يوم
+let entriesMemo = null;
+function withEntriesMemo(fn) {
+  if (entriesMemo) return fn();
+  entriesMemo = new WeakMap();
+  try { return fn(); } finally { entriesMemo = null; }
+}
+function preparedEntries(att) {
+  const key = att.entries || att;
+  let list = entriesMemo?.get(key);
+  if (!list) {
+    list = Object.entries(att.entries || {}).map(([id, v]) => ({ id, ...v, ts: Number(v.ts || 0) })).filter(e => e.ts > 0).sort((a, b) => a.ts - b.ts);
+    const heldIds = new Set(findLongShifts(att).flatMap(x => x.ids));
+    for (const e of list) if (heldIds.has(e.id)) e.held = true;
+    entriesMemo?.set(key, list);
+  }
+  return list;
+}
 export function getEffectiveEntriesForDate(att = {}, dateKey, timeZone = ACTIVE_TIMEZONE) {
   const { start, end } = getDayStartEndMs(dateKey, timeZone);
-  const all = Object.entries(att.entries || {})
-    .map(([id, v]) => ({ id, ...v, ts: Number(v.ts || 0) }))
-    .filter(e => e.ts > 0)
-    .sort((a, b) => a.ts - b.ts);
+  const all = preparedEntries(att);
 
   let carryStatus = "off";
   let carrySource = null;
   const dayEntries = [];
-  const heldIds = new Set(findLongShifts(att).flatMap(x => x.ids));
-  for (const e of all) if (heldIds.has(e.id)) e.held = true;
 
   for (const e of all) {
     if (e.ts < start) {
@@ -276,7 +297,7 @@ export function getEffectiveEntriesForDate(att = {}, dateKey, timeZone = ACTIVE_
           });
         }
       }
-    } else if (dateKey === getDateKeyFromTs(Date.now(), timeZone) || (start < Date.now() && all.some(e => e.ts > end))) {
+    } else if (dateKey === getDateKeyFromTs(serverNow(), timeZone) || (start < serverNow() && all.some(e => e.ts > end))) {
       // يوم كامل داخل وردية ممتدة: ما فيه ولا حركة بس الدوام شغال
       dayEntries.push({
         id: `midnight_in_${dateKey}`,
@@ -326,7 +347,7 @@ export function computeDaySummary(entries = [], refDateKey = null, timeZone = AC
       status = "off";
     }
   }
-  const now = Date.now();
+  const now = serverNow();
   const targetKey = refDateKey || (sorted[0] ? getDateKeyFromTs(sorted[0].ts, timeZone) : getDateKeyFromTs(now, timeZone));
   if (targetKey === getDateKeyFromTs(now, timeZone)) {
     if (workStart !== null && now > workStart) grossWorkedSec += workHeld ? 0 : Math.floor((now - workStart) / 1000);
@@ -353,7 +374,7 @@ export function computeTimesheetSummary(att = {}) {
     else if (e.type === "break") { if (workStart !== null) { grossWorkedSec += workHeld ? 0 : Math.max(0, Math.floor((e.ts - workStart) / 1000)); workStart = null; } breakStart = e.ts; breakHeld = e.held; status = "break"; }
     else if (e.type === "out") { if (workStart !== null) { grossWorkedSec += workHeld ? 0 : Math.max(0, Math.floor((e.ts - workStart) / 1000)); workStart = null; } if (breakStart !== null) { breakSec += breakHeld ? 0 : Math.max(0, Math.floor((e.ts - breakStart) / 1000)); breakStart = null; } status = "off"; }
   }
-  const now = Date.now();
+  const now = serverNow();
   if (workStart !== null && now > workStart) grossWorkedSec += workHeld ? 0 : Math.floor((now - workStart) / 1000);
   if (breakStart !== null && now > breakStart) breakSec += breakHeld ? 0 : Math.floor((now - breakStart) / 1000);
   const firstInEntry = entries.find(e => e.type === "in") || entries[0] || null;
@@ -407,13 +428,18 @@ export function normalizePayrollSchedule(raw = {}) {
     periodStartDayOfMonth,
   };
 }
+// وقت مكتوب "2027-01-02" + "09:30" بتوقيت المتجر، مش بتوقيت التلفون
+export function wallTimeToMs(date, time, timeZone = ACTIVE_TIMEZONE) {
+  const [y, m, d] = String(date).split("-").map(Number), [h, min] = String(time).split(":").map(Number);
+  return zonedWallTimeToMs(y, m, d, h, min, 0, 0, timeZone);
+}
 function formatDateKeyUtcNoon(dateObj) {
   const p = n => String(n).padStart(2, "0");
   return `${dateObj.getUTCFullYear()}-${p(dateObj.getUTCMonth() + 1)}-${p(dateObj.getUTCDate())}`;
 }
 export function getPayrollPeriodAndNextPayday(scheduleRaw = {}, refDate = new Date(), timeZone = ACTIVE_TIMEZONE) {
   const s = normalizePayrollSchedule(scheduleRaw);
-  const refP = getZonedParts(refDate.getTime ? refDate.getTime() : Date.now(), timeZone);
+  const refP = getZonedParts(refDate.getTime ? refDate.getTime() : serverNow(), timeZone);
   const now = new Date(Date.UTC(refP.year, refP.month - 1, refP.day, 12, 0, 0));
 
   if (s.cycle === "weekly") {
@@ -521,7 +547,7 @@ export function computeLate(member = {}, att = {}, dateKey, meta = {}, timeZone 
 }
 
 // سجل خصومات التأخير: كل يوم بينحسب مرة وحدة وبينقفل، وما بينعاد حسابه إلا إذا تغيّر وقت الدخول أو المسامحة
-export function planLateLedger(member = {}, att = {}, meta = {}, timeZone = ACTIVE_TIMEZONE, todayKey = getDateKeyFromTs(Date.now(), timeZone)) {
+export function planLateLedger(member = {}, att = {}, meta = {}, timeZone = ACTIVE_TIMEZONE, todayKey = getDateKeyFromTs(serverNow(), timeZone)) {
   meta = policyMeta(member, meta);
   const cfg = meta?.lateDeduction || {}, r4 = n => Number(n.toFixed(4));
   const ledger = { ...(att.lateLedger || {}) }, changes = {}, lc = { ...(member.leaveConfig || {}) };
@@ -589,7 +615,7 @@ export function planLateLedger(member = {}, att = {}, meta = {}, timeZone = ACTI
   return result();
 }
 // الغياب بدون طلب من رصيد الإجازات (إذا المالك اختار هيك): كل يوم بينسجّل مرة، وبيرجع الرصيد إذا انضاف دوام أو إجازة لليوم
-export function planAbsenceLedger(member = {}, att = {}, meta = {}, timeZone = ACTIVE_TIMEZONE, todayKey = getDateKeyFromTs(Date.now(), timeZone)) {
+export function planAbsenceLedger(member = {}, att = {}, meta = {}, timeZone = ACTIVE_TIMEZONE, todayKey = getDateKeyFromTs(serverNow(), timeZone)) {
   meta = policyMeta(member, meta);
   const lc = { ...(member.leaveConfig || {}) }, records = { ...(lc.absenceDays || {}) }, changes = {}, r4 = n => Number(n.toFixed(4));
   const fromBalance = member.absenceSource === "balance" && Boolean(member.absenceSince);
@@ -639,7 +665,7 @@ function parseDateKeyToUtcNoon(val, timeZone = ACTIVE_TIMEZONE) {
     const [y, m, d] = val.trim().split("-").map(Number);
     return new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
   }
-  const p = getZonedParts(val || Date.now(), timeZone);
+  const p = getZonedParts(val || serverNow(), timeZone);
   return new Date(Date.UTC(p.year, p.month - 1, p.day, 12, 0, 0));
 }
 function countDaysBreakdown(startMs, endMs, offDaysSet, timeZone = ACTIVE_TIMEZONE) {
@@ -666,6 +692,9 @@ function unpaidLeavePart(r, day) {
   return Math.max(0, Math.min(1, Number((index + 1 - (total - Number(r.salaryDays || 0))).toFixed(4))));
 }
 export function buildPayrollDaysBreakdown(member, att = {}, startStr, endStr, overtimeMult = 1.5, options = {}) {
+  return withEntriesMemo(() => buildPayrollDaysBreakdownRaw(member, att, startStr, endStr, overtimeMult, options));
+}
+function buildPayrollDaysBreakdownRaw(member, att = {}, startStr, endStr, overtimeMult = 1.5, options = {}) {
   const tz = getStoreTimeZone(options.storeMeta);
   const startDay = parseDateKeyToUtcNoon(startStr, tz);
   const endDay = parseDateKeyToUtcNoon(endStr, tz);
@@ -683,10 +712,17 @@ export function buildPayrollDaysBreakdown(member, att = {}, startStr, endStr, ov
 
   const days = [];
   const cur = new Date(startDay);
-  const todayKey = getDateKeyFromTs(Date.now(), tz);
+  const todayKey = getDateKeyFromTs(serverNow(), tz);
 
   const latePlan = planLateLedger(member, att, options.storeMeta || {}, tz), lateLedger = latePlan.ledger;
   const absence = planAbsenceLedger({ ...member, leaveConfig: latePlan.leaveConfig }, att, options.storeMeta || {}, tz).records;
+  // قبل التعيين: مش غياب (ما إله راتب عنهم). وبعد التعيين وقبل ما ينضاف عالتطبيق: ما بينخصم إشي
+  const createdKey = member.createdAt ? getDateKeyFromTs(member.createdAt, tz) : "";
+  const firstTs = Math.min(...Object.values(att.entries || {}).map(e => Number(e.ts) || Infinity));
+  const firstKey = Number.isFinite(firstTs) ? getDateKeyFromTs(firstTs, tz) : "";
+  const trackFrom = createdKey && firstKey && firstKey < createdKey ? firstKey : createdKey;
+  const hireKey = leaveCfg.hireDate || member.hireDate || createdKey;
+
   while (cur.getTime() <= endDay.getTime()) {
     const dk = formatDateKeyUtcNoon(cur);
     const dayEntries = getEffectiveEntriesForDate(att, dk, tz);
@@ -741,6 +777,12 @@ export function buildPayrollDaysBreakdown(member, att = {}, startStr, endStr, ov
     } else if (sum.held) {
       status = "held";
       deductionReason = `دوام أطول من ${MAX_SHIFT_HOURS} ساعة بانتظار الموافقة`;
+    } else if (hireKey && dk < hireKey) {
+      status = "not_hired";
+      deductionReason = "قبل تاريخ التعيين";
+    } else if (trackFrom && dk < trackFrom && !leaveOn(member.uid, dk)) {
+      status = "untracked";
+      deductionReason = "قبل إضافته على التطبيق";
     } else if (isOff) {
       status = "off";
       if (!payOffDays && remainingLeave <= 0) {
@@ -786,6 +828,9 @@ export function buildPayrollDaysBreakdown(member, att = {}, startStr, endStr, ov
 }
 
 export function calcMemberPayrollForRange(member, att = {}, startMs, endMs, overtimeMult = 1.5, options = {}) {
+  return withEntriesMemo(() => calcMemberPayrollForRangeRaw(member, att, startMs, endMs, overtimeMult, options));
+}
+function calcMemberPayrollForRangeRaw(member, att = {}, startMs, endMs, overtimeMult = 1.5, options = {}) {
   const tz = getStoreTimeZone(options.storeMeta);
   const startStr = typeof startMs === "string" ? startMs : getDateKeyFromTs(startMs, tz);
   const endStr = typeof endMs === "string" ? endMs : getDateKeyFromTs(endMs, tz);
@@ -808,7 +853,7 @@ export function calcMemberPayrollForRange(member, att = {}, startMs, endMs, over
       else if (e.type === "break") { if (workStart !== null) { grossSec += Math.max(0, Math.floor((ts - workStart) / 1000)); workStart = null; } breakStart = ts; }
       else if (e.type === "out") { if (workStart !== null) { grossSec += Math.max(0, Math.floor((ts - workStart) / 1000)); workStart = null; } if (breakStart !== null) { breakSec += Math.max(0, Math.floor((ts - breakStart) / 1000)); breakStart = null; } }
     }
-    const capNow = Math.min(Date.now(), rangeEnd);
+    const capNow = Math.min(serverNow(), rangeEnd);
     if (workStart !== null && capNow > workStart) grossSec += Math.floor((capNow - workStart) / 1000);
     if (breakStart !== null && capNow > breakStart) breakSec += Math.floor((capNow - breakStart) / 1000);
   }
@@ -844,7 +889,8 @@ export function calcMemberPayrollForRange(member, att = {}, startMs, endMs, over
   const unpaidLeaveDays = Number(daysBreakdown.reduce((acc, d) => acc + Number(d.leaveSalaryDays || 0), 0).toFixed(4));
   const absentLeaveDays = Number(daysBreakdown.reduce((acc, d) => acc + Number(d.absentLeaveDays || 0), 0).toFixed(4));
   const absentSalaryDays = Number(daysBreakdown.reduce((acc, d) => acc + (d.status === "absent_unpaid" ? 1 - Number(d.absentLeaveDays || 0) : 0), 0).toFixed(4));
-  const totalDeductibleDays = absentSalaryDays + breakdownUnpaidOffDays + earlyLeaveDeductDays + lateDeductDays + unpaidLeaveDays;
+  const notHiredDays = daysBreakdown.filter(d => d.status === "not_hired").length;
+  const totalDeductibleDays = notHiredDays + absentSalaryDays + breakdownUnpaidOffDays + earlyLeaveDeductDays + lateDeductDays + unpaidLeaveDays;
 
   const attendedDays = breakdownPresentDays;
   const absentDays = absentSalaryDays;
@@ -893,11 +939,8 @@ export function calcMemberPayrollForRange(member, att = {}, startMs, endMs, over
     unpaidDeduction = totalDeductibleDays * dailyRate;
     basePay = Math.max(0, periodBase - unpaidDeduction);
 
-    const hourlyRate = overtimeMode === "attended_days"
-      ? (basePay / (Math.max(1, attendedDays) * dailyCapHours))
-      : overtimeMode === "period_days"
-        ? (basePay / (Math.max(1, stats.totalDays) * dailyCapHours))
-        : (dailyRate / dailyCapHours);
+    // أجر الساعة الإضافية من أجر اليوم دايماً، مش من الأساسي مقسوم على أيام الحضور
+    const hourlyRate = dailyRate / dailyCapHours;
 
     overtimePay = overtimeHours * hourlyRate * overtimeMult;
   }
@@ -908,6 +951,7 @@ export function calcMemberPayrollForRange(member, att = {}, startMs, endMs, over
     overtimeMode,
     attendedDays: breakdownPresentDays || attendedDays,
     absentDays,
+    notHiredDays,
     days: daysBreakdown,
     unpaidLeaveDays,
     absentLeaveDays,
@@ -1138,9 +1182,9 @@ export function createAttendanceModule(ctx) {
   let lastCalendarContext = null;
   let lastPayrollModalContext = null;
 
-  async function recomputeAndSaveAttendance(uid, entriesObj, extraFields = {}) {
+  async function recomputeAndSaveAttendance(uid, entriesObj, extraFields = {}, stampId = "") {
     const sum = computeTimesheetSummary({ entries: entriesObj || {} });
-    const payload = { entries: entriesObj || {}, status: sum.status, totalSeconds: sum.netWorkedSec, totalMinutes: Math.floor(sum.netWorkedSec / 60), grossSeconds: sum.grossWorkedSec, breakSeconds: sum.breakSec, checkInTime: sum.firstIn || null, checkOutTime: sum.lastOut || null, lastCheckIn: sum.workStart || null, currentBreakStart: sum.breakStart || null, updatedAt: Date.now(), ...extraFields };
+    const payload = { entries: entriesObj || {}, status: sum.status, totalSeconds: sum.netWorkedSec, totalMinutes: Math.floor(sum.netWorkedSec / 60), grossSeconds: sum.grossWorkedSec, breakSeconds: sum.breakSec, checkInTime: sum.firstIn || null, checkOutTime: sum.lastOut || null, lastCheckIn: sum.workStart || null, currentBreakStart: sum.breakStart || null, updatedAt: serverNow(), ...extraFields };
     const prev = state.attendance?.[uid] || {};
     let changes = payload;
     if (uid === state.profile?.uid && !isStoreOwner() && !can("canEditAttendance")) {
@@ -1151,6 +1195,12 @@ export function createAttendanceModule(ctx) {
         for (const [id, value] of Object.entries(payload[node] || {})) if (!prev[node]?.[id]) changes[`${node}/${id}`] = value;
       }
     }
+    // وقت الحركة الجديدة بيكتبه السيرفر نفسه
+    if (stampId && navigator.onLine !== false) {
+      const stamp = entry => ({ ...entry, ts: serverTimestamp() });
+      if (changes[`entries/${stampId}`]) changes = { ...changes, [`entries/${stampId}`]: stamp(changes[`entries/${stampId}`]) };
+      else if (changes.entries?.[stampId]) changes = { ...changes, entries: { ...changes.entries, [stampId]: stamp(changes.entries[stampId]) } };
+    }
     state.attendance = { ...(state.attendance || {}), [uid]: { ...prev, ...payload } };
     if (state.storeId) await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/attendance/${uid}`), changes));
   }
@@ -1160,7 +1210,7 @@ export function createAttendanceModule(ctx) {
     if (!uid) return { text: "00:00:00", mode: t("timerStopped"), status: "off" };
     const storeTz = tz();
     const att = state.attendance[uid] || {};
-    const now = Date.now(), todayKey = getDateKeyFromTs(now, storeTz), activeDate = state.selectedShiftDate || todayKey;
+    const now = serverNow(), todayKey = getDateKeyFromTs(now, storeTz), activeDate = state.selectedShiftDate || todayKey;
     const dayEntries = getEffectiveEntriesForDate(att, activeDate, storeTz), daySum = computeDaySummary(dayEntries, activeDate, storeTz);
     let displayTimerSec = daySum.netWorkedSec, timerModeLabel = t("timerDailyTotal");
     if (activeDate === todayKey) {
@@ -1188,7 +1238,7 @@ export function createAttendanceModule(ctx) {
     const rows = people.flatMap(m => findLongShifts(state.attendance?.[m.uid] || {}).map(x => ({ m, ...x })));
     const fmt = ts => `${getDateKeyFromTs(ts, storeTz)} ${formatTimeAMPM(ts, storeTz)}`;
     return rows.map(({ m, start, end, outId }) => {
-      const hours = Math.floor(((end ?? Date.now()) - start) / 3600000);
+      const hours = Math.floor(((end ?? serverNow()) - start) / 3600000);
       const safe = (m.name || "").replace(/'/g, "\\'");
       const actions = canSee && can("canEditAttendance") && m.uid !== me ? `<div class="flex gap-2">${outId ? `<button type="button" onclick="approveLongShift('${m.uid}', '${outId}')" class="flex-1 py-2 rounded-xl bg-emerald-600 text-white font-extrabold">${ar ? "اعتمد الساعات" : "Approve"}</button>` : ""}<button type="button" onclick="openTimesheetFromCalendar('${getDateKeyFromTs(end ?? start, storeTz)}', '${m.uid}', '${safe}')" class="flex-1 py-2 rounded-xl bg-white border border-amber-300 font-extrabold">${ar ? "صحّح الوقت" : "Fix time"}</button></div>` : "";
       return `<div class="p-3 rounded-2xl bg-amber-50 border border-amber-300 text-xs text-amber-900 space-y-2"><p class="font-extrabold">⚠️ ${canSee ? `${m.name}: ` : ""}${ar ? `دوام ${hours} ساعة، يمكن نسي يطفي` : `${hours}h shift, forgot to clock out?`}</p><p dir="ltr" class="font-mono text-[11px] text-end">${fmt(start)} → ${end ? fmt(end) : "…"}</p><p class="text-[11px]">${ar ? "ما بينحسب لحد ما المدير يعتمده أو يصحّح الوقت." : "Not counted until a manager approves or fixes it."}</p>${actions}</div>`;
@@ -1199,7 +1249,7 @@ export function createAttendanceModule(ctx) {
     const uid = state.profile?.uid; if (!uid || isStoreOwner()) return "";
     const storeTz = tz();
     const att = state.attendance[uid] || {};
-    const now = Date.now(), todayKey = getDateKeyFromTs(now, storeTz), lastWeekKeys = getLastNDaysKeys(7, storeTz), activeDate = state.selectedShiftDate || todayKey;
+    const now = serverNow(), todayKey = getDateKeyFromTs(now, storeTz), lastWeekKeys = getLastNDaysKeys(7, storeTz), activeDate = state.selectedShiftDate || todayKey;
     const dayEntries = getEffectiveEntriesForDate(att, activeDate, storeTz), daySum = computeDaySummary(dayEntries, activeDate, storeTz), timerSnap = getShiftTimerSnapshot();
     const punct = evaluatePunctuality(state.profile, daySum.firstIn, activeDate, t, storeTz);
     const list = [...dayEntries].filter(e => !e.synthetic).reverse();
@@ -1209,7 +1259,7 @@ export function createAttendanceModule(ctx) {
     const shiftButtonsHtml = att.status === "working"
       ? `<div class="grid grid-cols-2 gap-2"><button type="button" onclick="setShiftAction('start_break')" class="py-3 rounded-2xl bg-amber-500 hover:bg-amber-600 text-white font-extrabold text-xs">${t("breakAction")}</button><button type="button" onclick="setShiftAction('end_work')" class="py-3 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-xs">${t("clockOutAction")}</button></div>`
       : att.status === "break"
-        ? `<button type="button" onclick="setShiftAction('start_work')" class="w-full py-3 rounded-2xl bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-xs">إنهاء البريك</button>`
+        ? `<button type="button" onclick="setShiftAction('start_work')" class="w-full py-3 rounded-2xl bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-xs">${isAr() ? "إنهاء البريك" : "End break"}</button>`
         : `<button type="button" onclick="setShiftAction('start_work')" class="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs">${t("clockInAction")}</button>`;
     return `
       <div class="bg-white rounded-3xl border border-slate-100 p-4 shadow-sm space-y-3">
@@ -1233,7 +1283,7 @@ export function createAttendanceModule(ctx) {
           ${lastWeekKeys.map(dk => { const isSelected = dk === activeDate, dSum = computeDaySummary(getEffectiveEntriesForDate(att, dk, storeTz), dk, storeTz); return `<button type="button" onclick="window.__setShiftStrip(document.getElementById('last-7-days-strip')?.scrollLeft || 0, 0); selectShiftDate('${dk}');" class="px-3 py-2 rounded-2xl text-start shrink-0 border transition min-w-[84px] ${isSelected ? "bg-indigo-600 text-white border-indigo-600" : "bg-slate-50 text-slate-700 border-slate-200 hover:border-indigo-300"}"><span class="block text-[10px] font-mono font-bold ${isSelected ? "text-indigo-100" : "text-slate-500"}">${dk === todayKey ? t("todayLabel") : dk.slice(5)}</span><span class="block text-[11px] font-mono font-extrabold mt-0.5 ${isSelected ? "text-white" : dSum.netWorkedSec > 0 ? "text-emerald-700" : "text-slate-400"}">${dSum.netWorkedSec > 0 ? formatHM(dSum.netWorkedSec) : "—"}</span></button>`; }).join("")}
         </div>
         ${visibleList.length === 0 ? `<p class="text-xs text-slate-400 text-center py-3">${t("noData")}</p>` : `<div class="space-y-2">${visibleList.map(e => `<div class="w-full p-3 rounded-2xl bg-slate-50 border border-slate-100 flex items-center justify-between text-start"><div><b class="text-xs font-mono text-slate-900">${formatTimeAMPM(e.ts, storeTz)}</b><span class="ms-2 px-2 py-0.5 rounded-full text-[10px] font-bold bg-white border border-slate-200 text-slate-700">${e.type.toUpperCase()}${e.earlyLeave ? " • " + t("earlyLeaveTag") : ""}</span><p class="text-[11px] text-slate-500 mt-0.5">${e.location || ""} ${e.note ? "• " + e.note : ""}</p></div></div>`).join("")}</div>`}
-        ${hasMoreEntries ? `<button type="button" onclick="toggleShiftEntriesExpand()" aria-label="${showAllEntries ? "إخفاء" : "عرض الكل"}" class="w-full py-1.5 rounded-2xl bg-slate-50 hover:bg-slate-100 border border-slate-200/80 text-slate-600 flex items-center justify-center gap-1.5 text-[11px] font-bold transition"><i data-lucide="${showAllEntries ? "chevron-up" : "chevron-down"}" class="w-4 h-4"></i><span>${showAllEntries ? "إخفاء" : `عرض الكل (${list.length - 2})`}</span></button>` : ""}
+        ${hasMoreEntries ? `<button type="button" onclick="toggleShiftEntriesExpand()" aria-label="${showAllEntries ? (isAr() ? "إخفاء" : "Hide") : (isAr() ? "عرض الكل" : "Show all")}" class="w-full py-1.5 rounded-2xl bg-slate-50 hover:bg-slate-100 border border-slate-200/80 text-slate-600 flex items-center justify-center gap-1.5 text-[11px] font-bold transition"><i data-lucide="${showAllEntries ? "chevron-up" : "chevron-down"}" class="w-4 h-4"></i><span>${showAllEntries ? (isAr() ? "إخفاء" : "Hide") : `${isAr() ? "عرض الكل" : "Show all"} (${list.length - 2})`}</span></button>` : ""}
       </div>
     `;
   }
@@ -1264,8 +1314,8 @@ export function createAttendanceModule(ctx) {
     const balance = getLeaveInfo(member, state.meta || {});
     const row = (label, value, tone = "text-slate-900") => `<div class="flex justify-between gap-2 py-1.5 border-b border-slate-100"><span class="text-slate-500">${label}</span><b class="${tone}">${value}</b></div>`;
     const minus = days => !num(days) ? "0" : `${num(days)} ${L("يوم", "d")}${hourly ? "" : ` • ${money(deduct(days), "−")}`}`;
-    const names = { absent_balance: L("غياب من الرصيد", "Absent (from leave)"), present: L("دوام", "Worked"), absent_unpaid: L("غياب", "Absent"), leave_covered: L("إجازة", "Leave"), off: L("عطلة", "Day off"), off_unpaid: L("عطلة غير مدفوعة", "Unpaid day off"), held: L("بانتظار موافقة المدير", "Waiting approval") };
-    const dayRows = calc.days.filter(d => d.status !== "upcoming" && d.dateKey <= getDateKeyFromTs(Date.now(), storeTz)).reverse().map(d => {
+    const names = { absent_balance: L("غياب من الرصيد", "Absent (from leave)"), present: L("دوام", "Worked"), absent_unpaid: L("غياب", "Absent"), leave_covered: L("إجازة", "Leave"), off: L("عطلة", "Day off"), off_unpaid: L("عطلة غير مدفوعة", "Unpaid day off"), not_hired: L("قبل التعيين", "Before hire date"), untracked: L("قبل التطبيق", "Before the app"), held: L("بانتظار موافقة المدير", "Waiting approval") };
+    const dayRows = calc.days.filter(d => d.status !== "upcoming" && d.dateKey <= getDateKeyFromTs(serverNow(), storeTz)).reverse().map(d => {
       const notes = [
         d.status === "present" ? `${num(d.workedHours)} ${L("ساعة", "h")}` : "",
         d.lateDeductDays > 0 || d.lateLeaveDays > 0 ? `${L("تأخير", "Late")} ${d.lateMin} ${L("دقيقة", "min")}` : "",
@@ -1287,11 +1337,12 @@ export function createAttendanceModule(ctx) {
         row(L("ساعات العمل", "Hours worked"), calc.workedHours) +
         row(L("غياب من الراتب", "Absence (from salary)"), minus(calc.absentDays), "text-rose-600") +
         (calc.absentLeaveDays > 0 ? row(L("غياب من رصيد الإجازات", "Absence (from leave)"), `${num(calc.absentLeaveDays)} ${L("يوم", "d")}`) : "") +
-        row(L("خروج مبكر", "Early leave"), minus(calc.earlyLeaveDeductDays), "text-rose-600") +
+        (calc.notHiredDays > 0 ? row(L("أيام قبل التعيين", "Days before hire date"), minus(calc.notHiredDays), "text-rose-600") : "") +
+      row(L("خروج مبكر", "Early leave"), minus(calc.earlyLeaveDeductDays), "text-rose-600") +
         row(L("تأخير (من الراتب)", "Lateness (from salary)"), minus(calc.lateDeductDays), "text-rose-600") +
         row(L("إجازة فوق الرصيد", "Leave over balance"), minus(calc.unpaidLeaveDays), "text-rose-600") +
         row(L("أيام إجازة مقبولة", "Approved leave days"), calc.leaveDays) +
-        row(L("أيام العطلة", "Days off"), calc.days.filter(d => d.status === "off" && d.dateKey <= getDateKeyFromTs(Date.now(), storeTz)).length) +
+        row(L("أيام العطلة", "Days off"), calc.days.filter(d => d.status === "off" && d.dateKey <= getDateKeyFromTs(serverNow(), storeTz)).length) +
         row(L("رصيد الإجازات المتبقي", "Leave balance left"), `${balance.remaining} / ${balance.allowance}`))}
       ${card(`<p class="font-extrabold text-slate-900 mb-1">${L("تفاصيل الأيام", "Daily details")}</p>${dayRows || `<p class="text-slate-500 py-2">${L("ما في أيام لسا", "No days yet")}</p>`}`)}`}
     </div>`;
@@ -1315,7 +1366,7 @@ export function createAttendanceModule(ctx) {
   const dayLabel = key => new Intl.DateTimeFormat(isAr() ? "ar-JO-u-nu-latn" : "en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }).format(new Date(`${key}T12:00:00Z`));
   function renderTimesheetsBoardOwner() {
     const storeTz = tz();
-    const todayKey = getDateKeyFromTs(Date.now(), storeTz);
+    const todayKey = getDateKeyFromTs(serverNow(), storeTz);
     const activeDate = state.selectedShiftDate || todayKey, weekDays = getWeekDaysForDate(activeDate);
     const q = (state.timesheetSearch || "").trim().toLowerCase(), monthKey = state.timesheetMonth || activeDate.slice(0, 7);
     const scopedMembers = getScopedMembers();
@@ -1336,7 +1387,7 @@ export function createAttendanceModule(ctx) {
         if (realEntries.length > 0 || dayEntries.length > 0) {
           const ongoing = t("ongoingLabel");
           const { start, end } = getDayStartEndMs(activeDate, storeTz);
-          const touching = groupShifts(att).shifts.filter(s => s.in.ts <= end && (s.out?.ts ?? Date.now()) >= start);
+          const touching = groupShifts(att).shifts.filter(s => s.in.ts <= end && (s.out?.ts ?? serverNow()) >= start);
           const inTs = touching[0]?.in.ts ?? sum.firstIn, last = touching[touching.length - 1];
           const outTs = last ? last.out?.ts : sum.lastOut;
           isOngoing = !outTs;
@@ -1369,7 +1420,7 @@ export function createAttendanceModule(ctx) {
     // طلبات انقبلت بالنسخة القديمة خصمت من السنوي حتى لو خالص: نعيد توزيعها مرة وحدة
     async function splitOldApproval(reqId) {
       const base = `commercial_stores/${state.storeId}`;
-      const r = (await withTimeout(get(ref(db, `${base}/leaveRequests/${reqId}`)))).val();
+      const r = clean((await withTimeout(get(ref(db, `${base}/leaveRequests/${reqId}`)))).val());
       if (!r || r.status !== "approved" || r.salaryDays !== undefined) return r;
       const member = state.members?.[r.uid]; if (!member) return null;
       const lc = member.leaveConfig || {}, days = Number(r.deductedDays || 0), round = n => Number(n.toFixed(2));
@@ -1395,11 +1446,11 @@ export function createAttendanceModule(ctx) {
       if (applyingEarlyLeaves || !me || !state.storeId || navigator.onLine === false) return;
       applyingEarlyLeaves = true;
       try {
-        const storeTz = tz(), now = Date.now(), recent = [getDateKeyFromTs(now, storeTz), getDateKeyFromTs(now - 86400000, storeTz)];
+        const storeTz = tz(), now = serverNow(), recent = [getDateKeyFromTs(now, storeTz), getDateKeyFromTs(now - 86400000, storeTz)];
         for (let [reqId, r] of Object.entries(state.leaveRequests || {})) {
           if (r.type !== "early_leave" || r.status !== "approved" || !recent.includes(r.exitDate)) continue;
           if (r.salaryDays === undefined && isStoreOwner()) r = (await splitOldApproval(reqId)) || r;
-          const exitTs = new Date(`${r.exitDate}T${r.requestedExitTime}`).getTime();
+          const exitTs = wallTimeToMs(r.exitDate, r.requestedExitTime, storeTz);
           if (!(exitTs <= now)) continue;
           const self = r.uid === me;
           const manager = can("canEditAttendance") && (self || isMemberInMyBranch(state.members?.[r.uid]));
@@ -1411,7 +1462,7 @@ export function createAttendanceModule(ctx) {
           };
           if (!isOpen(state.attendance?.[r.uid])) continue;
           const path = `commercial_stores/${state.storeId}/attendance/${r.uid}`;
-          const fresh = (await withTimeout(get(ref(db, path)))).val() || {};
+          const fresh = clean((await withTimeout(get(ref(db, path)))).val()) || {};
           if (!isOpen(fresh)) continue;
           const entry = { id, type: "out", ts: exitTs, location: state.meta?.storeName || "", note: "early_leave", earlyLeave: true, salaryDays: Number(r.salaryDays || 0) };
           const sum = computeTimesheetSummary({ entries: { ...fresh.entries, [id]: entry } });
@@ -1487,7 +1538,7 @@ export function createAttendanceModule(ctx) {
       const geoFence = { enabled: Boolean(document.getElementById("geo-enabled")?.checked), lat: Number(document.getElementById("geo-lat")?.value), lng: Number(document.getElementById("geo-lng")?.value), radiusMeters: Math.max(10, Number(document.getElementById("geo-radius")?.value || 100)) };
       setLoading(true);
       try {
-        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { geoFence, updatedAt: Date.now() }));
+        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { geoFence, updatedAt: serverNow() }));
         state.meta = { ...(state.meta || {}), geoFence };
         try { await writeAuditLog("geofence_update", state.storeId, geoFence.enabled ? `${geoFence.radiusMeters}m` : "off"); } catch (_) {}
         closeModal(); renderApp();
@@ -1505,7 +1556,7 @@ export function createAttendanceModule(ctx) {
       if (!uid || !storeId || isStoreOwner()) return;
       const storeTz = tz();
       const reason = (document.getElementById("early-leave-reason")?.value || "").trim() || t("earlyLeaveTitle");
-      const now = Date.now(), todayKey = getDateKeyFromTs(now, storeTz);
+      const now = serverNow(), todayKey = getDateKeyFromTs(now, storeTz);
       const userAtt = state.attendance?.[uid] || {};
       setLoading(true);
       try {
@@ -1515,7 +1566,7 @@ export function createAttendanceModule(ctx) {
         const history = { ...(userAtt.history || {}), [`h_${now}`]: { action: "early_leave", ts: now } };
         state.selectedShiftDate = todayKey;
 
-        await recomputeAndSaveAttendance(uid, entries, { history, cycleResetAt: now, breakCycleResetAt: null });
+        await recomputeAndSaveAttendance(uid, entries, { history, cycleResetAt: now, breakCycleResetAt: null }, entryId);
 
         renderApp();
         try { await writeAuditLog("early_leave", state.profile?.name || uid, reason); } catch (_) {}
@@ -1542,7 +1593,7 @@ export function createAttendanceModule(ctx) {
           try { const coords = await getCurrentCoords(); const dist = distanceMeters(coords.latitude, coords.longitude, geo.lat, geo.lng); if (dist > Number(geo.radiusMeters || 100)) { setLoading(false); return showToast(`${Math.round(dist)}m / ${geo.radiusMeters}m`, "error"); } } catch (err) { setLoading(false); return showToast(formatErr(err), "error"); }
         }
       }
-      const now = Date.now(), current = state.attendance[uid] || {}, entries = { ...(current.entries || {}) };
+      const now = serverNow(), current = state.attendance[uid] || {}, entries = { ...(current.entries || {}) };
       const typeMap = { start_work: "in", start_break: "break", end_work: "out" }, id = `e_${now}_${Math.random().toString(36).slice(2, 6)}`;
       entries[id] = { id, type: typeMap[action] || "in", ts: now, source: "iPhone", location: state.meta?.storeName || "", note: action };
       const history = { ...(current.history || {}), [`h_${now}`]: { action, ts: now } };
@@ -1551,7 +1602,7 @@ export function createAttendanceModule(ctx) {
       const todayKey = getDateKeyFromTs(now, storeTz); state.selectedShiftDate = todayKey;
       setLoading(false);
       try {
-        const saving = recomputeAndSaveAttendance(uid, entries, { history, cycleResetAt, breakCycleResetAt });
+        const saving = recomputeAndSaveAttendance(uid, entries, { history, cycleResetAt, breakCycleResetAt }, id);
         saving.catch(err => showToast(formatErr(err), "error"));
         renderApp();
         const lastType = Object.values(current.entries || {}).sort((a, b) => a.ts - b.ts).pop()?.type;
@@ -1589,7 +1640,7 @@ export function createAttendanceModule(ctx) {
         return showToast(t("noPermission"), "error");
       }
       const storeTz = tz();
-      const now = Date.now(), todayKey = getDateKeyFromTs(now, storeTz), activeMonth = monthKey || state.timesheetMonth || todayKey.slice(0, 7);
+      const now = serverNow(), todayKey = getDateKeyFromTs(now, storeTz), activeMonth = monthKey || state.timesheetMonth || todayKey.slice(0, 7);
       state.timesheetMonth = activeMonth;
       const member = uid ? (state.members?.[uid] || state.profile || {}) : null;
       const safeMemberName = (member?.name || "").replace(/'/g, "\\'");
@@ -1674,11 +1725,11 @@ export function createAttendanceModule(ctx) {
       const displayName = memberName || member.name || "";
       const safeName = displayName.replace(/'/g, "\\'");
       const att = state.attendance[uid] || {};
-      const day = state.selectedShiftDate || (state.selectedShiftDate = getDateKeyFromTs(Date.now(), storeTz));
+      const day = state.selectedShiftDate || (state.selectedShiftDate = getDateKeyFromTs(serverNow(), storeTz));
       const { start, end } = getDayStartEndMs(day, storeTz);
       const { shifts, extras } = groupShifts(att);
       const list = [
-        ...shifts.filter(s => s.in.ts <= end && (s.out?.ts ?? Date.now()) >= start).flatMap(s => [s.in, ...s.breaks.flatMap(b => [b.start, b.end]), s.out].filter(Boolean)),
+        ...shifts.filter(s => s.in.ts <= end && (s.out?.ts ?? serverNow()) >= start).flatMap(s => [s.in, ...s.breaks.flatMap(b => [b.start, b.end]), s.out].filter(Boolean)),
         ...extras.filter(e => e.ts >= start && e.ts <= end)
       ].sort((a, b) => a.ts - b.ts);
       const sum = computeDaySummary(getEffectiveEntriesForDate(att, day, storeTz), day, storeTz);
@@ -1697,7 +1748,7 @@ export function createAttendanceModule(ctx) {
         </button>`;
       }).join("");
 
-      const held = canEdit ? findLongShifts(att, Date.now()).filter(x => x.outId && x.start <= end && x.end >= start) : [];
+      const held = canEdit ? findLongShifts(att, serverNow()).filter(x => x.outId && x.start <= end && x.end >= start) : [];
       showPage(ar ? "دوام اليوم" : "Daily Timesheet",
         `<button type="button" onclick="closeDayPage(); openFullShiftCalendarModal('${day.slice(0, 7)}', '${uid}')" class="p-2.5 rounded-full" aria-label="calendar"><i data-lucide="calendar-days" class="w-5 h-5"></i></button>${canEdit ? `<button type="button" id="add-entry-btn" onclick="openEntryPage('${uid}', '${safeName}')" class="p-2 rounded-full bg-slate-900 text-white" aria-label="add"><i data-lucide="plus" class="w-5 h-5"></i></button>` : ""}`,
         `<div class="flex items-center justify-between px-4 py-3">
@@ -1746,7 +1797,7 @@ export function createAttendanceModule(ctx) {
       const ar = isAr(), page = document.getElementById("day-page"), input = document.getElementById("entry-time");
       if (!page || !input) return;
       document.activeElement?.blur?.();
-      const now = toDatetimeLocalValue(Date.now(), tz()).split("T")[1];
+      const now = toDatetimeLocalValue(serverNow(), tz()).split("T")[1];
       const [h, m] = (input.value || now).split(":").map(Number);
       const col = (name, items) => `<div class="wheel" data-name="${name}" style="height:${WHEEL_H * 5}px;width:96px;overflow-y:scroll;-webkit-overflow-scrolling:touch;touch-action:pan-y;scroll-snap-type:y mandatory;overscroll-behavior:contain;scrollbar-width:none;padding:${WHEEL_H * 2}px 0;box-sizing:border-box">${items.map((x, i) => `<div onclick="this.parentNode.scrollTo({top:${i * WHEEL_H},behavior:'smooth'})" style="height:${WHEEL_H}px;line-height:${WHEEL_H}px;scroll-snap-align:center;text-align:center;font-size:24px;font-weight:600;color:#0f172a;opacity:.3;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent">${x}</div>`).join("")}</div>`;
       page.insertAdjacentHTML("beforeend", `<div id="time-sheet" class="fixed inset-0 z-50 flex flex-col justify-end" style="background:rgba(15,23,42,.5)" onclick="if(event.target===this) this.remove()">
@@ -1788,10 +1839,10 @@ export function createAttendanceModule(ctx) {
       const storeTz = tz(), ar = isAr(), safeName = memberName.replace(/'/g, "\\'");
       const entry = entryId ? state.attendance[uid]?.entries?.[entryId] : null;
       if (entryId && !entry) return;
-      const day = state.selectedShiftDate, today = getDateKeyFromTs(Date.now(), storeTz);
+      const day = state.selectedShiftDate, today = getDateKeyFromTs(serverNow(), storeTz);
       const last = sortedEntries(state.attendance[uid]?.entries).filter(e => e.ts <= getDayStartEndMs(day, storeTz).end).pop();
       const type = entry ? entry.type : last?.type === "in" ? "out" : "in";
-      const local = entry ? toDatetimeLocalValue(Number(entry.ts), storeTz) : day === today ? toDatetimeLocalValue(Date.now(), storeTz) : `${day}T`;
+      const local = entry ? toDatetimeLocalValue(Number(entry.ts), storeTz) : day === today ? toDatetimeLocalValue(serverNow(), storeTz) : `${day}T`;
       const [dateVal, timeVal] = local.split("T");
       const esc = v => String(v || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
       const place = entry?.location || state.meta?.storeName || "";
@@ -1820,7 +1871,7 @@ export function createAttendanceModule(ctx) {
       try {
         await recomputeAndSaveAttendance(uid, entries);
         if (uid !== state.profile?.uid) notify("att_edit", { target: uid });
-        try { await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "attendance_edit", itemName: memberName || uid, user: state.profile.name, note, ts: Date.now() })); await writeAuditLog("attendance_edit", memberName || uid, note); } catch (_) {}
+        try { await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "attendance_edit", itemName: memberName || uid, user: state.profile.name, note, ts: serverNow() })); await writeAuditLog("attendance_edit", memberName || uid, note); } catch (_) {}
         showToast(t("savedToast"), "success"); renderApp(); window.openTimesheetModal(uid, memberName);
       } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     }
@@ -1836,8 +1887,8 @@ export function createAttendanceModule(ctx) {
       const old = entryId ? entries[entryId] : null;
       if (entryId && !old) return;
       const value = `${date}T${time.slice(0, 5)}`;
-      const ts = old && value === toDatetimeLocalValue(Number(old.ts), storeTz) ? Number(old.ts) : new Date(value).getTime();
-      if (ts > Date.now() + 60000) return showToast(ar ? "ما بصير وقت بالمستقبل" : "Time cannot be in the future", "error");
+      const ts = old && value === toDatetimeLocalValue(Number(old.ts), storeTz) ? Number(old.ts) : wallTimeToMs(date, time, storeTz);
+      if (ts > serverNow() + 60000) return showToast(ar ? "ما بصير وقت بالمستقبل" : "Time cannot be in the future", "error");
       const id = entryId || `e_${ts}_${Math.random().toString(36).slice(2, 6)}`;
       const before = orderErrors(entries);
       entries[id] = { ...(old || { id, location: state.meta?.storeName || "" }), type, ts, note: document.getElementById("entry-note").value.trim(), editedBy: state.profile.name };
@@ -1874,7 +1925,7 @@ export function createAttendanceModule(ctx) {
     window.setTimesheetViewMode = function(mode) { state.timesheetViewMode = mode; renderApp(); };
     window.setTimesheetSearch = function(val) { state.timesheetSearch = val; renderApp(); const i = document.getElementById("timesheet-search"); if (i && document.activeElement !== i) { i.focus(); i.setSelectionRange(val.length, val.length); } };
     window.shiftTimesheetWeek = delta => {
-      const today = getDateKeyFromTs(Date.now(), tz());
+      const today = getDateKeyFromTs(serverNow(), tz());
       // للخلف: آخر يوم بالأسبوع السابق. للأمام: أول يوم بالأسبوع التالي
       const week = getWeekDaysForDate(state.selectedShiftDate || today);
       const d = new Date(`${week[delta < 0 ? 0 : 6].key}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + delta);
@@ -1942,7 +1993,7 @@ export function createAttendanceModule(ctx) {
       });
       setLoading(true);
       try {
-        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { payrollSchedule, updatedAt: Date.now() }));
+        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { payrollSchedule, updatedAt: serverNow() }));
         state.meta = { ...(state.meta || {}), payrollSchedule };
         showToast(t("savedToast"), "success");
         if (returnUid) window.openStaffSalaryCalcModal(returnUid, returnName);
@@ -1997,7 +2048,7 @@ export function createAttendanceModule(ctx) {
         const subTxt = d.netWorkedSec > 0
             ? (leaveTag ? `<span dir="ltr">${Math.floor(d.netWorkedSec / 3600)}:${String(Math.floor(d.netWorkedSec / 60) % 60).padStart(2, "0")}</span>` : formatHM(d.netWorkedSec))
             : d.status === "held" ? (ar ? "معلّق" : "Held") : isDed ? (ar ? "خصم" : "Ded") : d.status === "absent_balance" ? (ar ? "غياب" : "Abs") : d.status === "leave_covered" ? (ar ? "إجازة" : "Leave") : d.status === "off" ? (ar ? "عطلة" : "Off") : "—";
-        const titleTxt = `${d.dateKey} • ${formatTimeAMPM(d.firstIn, storeTz)} → ${formatTimeAMPM(d.lastOut, storeTz)}${d.deductionReason ? " • " + d.deductionReason : ""}`;
+        const titleTxt = `${d.dateKey} • ${formatTimeAMPM(d.firstIn, storeTz)} → ${formatTimeAMPM(d.lastOut, storeTz)}${ar && d.deductionReason ? " • " + d.deductionReason : ""}`;
         return `<button type="button" title="${titleTxt}" onclick="openTimesheetFromCalendar('${d.dateKey}', '${uid}', '${safeName}');" class="${leaveTag ? "h-[4.5rem]" : "h-14"} rounded-xl border p-1 flex flex-col items-center justify-between transition hover:ring-2 hover:ring-indigo-400 ${cls}">
           <span class="text-[11px] font-extrabold font-mono">${dayNum}</span>
           <span class="text-[9px] font-mono font-bold truncate w-full text-center">${subTxt}</span>
@@ -2068,7 +2119,8 @@ export function createAttendanceModule(ctx) {
         <div class="flex justify-between text-[11px] text-slate-600"><span>${ar ? "رصيد الإجازات (ممنوح / مستخدم / متبقي)" : "Leave (allow/used/rem)"}</span><b>${calc.annualAllowance} / ${calc.annualUsed.toFixed(2)} / ${calc.annualRemaining.toFixed(2)}</b></div>
         <div class="flex justify-between"><span>${ar ? "أيام الحضور / العطلة" : "Present / Off"}</span><b>${calc.attendedDays} / ${calc.offDaysCount}</b></div>
         <div class="flex justify-between"><span>${ar ? "إجازة / غياب مخصوم" : "Leave / Absent"}</span><b>${calc.leaveDays} / ${calc.absentDays}</b></div>
-        ${calc.lateLeaveDays > 0 ? `<div class="flex justify-between text-amber-700 font-bold"><span>${ar ? "تأخير من رصيد الإجازات" : "Lateness from leave balance"}</span><b>${Number(calc.lateLeaveDays.toFixed(2))} ${ar ? "يوم" : "d"}</b></div>` : ""}
+        ${calc.notHiredDays > 0 ? `<div class="flex justify-between text-slate-600 font-bold"><span>${ar ? "أيام قبل التعيين (غير مدفوعة)" : "Days before hire date (unpaid)"}</span><b>${calc.notHiredDays}</b></div>` : ""}
+      ${calc.lateLeaveDays > 0 ? `<div class="flex justify-between text-amber-700 font-bold"><span>${ar ? "تأخير من رصيد الإجازات" : "Lateness from leave balance"}</span><b>${Number(calc.lateLeaveDays.toFixed(2))} ${ar ? "يوم" : "d"}</b></div>` : ""}
         ${calc.lateDeductDays > 0 ? `<div class="flex justify-between text-rose-700 font-bold"><span>${ar ? `تأخير (${calc.lateMinutes} دقيقة)` : `Late (${calc.lateMinutes} min)`}</span><b>-${formatMoney(Number(calc.lateDeduction))}</b></div>` : ""}
         ${calc.earlyLeaveDeductDays > 0 ? `<div class="flex justify-between text-amber-700 font-bold"><span>${ar ? `مغادرة مبكرة (${policyLabel}: ${calc.earlyLeaveDeductDays.toFixed(2)}ي)` : `Early leave (${calc.earlyLeaveDeductDays.toFixed(2)}d)`}</span><b>${calc.payType === "fixed" ? "-" + formatMoney(earlyLeaveDeduction) : (ar ? "مخصوم بالساعة" : "Hourly")}</b></div>` : ""}
         ${calc.payType === "fixed" && deductionAmount > 0 ? `<div class="flex justify-between text-rose-700 font-bold"><span>${ar ? "إجمالي خصم الغياب/المغادرة" : "Total deduction"}</span><b>-${formatMoney(deductionAmount)}</b></div>` : ""}
@@ -2091,7 +2143,7 @@ export function createAttendanceModule(ctx) {
       try {
         await update(ref(db, `commercial_stores/${state.storeId}/members/${uid}`), { payType, payRate, payOffDays, overtimeMode });
         if (canManageStorePolicy()) await update(ref(db, `commercial_stores/${state.storeId}/meta`), { overtimeMode });
-        await push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "salary_calc", itemName: displayName, user: state.profile?.name || "", note: `${s} → ${e} • ${calc.totalPay} ${state.meta?.currency || ""} • earlyDed: ${calc.earlyLeaveDeductDays}d`, ts: Date.now() });
+        await push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "salary_calc", itemName: displayName, user: state.profile?.name || "", note: `${s} → ${e} • ${calc.totalPay} ${state.meta?.currency || ""} • earlyDed: ${calc.earlyLeaveDeductDays}d`, ts: serverNow() });
         try { await writeAuditLog("salary_calc", displayName, `${calc.totalPay} ${state.meta?.currency || ""}`); } catch (_) {}
         closeModal();
         showToast(t("savedToast"), "success");
@@ -2133,7 +2185,7 @@ export function createAttendanceModule(ctx) {
       try {
         if (!await exportPayrollFile(format, [headers, ...rows], { ar: state.lang === "ar", storeName: state.meta?.storeName || "", from: startStr, to: endStr, currency, people, total: grandTotal.toFixed(2) }, `payroll_${state.storeId}_${startStr}_to_${endStr}`)) return;
       } catch (err) { return showToast(formatErr(err), "error"); } finally { setLoading(false); }
-      try { await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "payroll_export", itemName: `${format.toUpperCase()} (${selectedUids.length})`, user: state.profile?.name || "", note: `${startStr} → ${endStr} • ${grandTotal.toFixed(2)} ${currency}`, ts: Date.now() })); } catch (_) {}
+      try { await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "payroll_export", itemName: `${format.toUpperCase()} (${selectedUids.length})`, user: state.profile?.name || "", note: `${startStr} → ${endStr} • ${grandTotal.toFixed(2)} ${currency}`, ts: serverNow() })); } catch (_) {}
       closeModal(); showToast(t("savedToast"), "success");
     };
     window.openFormerStaffModal = function() {
@@ -2144,7 +2196,7 @@ export function createAttendanceModule(ctx) {
     window.openFormerStaffRecord = function(uid, month = "") {
       const m = state.formerMembers?.[uid]; if (!isStoreOwner() || !m) return;
       const ar = isAr(), storeTz = tz(), att = state.attendance?.[uid] || {};
-      const activeMonth = month || getDateKeyFromTs(m.deletedAt || Date.now(), storeTz).slice(0, 7);
+      const activeMonth = month || getDateKeyFromTs(m.deletedAt || serverNow(), storeTz).slice(0, 7);
       const [y, mo] = activeMonth.split("-").map(Number);
       const clock = ts => new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: storeTz }).format(new Date(Number(ts)));
       const names = { in: ar ? "دخول" : "In", out: ar ? "خروج" : "Out", break: ar ? "استراحة" : "Break", early_leave: ar ? "خروج مبكر" : "Early leave" };
@@ -2203,7 +2255,7 @@ export function createAttendanceModule(ctx) {
         const pdfData = { ar: state.lang === "ar", storeName: state.meta?.storeName || "", from: startStr, to: endStr, currency, people: [{ name: member.name || memberName || "", jobTitle: member.jobTitle || "", calc }], total: calc.totalPay };
         if (!await exportPayrollFile(format, [headers, row], pdfData, fileName)) return;
       } catch (err) { return showToast(formatErr(err), "error"); } finally { setLoading(false); }
-      try { await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "payroll_export_single", itemName: member.name || memberName || uid, user: state.profile?.name || "", note: `${startStr} → ${endStr} • ${calc.totalPay} ${currency}`, ts: Date.now() })); } catch (_) {}
+      try { await withTimeout(push(ref(db, `commercial_stores/${state.storeId}/logs`), { type: "payroll_export_single", itemName: member.name || memberName || uid, user: state.profile?.name || "", note: `${startStr} → ${endStr} • ${calc.totalPay} ${currency}`, ts: serverNow() })); } catch (_) {}
       closeModal(); showToast(t("savedToast"), "success");
     };
   }
