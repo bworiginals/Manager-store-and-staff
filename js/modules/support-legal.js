@@ -1,6 +1,6 @@
 import { notify } from "../push.js";
 import { saveFile } from "../attendance.js";
-import { ref, push, set } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { ref, push, set, get } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
 const FALLBACK_SUPPORT_CATEGORIES = [
   { id: "bug", labelAr: "عطل أو خطأ في النظام", labelEn: "Bug / System Error" },
@@ -35,7 +35,7 @@ export function createSupportLegalModule(ctx) {
         `<div class="space-y-3 text-xs leading-6 text-slate-600">
           <p>${isPrivacy
             ? ui("نجمع بيانات الحساب والتشغيل (الحضور، العطل، المهام، المخزون، وإعدادات الأجور) لعزل بيانات كل متجر عبر Firebase، ولا نبيع البيانات لأطراف ثالثة لأغراض إعلانية. الأذونات الاختيارية (الموقع، الكاميرا، الإشعارات) تُستخدم فقط عند تفعيلها.", "We collect account and operational data (attendance, leave, tasks, inventory, and payroll settings) to isolate each store workspace in Firebase, without selling data to third parties. Optional permissions (location, camera, notifications) are used only when enabled.")
-            : ui("تُدار الحسابات والصلاحيات بمسؤولية الإدارة، ويُحظر إساءة الاستخدام أو التلاعب بالسجلات. تخضع الباقات للخطة المعتمدة، وعند تفعيل الشراء داخل التطبيق على iOS تُدار الفوترة عبر Apple ID. تقارير الرواتب أداة مساعدة تتطلب مراجعة محاسبية.", "Accounts and permissions are managed by store admins; abuse or record tampering is prohibited. Plans follow the active subscription, and iOS In-App Purchases are billed via Apple ID. Payroll reports are assistive and require accounting review.")}</p>
+            : ui("تُدار الحسابات والصلاحيات بمسؤولية الإدارة، ويُحظر إساءة الاستخدام أو التلاعب بالسجلات. تخضع الباقات للخطة المعتمدة، والاشتراك من داخل التطبيق بتتم فوترته عبر Apple أو Google Play. تقارير الرواتب أداة مساعدة تتطلب مراجعة محاسبية.", "Accounts and permissions are managed by store admins; abuse or record tampering is prohibited. Plans follow the active subscription, and in-app purchases are billed by Apple or Google Play. Payroll reports are assistive and require accounting review.")}</p>
           <a href="https://tillcrew.app/${isPrivacy ? "privacy" : "terms"}.html" target="_blank" rel="noopener noreferrer" class="block text-center py-2.5 px-3 rounded-2xl bg-indigo-600 text-white font-bold">${ui("فتح الصفحة الكاملة", "Open Full Page")}</a>
           ${auth.currentUser ? `<button type="button" onclick="closeModal({ forceAll: true }); openContactModal();" class="w-full py-2.5 px-3 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold">${t("contactUs")}</button>` : ""}
         </div>`
@@ -155,7 +155,15 @@ export function createSupportLegalModule(ctx) {
 
     window.exportStoreBackupJson = async () => {
       if (!can("canManageSettings")) return;
-      const backup = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), storeId: state.storeId, meta: state.meta, branches: state.branches, inventory: state.allInventory || state.inventory, tasks: state.allTasks || state.tasks, leaveRequests: state.leaveRequests, logs: state.logs, auditLogs: state.auditLogs }, null, 2)], { type: "application/json" });
+      setLoading(true, ui("جاري تجهيز النسخة...", "Preparing backup..."));
+      // نسخة كاملة من السيرفر، وكل قسم لحاله حتى لو قسم ممنوع ما تفشل النسخة كلها
+      const names = ["meta", "branches", "members", "formerMembers", "attendance", "leaveRequests", "inventory", "tasks", "logs", "auditLogs"];
+      const results = await Promise.allSettled(names.map(n => withTimeout(get(ref(db, `commercial_stores/${state.storeId}/${n}`)), 60000)));
+      setLoading(false);
+      const data = {}, missing = [];
+      results.forEach((r, i) => { if (r.status === "fulfilled") data[names[i]] = r.value.val(); else missing.push(names[i]); });
+      if (missing.length && !confirm(ui(`ما قدرنا نقرأ: ${missing.join("، ")}. تنزّل النسخة بدونهم؟`, `Could not read: ${missing.join(", ")}. Download without them?`))) return;
+      const backup = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), storeId: state.storeId, ...data }, null, 2)], { type: "application/json" });
       try {
         if (!await saveFile(backup, `backup_${state.storeId}.json`)) return;
       } catch (err) { return showToast(String(err?.message || err), "error"); }
@@ -166,6 +174,9 @@ export function createSupportLegalModule(ctx) {
       if (!can("canManageSettings") || !file) return;
       try {
         const parsed = JSON.parse(await file.text());
+      if (!parsed.inventory && !parsed.tasks) return showToast(ui("الملف ما فيه مخزون ولا مهام", "No inventory or tasks in this file"), "error");
+      const count = node => Object.keys(node || {}).length;
+      if (!confirm(ui(`رح ينمسح المخزون والمهام الحاليين وينحط مكانهم اللي بالملف (${count(parsed.inventory)} صنف، ${count(parsed.tasks)} مهمة). الموظفين والدوام ما بيتغيروا. متأكد؟`, `Current inventory and tasks will be replaced with the file (${count(parsed.inventory)} items, ${count(parsed.tasks)} tasks). Staff and attendance are not changed. Continue?`))) return;
         setLoading(true, ui("جاري استعادة النسخة الاحتياطية...", "Restoring backup..."));
         if (parsed.inventory) await set(ref(db, `commercial_stores/${state.storeId}/inventory`), parsed.inventory);
         if (parsed.tasks) await set(ref(db, `commercial_stores/${state.storeId}/tasks`), parsed.tasks);
