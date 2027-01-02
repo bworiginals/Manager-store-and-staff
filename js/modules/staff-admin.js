@@ -157,10 +157,14 @@ export function createStaffAdminModule(ctx) {
 
   function renderDeductionsHtml(latePrefix, prefix, member, isAr) {
     const block = (title, body) => `<div class="p-3 rounded-2xl bg-white border border-slate-200 space-y-2.5"><p class="text-xs font-extrabold text-indigo-700 pb-1.5 border-b border-slate-100">${title}</p>${body}</div>`;
-    return block(isAr ? "التأخير وخصمه" : "Lateness", renderLateHtml(latePrefix, member, isAr))
+    const html = block(isAr ? "التأخير وخصمه" : "Lateness", renderLateHtml(latePrefix, member, isAr))
       + block(isAr ? "العطل الأسبوعية" : "Weekly off days", renderOffDaysOnlyHtml(prefix, member, isAr))
       + block(isAr ? "رصيد الإجازات وخصمه" : "Leave balance", renderLeavesBalanceHtml(prefix, member, isAr))
       + block(isAr ? "تجديد وترحيل الرصيد" : "Renewal & rollover", renderRolloverHtml(prefix, member, isAr));
+    if (canSeePay()) return html;
+    // بدون صلاحية الرواتب: الأرصدة للعرض بس، حتى ما يبين إنها انحفظت وهي لأ
+    const locked = html.replace(/id="[\w-]+-(leave-monthly|leave-annual|yearly-carried|monthly-carried|renewal-anchor|monthly-anchor|hire-date)"/g, "$& disabled");
+    return `<p class="p-2.5 rounded-xl bg-amber-50 text-amber-800 text-[11px] font-bold">${isAr ? "تعديل أرصدة الإجازات بدو صلاحية الرواتب." : "Editing leave balances needs the payroll permission."}</p>` + locked;
   }
 
   function lateSummary(member, isAr) {
@@ -194,7 +198,7 @@ export function createStaffAdminModule(ctx) {
 
   function renderRolloverHtml(prefix = "staff", member = null, isAr = true) {
     const cfg = normalizeLeaveConfig(member || {}, state.meta || {});
-    const showHireDate = cfg.renewalAnchor === "hire_date" || cfg.monthlyAnchorMode === "hire_day";
+    const showHireDate = true; // مهم لحساب الراتب، فبيضل ظاهر
     const syncCall = `syncHireDateVisibility('${prefix}')`;
 
     return `
@@ -207,6 +211,7 @@ export function createStaffAdminModule(ctx) {
         <div id="${prefix}-hire-date-box" class="${showHireDate ? "" : "hidden"}">
           <label class="block text-[10px] font-bold text-slate-600 mb-1">${isAr ? "تاريخ التعيين" : "Hire date"}</label>
           <input type="date" id="${prefix}-hire-date" value="${escapeSupportHtml(cfg.hireDate)}" class="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white font-mono text-[11px]" dir="ltr" />
+          <p class="text-[10px] text-amber-700 mt-1">${isAr ? "إذا الموظف قديم، حط تاريخ تعيينه الحقيقي. الأيام اللي قبل هالتاريخ ما بتنحسب بالراتب." : "For existing staff enter the real hire date. Days before it are not paid."}</p>
         </div>
 
         <div class="p-2.5 rounded-xl bg-white border border-slate-200 space-y-2">
