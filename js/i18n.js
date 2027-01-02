@@ -8,11 +8,15 @@ const ARABIC_CURRENCY_SYMBOLS = {
   QAR: "ر.ق",
   BHD: "د.ب",
   OMR: "ر.ع",
+  IQD: "د.ع",
+  LBP: "ل.ل",
+  MAD: "د.م",
   EGP: "ج.م",
 };
 
 export const I18N = {
   ar: {
+    forgotPassword: "نسيت كلمة السر؟",
     appName: "Tillcrew", appSub: "إدارة المتاجر والموظفين", iconChar: "T",
     saasBadge: "منصة سحابية متعددة المتاجر", welcomeTitle: "مرحباً بك في Tillcrew",
     welcomeSubtitle: "أدر مخزونك، ورديات موظفيك، ومهامك اليومية من مكان واحد",
@@ -119,6 +123,7 @@ export const I18N = {
     selectAtLeastOne: "اختر موظفاً واحداً على الأقل",
   },
   en: {
+    forgotPassword: "Forgot password?",
     appName: "Tillcrew", appSub: "Inventory, Shifts & Team Ops", iconChar: "T",
     saasBadge: "Multi-Tenant Cloud SaaS", welcomeTitle: "Welcome to Tillcrew",
     welcomeSubtitle: "Control your inventory, staff shifts, and daily tasks in one place",
