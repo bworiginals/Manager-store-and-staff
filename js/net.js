@@ -1,3 +1,4 @@
+import { cleanSnap } from "./safe.js";
 import { onValue as fbOnValue } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 const pending = new Set(); let timer;
 const ar = () => document.documentElement.lang === "ar";
@@ -20,6 +21,6 @@ export function onValue(r, cb) {
     banner(ar() ? "الاتصال ضعيف، قد تكون البيانات غير محدثة" : "Weak connection, data may be out of date", true);
     setTimeout(() => pending.size && banner(), 6000);
   }, 12000);
-  return fbOnValue(r, snap => { if (pending.delete(key) && !pending.size) { clearTimeout(timer); banner(); } cb(snap); },
+  return fbOnValue(r, snap => { if (pending.delete(key) && !pending.size) { clearTimeout(timer); banner(); } cb(cleanSnap(snap)); },
     err => { console.error(key, err); pending.delete(key); banner((ar() ? "تعذر تحميل بعض البيانات: " : "Some data failed to load: ") + (err.code || err.message), true); });
 }
