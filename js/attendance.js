@@ -651,12 +651,27 @@ function breakUsedUp(member, att = {}, meta = {}, timeZone = ACTIVE_TIMEZONE) {
   return payrollDay(member, att, getDateKeyFromTs(start, timeZone), timeZone).sum.breakSec >= getBreakPolicy(meta).minutes * 60;
 }
 
+// مضاعف ساعة الإضافي من إعدادات المالك (1.5 إذا ما حدد)
+export function getOvertimePrice(meta = {}) {
+  const v = Number(meta?.overtimePrice?.value);
+  return v > 0 && meta.overtimePrice.type !== "fixed" ? v : 1.5;
+}
+
+// الوقت المحسوب: الشغل، وفوقه البريك المدفوع لحد المدة المسموحة
+function creditedSecOf(sum, meta) {
+  const policy = getBreakPolicy(meta);
+  return sum.netWorkedSec + (policy.paid ? Math.min(sum.breakSec, policy.minutes * 60) : 0);
+}
+
+// [الوقت المحسوب، الحد اللي بعده إضافي] بالثواني
+function dayOtOf(member, sum, meta) {
+  return member?.payType === "hourly" ? [sum.netWorkedSec, 8 * 3600] : [creditedSecOf(sum, meta), computeMemberShiftHours(member) * 3600];
+}
+
 // نسبة النقص عن الدوام المطلوب (0 = يوم كامل)
 function shortfallOf(member, sum, meta) {
-  const shiftSec = computeMemberShiftHours(member) * 3600, policy = getBreakPolicy(meta), allowed = policy.minutes * 60;
-  const required = shiftSec; // الدوام الرسمي
-  const credited = sum.netWorkedSec + (policy.paid ? Math.min(sum.breakSec, allowed) : 0);
-  const gap = required - credited;
+  const required = computeMemberShiftHours(member) * 3600; // الدوام الرسمي
+  const gap = required - creditedSecOf(sum, meta);
   // لحد 10 دقايق نقص بنسامح فيها
   return gap <= 600 ? 0 : Math.min(1, Number((gap / required).toFixed(4)));
 }
@@ -806,6 +821,7 @@ export function buildPayrollDaysBreakdown(member, att = {}, startStr, endStr, ov
   return withEntriesMemo(() => buildPayrollDaysBreakdownRaw(member, att, startStr, endStr, overtimeMult, options));
 }
 function buildPayrollDaysBreakdownRaw(member, att = {}, startStr, endStr, overtimeMult = 1.5, options = {}) {
+  overtimeMult = getOvertimePrice(options.storeMeta);
   const tz = getStoreTimeZone(options.storeMeta);
   const startDay = parseDateKeyToUtcNoon(startStr, tz);
   const endDay = parseDateKeyToUtcNoon(endStr, tz);
@@ -858,7 +874,7 @@ function buildPayrollDaysBreakdownRaw(member, att = {}, startStr, endStr, overti
         const dailyBase = schedule.cycle === "weekly" && schedule.weeklyPayMode === "monthly_div_4"
           ? (payRate / 4) / 7
           : payRate / 30;
-        dayPay = dailyBase + (otH * (dailyBase / dailyCapHours) * overtimeMult);
+        dayPay = dailyBase + otH * (dailyBase / dailyCapHours) * overtimeMult;
       }
       // طلب مقبول: المدير خصم من الرصيد وقت القبول، واللي ما غطّاه الرصيد بس بينخصم من الراتب
       const approved = dayEntries.find(e => !e.synthetic && e.type === "out" && typeof e.salaryDays === "number");
@@ -928,7 +944,8 @@ function buildPayrollDaysBreakdownRaw(member, att = {}, startStr, endStr, overti
         earlyLeaveDeductDays = Number(salaryShort.toFixed(4));
         deductionReason = salaryShort > 0 ? `ساعات ناقصة من الراتب (${(salaryShort * 100).toFixed(0)}%)` : shortLeaveDays > 0 ? `ساعات ناقصة من رصيد الإجازات (${(shortLeaveDays * 100).toFixed(0)}%)` : "";
         const dailyBase = schedule.cycle === "weekly" && schedule.weeklyPayMode === "monthly_div_4" ? (payRate / 4) / 7 : payRate / 30;
-        dayPay = paidUnit * dailyBase + Math.max(0, workedH - dailyCapHours) * (dailyBase / dailyCapHours) * overtimeMult;
+        const shiftH = computeMemberShiftHours(member);
+        dayPay = paidUnit * dailyBase + Math.max(0, creditedSecOf(sum, options.storeMeta) / 3600 - shiftH) * (dailyBase / shiftH) * overtimeMult;
       } else if (!isFuture) {
         if (status === "off") paidUnit = firstKey && dk >= firstKey ? 1 : 0;
         else if (status === "leave_covered") paidUnit = Math.max(0, 1 - leaveSalaryDays);
@@ -969,6 +986,7 @@ export function calcMemberPayrollForRange(member, att = {}, startMs, endMs, over
   return withEntriesMemo(() => calcMemberPayrollForRangeRaw(member, att, startMs, endMs, overtimeMult, options));
 }
 function calcMemberPayrollForRangeRaw(member, att = {}, startMs, endMs, overtimeMult = 1.5, options = {}) {
+  overtimeMult = getOvertimePrice(options.storeMeta);
   const tz = getStoreTimeZone(options.storeMeta);
   const startStr = typeof startMs === "string" ? startMs : getDateKeyFromTs(startMs, tz);
   const endStr = typeof endMs === "string" ? endMs : getDateKeyFromTs(endMs, tz);
@@ -1041,22 +1059,28 @@ function calcMemberPayrollForRangeRaw(member, att = {}, startMs, endMs, overtime
   const annualRemaining = policyMeta(member, options.storeMeta).leaveOverdraft ? annualAllowance + Number(leaveCfg.yearlyCarriedOver || 0) - annualUsed : Math.max(0, annualAllowance - annualUsed);
   const chargeableAbsentDays = totalDeductibleDays;
 
+  // بالساعة: الإضافي فوق 8 ساعات. الراتب الثابت: فوق ساعات دوام الموظف
+  const hourlyPaid = (schedule.cycle === "weekly" && schedule.weeklyPayMode === "hourly") || normalizePayType(member.payType) === "hourly";
+  const otCapHours = hourlyPaid ? dailyCapHours : computeMemberShiftHours(member);
+  const otDayHours = d => (hourlyPaid ? d.netWorkedSec : creditedSecOf(d, options.storeMeta)) / 3600;
+  const otTotalHours = daysBreakdown.reduce((n, d) => n + otDayHours(d), 0);
+
   let regularHours = 0, overtimeHours = 0;
   if (workedHours > 0) {
     if (overtimeMode === "daily") {
       for (const d of daysBreakdown) {
-        const dayH = d.netWorkedSec / 3600;
-        regularHours += Math.min(dayH, dailyCapHours);
-        overtimeHours += Math.max(0, dayH - dailyCapHours);
+        const dayH = otDayHours(d);
+        regularHours += Math.min(dayH, otCapHours);
+        overtimeHours += Math.max(0, dayH - otCapHours);
       }
     } else if (overtimeMode === "attended_days") {
-      const standardHours = Math.max(1, attendedDays) * dailyCapHours;
-      regularHours = Math.min(workedHours, standardHours);
-      overtimeHours = Math.max(0, workedHours - standardHours);
+      const standardHours = Math.max(1, attendedDays) * otCapHours;
+      regularHours = Math.min(otTotalHours, standardHours);
+      overtimeHours = Math.max(0, otTotalHours - standardHours);
     } else {
-      const standardHours = Math.max(1, stats.totalDays) * dailyCapHours;
-      regularHours = Math.min(workedHours, standardHours);
-      overtimeHours = Math.max(0, workedHours - standardHours);
+      const standardHours = Math.max(1, stats.totalDays) * otCapHours;
+      regularHours = Math.min(otTotalHours, standardHours);
+      overtimeHours = Math.max(0, otTotalHours - standardHours);
     }
   }
 
@@ -1087,7 +1111,7 @@ function calcMemberPayrollForRangeRaw(member, att = {}, startMs, endMs, overtime
     unpaidDeduction = periodBase - basePay;
 
     // أجر الساعة الإضافية من أجر اليوم دايماً، مش من الأساسي مقسوم على أيام الحضور
-    const hourlyRate = dailyRate / dailyCapHours;
+    const hourlyRate = dailyRate / otCapHours;
 
     overtimePay = overtimeHours * hourlyRate * overtimeMult;
   }
@@ -1963,7 +1987,7 @@ export function createAttendanceModule(ctx) {
         </div>
         <div class="bg-white mt-2 px-5 py-5">
           <h4 class="text-sm font-extrabold text-slate-900 mb-4">${ar ? "ساعات الراتب" : "Payroll Hours"}</h4>
-          <div class="grid grid-cols-2 gap-6">${cell(t("regularHoursLabel"), hours(Math.min(sum.netWorkedSec, 8 * 3600)))}${cell(t("overtimeHoursLabel"), hours(Math.max(0, sum.netWorkedSec - 8 * 3600)))}</div>
+          <div class="grid grid-cols-2 gap-6">${cell(t("regularHoursLabel"), hours(Math.min(...dayOtOf(member, sum, state.meta || {}))))}${cell(t("overtimeHoursLabel"), hours(Math.max(0, dayOtOf(member, sum, state.meta || {})[0] - dayOtOf(member, sum, state.meta || {})[1])))}</div>
           ${canPayroll ? `<div class="flex gap-2 mt-5"><button type="button" onclick="openStaffSalaryCalcModal('${uid}', '${safeName}')" class="flex-1 py-2.5 rounded-xl bg-indigo-50 text-indigo-700 font-bold text-xs">${t("salaryBtn")}</button><button type="button" onclick="openExportSingleStaffPayrollModal('${uid}', '${safeName}')" class="flex-1 py-2.5 rounded-xl bg-emerald-50 text-emerald-700 font-bold text-xs">CSV</button></div>` : ""}
         </div>`,
         "closeDayPage()");
@@ -2161,6 +2185,10 @@ export function createAttendanceModule(ctx) {
             </div>
             <p class="text-[10px] text-slate-500 leading-relaxed">${ar ? "المطلوب هو ساعات الدوام الرسمي. مدفوع: البريك بينحسب منها لحد المدة المسموحة. غير مدفوع: البريك ما بينحسب دوام." : "Required time is the official shift. Paid: break counts towards it up to the allowed minutes. Unpaid: break does not count."}</p>
           </div>
+          <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
+            <p class="font-extrabold text-indigo-700">${ar ? "سعر ساعة الإضافي" : "Overtime hour price"}</p>
+            <select id="sched-ot-type" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold">${[1, 1.25, 1.5, 1.75, 2].map(v => `<option value="${v}" ${getOvertimePrice(state.meta) === v ? "selected" : ""}>${ar ? `${v} × أجر الساعة` : `${v}x hourly rate`}</option>`).join("")}</select>
+          </div>
           <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm">${t("saveBtn")}</button>
         </form>
       `);
@@ -2183,10 +2211,11 @@ export function createAttendanceModule(ctx) {
         periodStartDayOfMonth: Number(document.getElementById("sched-start-day")?.value),
       });
       const breakPolicy = { paid: document.getElementById("sched-break-paid")?.value === "1", minutes: Math.min(240, Math.max(0, Number(document.getElementById("sched-break-min")?.value || 0))) };
+      const overtimePrice = { type: "mult", value: Number(document.getElementById("sched-ot-type")?.value || 1.5) };
       setLoading(true);
       try {
-        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { payrollSchedule, breakPolicy, updatedAt: serverNow() }));
-        state.meta = { ...(state.meta || {}), payrollSchedule, breakPolicy };
+        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/meta`), { payrollSchedule, breakPolicy, overtimePrice, updatedAt: serverNow() }));
+        state.meta = { ...(state.meta || {}), payrollSchedule, breakPolicy, overtimePrice };
         showToast(t("savedToast"), "success");
         if (returnUid) window.openStaffSalaryCalcModal(returnUid, returnName);
         else { closeModal(); renderApp(); }
@@ -2200,7 +2229,7 @@ export function createAttendanceModule(ctx) {
       const ar = isAr();
       const startStr = document.getElementById("sal-start")?.value || getDefaultPayrollRange(state.meta?.payrollSchedule || {}, storeTz).start;
       const endStr = document.getElementById("sal-end")?.value || getDefaultPayrollRange(state.meta?.payrollSchedule || {}, storeTz).end;
-      const mult = Number(document.getElementById("sal-mult")?.value || 1.5);
+      const mult = getOvertimePrice(state.meta);
       const payOffDays = document.getElementById("sal-off-paid")?.value !== "0";
       const payType = normalizePayType(document.getElementById("sal-type")?.value || member.payType);
       const payRate = Number(document.getElementById("sal-rate")?.value || 0);
@@ -2285,7 +2314,7 @@ export function createAttendanceModule(ctx) {
       const countdownText = info.daysRemaining === 0
         ? (ar ? `موعد الدفع اليوم (${info.nextPayday})` : `Payday today (${info.nextPayday})`)
         : (ar ? `متبقي ${info.daysRemaining} يوم للدفع (${info.nextPayday})` : `${info.daysRemaining}d left (${info.nextPayday})`);
-      openModal(`${t("salaryBtn")} — ${displayName}`, `<div class="space-y-3 text-xs"><div class="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-indigo-50/80 border border-indigo-100"><span class="font-bold text-indigo-900 font-mono">${countdownText}</span>${canManageStorePolicy() ? `<button type="button" onclick="openPayrollScheduleModal('${uid}', '${safeName}')" class="px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-bold text-[11px]">${ar ? "جدولة الدفع" : "Schedule"}</button>` : ""}</div><div class="grid grid-cols-2 gap-2.5"><input type="date" id="sal-start" value="${start}" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="date" id="sal-end" value="${end}" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div class="grid grid-cols-2 gap-2.5"><label class="flex flex-col justify-end font-bold text-slate-600"><span class="mb-1">${ar ? "نوع الراتب" : "Pay type"}</span><select id="sal-type" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="fixed" ${payType === "fixed" ? "selected" : ""}>${t("payFixed")}</option><option value="hourly" ${payType === "hourly" ? "selected" : ""}>${t("payHourly")}</option></select></label><label class="flex flex-col justify-end font-bold text-slate-600"><span class="mb-1">${ar ? "الراتب (أو أجر الساعة)" : "Salary (or hourly rate)"}</span><input type="number" step="0.01" id="sal-rate" value="${Number(member.payRate || 0)}" oninput="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></label></div><div class="grid grid-cols-2 gap-2.5"><label class="flex flex-col justify-end font-bold text-slate-600"><span class="mb-1">${ar ? "الأوفر تايم" : "Overtime rate"}</span><select id="sal-mult" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="1">1x</option><option value="1.25">1.25x</option><option value="1.5" selected>1.5x</option><option value="2">2x</option></select></label><label class="flex flex-col justify-end font-bold text-slate-600"><span class="mb-1">${ar ? "أيام العطلة" : "Days off"}</span><select id="sal-off-paid" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="1" ${offPaidDefault ? "selected" : ""}>${t("offPaid")}</option><option value="0" ${!offPaidDefault ? "selected" : ""}>${t("offUnpaid")}</option></select></label></div><div><label class="block font-bold text-slate-600 mb-1">${t("overtimeModeLabel")}</label><select id="sal-ot-mode" onchange="recalcStaffSalaryUI('${uid}')" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="daily" ${otModeDefault === "daily" ? "selected" : ""}>${getOvertimePolicyLabel("daily", ar)}</option><option value="attended_days" ${otModeDefault === "attended_days" ? "selected" : ""}>${getOvertimePolicyLabel("attended_days", ar)}</option><option value="period_days" ${otModeDefault === "period_days" ? "selected" : ""}>${getOvertimePolicyLabel("period_days", ar)}</option></select></div><button type="button" onclick="openPayrollMonthBreakdownModal('${uid}', '${safeName}')" class="w-full py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-extrabold text-xs flex items-center justify-center gap-1.5"><i data-lucide="calendar-days" class="w-4 h-4"></i><span>${ar ? "عرض أيام الشهر والتفاصيل (فتح التايم شيت)" : "View Month Days & Timesheet"}</span></button><div id="sal-result-box" class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 font-mono space-y-1.5"></div><button type="button" onclick="saveStaffSalaryCalcLog('${uid}', '${safeName}')" class="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm">${t("saveBtn")}</button></div>`);
+      openModal(`${t("salaryBtn")} — ${displayName}`, `<div class="space-y-3 text-xs"><div class="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-indigo-50/80 border border-indigo-100"><span class="font-bold text-indigo-900 font-mono">${countdownText}</span>${canManageStorePolicy() ? `<button type="button" onclick="openPayrollScheduleModal('${uid}', '${safeName}')" class="px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-bold text-[11px]">${ar ? "جدولة الدفع" : "Schedule"}</button>` : ""}</div><div class="grid grid-cols-2 gap-2.5"><input type="date" id="sal-start" value="${start}" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="date" id="sal-end" value="${end}" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div class="grid grid-cols-2 gap-2.5"><label class="flex flex-col justify-end font-bold text-slate-600"><span class="mb-1">${ar ? "نوع الراتب" : "Pay type"}</span><select id="sal-type" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="fixed" ${payType === "fixed" ? "selected" : ""}>${t("payFixed")}</option><option value="hourly" ${payType === "hourly" ? "selected" : ""}>${t("payHourly")}</option></select></label><label class="flex flex-col justify-end font-bold text-slate-600"><span class="mb-1">${ar ? "الراتب (أو أجر الساعة)" : "Salary (or hourly rate)"}</span><input type="number" step="0.01" id="sal-rate" value="${Number(member.payRate || 0)}" oninput="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></label></div><div class="grid grid-cols-2 gap-2.5"><label class="flex flex-col justify-end font-bold text-slate-600"><span class="mb-1">${ar ? "أيام العطلة" : "Days off"}</span><select id="sal-off-paid" onchange="recalcStaffSalaryUI('${uid}')" class="px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="1" ${offPaidDefault ? "selected" : ""}>${t("offPaid")}</option><option value="0" ${!offPaidDefault ? "selected" : ""}>${t("offUnpaid")}</option></select></label></div><div><label class="block font-bold text-slate-600 mb-1">${t("overtimeModeLabel")}</label><select id="sal-ot-mode" onchange="recalcStaffSalaryUI('${uid}')" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="daily" ${otModeDefault === "daily" ? "selected" : ""}>${getOvertimePolicyLabel("daily", ar)}</option><option value="attended_days" ${otModeDefault === "attended_days" ? "selected" : ""}>${getOvertimePolicyLabel("attended_days", ar)}</option><option value="period_days" ${otModeDefault === "period_days" ? "selected" : ""}>${getOvertimePolicyLabel("period_days", ar)}</option></select></div><button type="button" onclick="openPayrollMonthBreakdownModal('${uid}', '${safeName}')" class="w-full py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-extrabold text-xs flex items-center justify-center gap-1.5"><i data-lucide="calendar-days" class="w-4 h-4"></i><span>${ar ? "عرض أيام الشهر والتفاصيل (فتح التايم شيت)" : "View Month Days & Timesheet"}</span></button><div id="sal-result-box" class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 font-mono space-y-1.5"></div><button type="button" onclick="saveStaffSalaryCalcLog('${uid}', '${safeName}')" class="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm">${t("saveBtn")}</button></div>`);
       window.recalcStaffSalaryUI(uid);
     };
     window.recalcStaffSalaryUI = function(uid) {
@@ -2295,7 +2324,7 @@ export function createAttendanceModule(ctx) {
       const endStr = document.getElementById("sal-end")?.value || "";
       const { start: startMs } = getDayStartEndMs(startStr, storeTz);
       const { end: endMs } = getDayStartEndMs(endStr, storeTz);
-      const mult = Number(document.getElementById("sal-mult")?.value || 1.5), payOffDays = document.getElementById("sal-off-paid")?.value !== "0";
+      const mult = getOvertimePrice(state.meta), payOffDays = document.getElementById("sal-off-paid")?.value !== "0";
       const overtimeMode = normalizeOvertimeMode(document.getElementById("sal-ot-mode")?.value || state.meta?.overtimeMode || member.overtimeMode);
       const payType = normalizePayType(document.getElementById("sal-type")?.value || member.payType);
       const payRate = Number(document.getElementById("sal-rate")?.value || 0);
@@ -2325,7 +2354,7 @@ export function createAttendanceModule(ctx) {
       const s = document.getElementById("sal-start")?.value, e = document.getElementById("sal-end")?.value;
       const { start: startMs } = getDayStartEndMs(s, storeTz);
       const { end: endMs } = getDayStartEndMs(e, storeTz);
-      const mult = Number(document.getElementById("sal-mult")?.value || 1.5), payType = normalizePayType(document.getElementById("sal-type")?.value || member.payType), payRate = Number(document.getElementById("sal-rate")?.value || 0), payOffDays = document.getElementById("sal-off-paid")?.value !== "0";
+      const mult = getOvertimePrice(state.meta), payType = normalizePayType(document.getElementById("sal-type")?.value || member.payType), payRate = Number(document.getElementById("sal-rate")?.value || 0), payOffDays = document.getElementById("sal-off-paid")?.value !== "0";
       const overtimeMode = normalizeOvertimeMode(document.getElementById("sal-ot-mode")?.value || state.meta?.overtimeMode || member.overtimeMode);
       const calc = calcMemberPayrollForRange({ ...member, payType, payRate, payOffDays }, state.attendance?.[uid] || {}, startMs, endMs, mult, { storeMeta: state.meta || {}, payOffDays, overtimeMode });
       setLoading(true);
@@ -2349,7 +2378,7 @@ export function createAttendanceModule(ctx) {
       const { start, end } = getDefaultPayrollRange(state.meta?.payrollSchedule || {}, tz()), members = getScopedMembers();
       const otModeDefault = normalizeOvertimeMode(state.meta?.overtimeMode);
       const ar = isAr();
-      openModal(ar ? "تصدير الرواتب" : "Export payroll", `<form onsubmit="exportAllStaffPayrollCSV(event)" class="space-y-3.5 text-xs"><div class="grid grid-cols-2 gap-2.5"><input type="date" id="payroll-start" value="${start}" required class="px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="date" id="payroll-end" value="${end}" required class="px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div class="grid grid-cols-2 gap-2.5"><select id="payroll-ot-mult" class="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="1">${ar ? "أوفر تايم" : "Overtime"} 1x</option><option value="1.25">${ar ? "أوفر تايم" : "Overtime"} 1.25x</option><option value="1.5" selected>${ar ? "أوفر تايم" : "Overtime"} 1.5x</option><option value="2">${ar ? "أوفر تايم" : "Overtime"} 2x</option></select><select id="payroll-ot-mode" class="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="daily" ${otModeDefault === "daily" ? "selected" : ""}>${getOvertimePolicyLabel("daily", ar)}</option><option value="attended_days" ${otModeDefault === "attended_days" ? "selected" : ""}>${getOvertimePolicyLabel("attended_days", ar)}</option><option value="period_days" ${otModeDefault === "period_days" ? "selected" : ""}>${getOvertimePolicyLabel("period_days", ar)}</option></select></div><div class="space-y-2"><div class="flex items-center justify-between"><span class="font-bold">${t("navStaff")} (<span id="payroll-selected-count" class="font-mono text-emerald-700">${members.length} / ${members.length}</span>)</span><button type="button" id="payroll-select-all-btn" data-checked="1" onclick="togglePayrollSelectAll(this.dataset.checked !== '1')" class="px-3 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-bold text-[11px]">${t("deselectAll")}</button></div><div class="max-h-52 overflow-y-auto space-y-1.5 p-2 rounded-2xl bg-slate-50 border border-slate-100">${members.map(m => `<label class="flex items-center justify-between gap-2.5 p-2.5 rounded-xl bg-white border border-slate-200 cursor-pointer"><div class="flex items-center gap-2.5 min-w-0"><input type="checkbox" value="${m.uid}" checked onchange="updatePayrollSelectedCount()" class="payroll-staff-cb w-4 h-4 accent-emerald-600 rounded shrink-0" /><span class="font-bold text-slate-900 truncate">${m.name || m.uid}</span></div><span class="text-[10px] font-mono text-slate-500">${Number(m.payRate || 0).toFixed(2)}</span></label>`).join("")}</div></div>${exportButtons()}</form>`);
+      openModal(ar ? "تصدير الرواتب" : "Export payroll", `<form onsubmit="exportAllStaffPayrollCSV(event)" class="space-y-3.5 text-xs"><div class="grid grid-cols-2 gap-2.5"><input type="date" id="payroll-start" value="${start}" required class="px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="date" id="payroll-end" value="${end}" required class="px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div class="grid grid-cols-2 gap-2.5"><select id="payroll-ot-mode" class="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="daily" ${otModeDefault === "daily" ? "selected" : ""}>${getOvertimePolicyLabel("daily", ar)}</option><option value="attended_days" ${otModeDefault === "attended_days" ? "selected" : ""}>${getOvertimePolicyLabel("attended_days", ar)}</option><option value="period_days" ${otModeDefault === "period_days" ? "selected" : ""}>${getOvertimePolicyLabel("period_days", ar)}</option></select></div><div class="space-y-2"><div class="flex items-center justify-between"><span class="font-bold">${t("navStaff")} (<span id="payroll-selected-count" class="font-mono text-emerald-700">${members.length} / ${members.length}</span>)</span><button type="button" id="payroll-select-all-btn" data-checked="1" onclick="togglePayrollSelectAll(this.dataset.checked !== '1')" class="px-3 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-bold text-[11px]">${t("deselectAll")}</button></div><div class="max-h-52 overflow-y-auto space-y-1.5 p-2 rounded-2xl bg-slate-50 border border-slate-100">${members.map(m => `<label class="flex items-center justify-between gap-2.5 p-2.5 rounded-xl bg-white border border-slate-200 cursor-pointer"><div class="flex items-center gap-2.5 min-w-0"><input type="checkbox" value="${m.uid}" checked onchange="updatePayrollSelectedCount()" class="payroll-staff-cb w-4 h-4 accent-emerald-600 rounded shrink-0" /><span class="font-bold text-slate-900 truncate">${m.name || m.uid}</span></div><span class="text-[10px] font-mono text-slate-500">${Number(m.payRate || 0).toFixed(2)}</span></label>`).join("")}</div></div>${exportButtons()}</form>`);
       window.updatePayrollSelectedCount();
     };
     window.exportAllStaffPayrollCSV = async function(e) {
@@ -2422,7 +2451,7 @@ export function createAttendanceModule(ctx) {
       const displayName = memberName || member.name || uid;
       const otModeDefault = normalizeOvertimeMode(state.meta?.overtimeMode || member.overtimeMode);
       const ar = isAr();
-      openModal(`${ar ? "تصدير" : "Export"} — ${displayName}`, `<form onsubmit="exportSingleStaffPayrollCSV(event, '${uid}', '${displayName.replace(/'/g, "\\'")}')" class="space-y-3.5 text-xs"><div class="grid grid-cols-2 gap-2.5"><input type="date" id="single-payroll-start" value="${start}" required class="px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="date" id="single-payroll-end" value="${end}" required class="px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div class="grid grid-cols-2 gap-2.5"><select id="single-payroll-ot-mult" class="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="1">${ar ? "أوفر تايم" : "Overtime"} 1x</option><option value="1.25">${ar ? "أوفر تايم" : "Overtime"} 1.25x</option><option value="1.5" selected>${ar ? "أوفر تايم" : "Overtime"} 1.5x</option><option value="2">${ar ? "أوفر تايم" : "Overtime"} 2x</option></select><select id="single-payroll-ot-mode" class="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="daily" ${otModeDefault === "daily" ? "selected" : ""}>${getOvertimePolicyLabel("daily", ar)}</option><option value="attended_days" ${otModeDefault === "attended_days" ? "selected" : ""}>${getOvertimePolicyLabel("attended_days", ar)}</option><option value="period_days" ${otModeDefault === "period_days" ? "selected" : ""}>${getOvertimePolicyLabel("period_days", ar)}</option></select></div>${exportButtons()}</form>`);
+      openModal(`${ar ? "تصدير" : "Export"} — ${displayName}`, `<form onsubmit="exportSingleStaffPayrollCSV(event, '${uid}', '${displayName.replace(/'/g, "\\'")}')" class="space-y-3.5 text-xs"><div class="grid grid-cols-2 gap-2.5"><input type="date" id="single-payroll-start" value="${start}" required class="px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /><input type="date" id="single-payroll-end" value="${end}" required class="px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div><div class="grid grid-cols-2 gap-2.5"><select id="single-payroll-ot-mode" class="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-bold"><option value="daily" ${otModeDefault === "daily" ? "selected" : ""}>${getOvertimePolicyLabel("daily", ar)}</option><option value="attended_days" ${otModeDefault === "attended_days" ? "selected" : ""}>${getOvertimePolicyLabel("attended_days", ar)}</option><option value="period_days" ${otModeDefault === "period_days" ? "selected" : ""}>${getOvertimePolicyLabel("period_days", ar)}</option></select></div>${exportButtons()}</form>`);
     };
     window.exportSingleStaffPayrollCSV = async function(e, uid, memberName = "") {
       e.preventDefault(); if (!can("canViewPayroll")) return;
