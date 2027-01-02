@@ -1,5 +1,5 @@
 import { ref, push, update } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
-import { db } from "./firebase.js";
+import { db, serverNow } from "./firebase.js";
 import { notify } from "./push.js";
 
 function parseYMD(str) {
@@ -221,20 +221,12 @@ function getShiftDurationHours(shiftStart = "09:00", shiftEnd = "17:00") {
   return Math.max(0.5, Number((diffMin / 60).toFixed(2)));
 }
 
-function getLocalDateKey(ts = Date.now()) {
-  return toYMD(new Date(ts));
-}
-
-function getLocalTimeHHMM(ts = Date.now()) {
-  const d = new Date(ts);
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-}
-
 const FALLBACK = {
   leaveRequests: { ar: "طلبات العطل والمغادرات", en: "Leave & Early Exit Requests" },
   leaveApproved: { ar: "مقبولة", en: "Approved" },
   leaveRejected: { ar: "مرفوضة", en: "Rejected" },
   leavePending: { ar: "قيد الانتظار", en: "Pending" },
+  leaveCancelled: { ar: "ملغية", en: "Cancelled" },
   annualShort: { ar: "سنوية", en: "Annual" },
   monthlyShort: { ar: "شهرية", en: "Monthly" },
   dayUnit: { ar: "يوم", en: "d" },
@@ -319,6 +311,20 @@ export function createTasksLeaveModule(ctx) {
     return FALLBACK[key]?.[lang] || FALLBACK[key]?.en || key;
   };
 
+  // تاريخ ووقت المتجر (من ساعة السيرفر)
+  const storeNow = () => Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: state.meta?.timezone || "Asia/Amman", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(serverNow()).map(p => [p.type, p.value]));
+  const getLocalDateKey = () => { const p = storeNow(); return `${p.year}-${p.month}-${p.day}`; };
+  const getLocalTimeHHMM = () => { const p = storeNow(); return `${p.hour}:${p.minute}`; };
+
+  // أيام الإجازة بتنحسب لحالها من التاريخين، بدون أيام عطلة الموظف
+  function countLeaveDays(from, to) {
+    const me = state.profile || {}, mode = me.offDayMode || "inherit";
+    const off = new Set((mode === "none" ? [] : mode === "custom" ? [].concat(me.weeklyOffDays || []) : [].concat(state.meta?.weeklyOffDays || [])).map(Number));
+    let n = 0;
+    for (let ms = Date.parse(`${from}T12:00:00Z`), i = 0; ms <= Date.parse(`${to}T12:00:00Z`) && i < 366; ms += 86400000, i += 1) if (!off.has(new Date(ms).getUTCDay())) n += 1;
+    return n;
+  }
+
   const escapeAttr = v => String(v ?? "")
     .replaceAll("&", "&amp;")
     .replaceAll('"', "&quot;")
@@ -362,6 +368,7 @@ export function createTasksLeaveModule(ctx) {
   }
 
   function renderStatusBadge(status) {
+    if (status === "cancelled") return `<span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 text-[10px] font-bold">${escapeAttr(tr("leaveCancelled"))}</span>`;
     if (status === "approved") {
       return `<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[10px] font-bold">${escapeAttr(tr("leaveApproved"))}</span>`;
     }
@@ -406,7 +413,7 @@ export function createTasksLeaveModule(ctx) {
                     ${r.reason ? `<p class="text-[10px] text-slate-400 truncate">${escapeAttr(r.reason)}</p>` : ""}
                     ${r.type === "early_leave" && r.status === "approved" && r.salaryDays !== undefined ? `<p class="text-[10px] font-bold text-slate-500 mt-0.5">${tr("fromBalance")}: ${Number(r.deductedDays || 0)} • ${tr("fromSalary")}: ${Number(r.salaryDays || 0)} ${tr("dayUnit")}</p>` : ""}
                   </div>
-                  ${renderStatusBadge(r.status)}
+                  <div class="flex flex-col items-end gap-1 shrink-0">${renderStatusBadge(r.status)}${r.status === "pending" ? `<button type="button" onclick="cancelLeaveRequest('${escapeAttr(r.id)}')" class="text-[10px] font-bold text-rose-600 underline">${state.lang === "ar" ? "إلغاء الطلب" : "Cancel"}</button>` : ""}</div>
                 </div>
               `;
             }).join("")}
@@ -464,6 +471,7 @@ export function createTasksLeaveModule(ctx) {
                   <button type="button" onclick="reviewLeaveRequest('${escapeAttr(r.id)}', false)" class="px-4 py-2 rounded-xl bg-rose-50 text-rose-600 hover:bg-rose-100 font-bold text-[11px]">${escapeAttr(tr("reject"))}</button>
                 </div>
               ` : ""}
+              ${r.status === "approved" && !(isEarly && state.attendance?.[r.uid]?.entries?.[`el_${r.id}`]) ? `<button type="button" onclick="revokeLeaveRequest('${escapeAttr(r.id)}')" class="w-full py-2 rounded-xl bg-white border border-slate-200 text-rose-600 font-bold text-[11px]">${state.lang === "ar" ? "تراجع عن الموافقة" : "Undo approval"}</button>` : ""}
             </div>
           `;
         }).join("")}
@@ -565,7 +573,7 @@ export function createTasksLeaveModule(ctx) {
               </select>
             </div>
             <div>
-              <label class="block font-bold mb-1">${escapeAttr(tr("carriedShort"))} (سنوي / شهري)</label>
+              <label class="block font-bold mb-1">${escapeAttr(tr("carriedShort"))} ${state.lang === "ar" ? "(سنوي / شهري)" : "(annual / monthly)"}</label>
               <div class="px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 font-mono font-bold">${info.yearlyCarriedOver} / ${info.monthlyCarriedOver}</div>
             </div>
           </div>
@@ -736,14 +744,63 @@ export function createTasksLeaveModule(ctx) {
       openModal(tr("requestLeave"), `
         <form onsubmit="submitLeaveRequest(event)" class="space-y-3 text-xs">
           <div class="grid grid-cols-2 gap-2.5">
-            <div><label class="block font-bold mb-1">${escapeAttr(tr("fromDate"))}</label><input type="date" id="leave-from" value="${today}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
-            <div><label class="block font-bold mb-1">${escapeAttr(tr("toDate"))}</label><input type="date" id="leave-to" value="${today}" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
+            <div><label class="block font-bold mb-1">${escapeAttr(tr("fromDate"))}</label><input type="date" id="leave-from" value="${today}" onchange="updateLeaveDays()" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
+            <div><label class="block font-bold mb-1">${escapeAttr(tr("toDate"))}</label><input type="date" id="leave-to" value="${today}" onchange="updateLeaveDays()" required class="w-full px-3 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
           </div>
-          <div><label class="block font-bold mb-1">${escapeAttr(tr("daysCount"))}</label><input type="number" step="0.5" min="0.5" id="leave-days" value="1" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
+          <div><label class="block font-bold mb-1">${escapeAttr(tr("daysCount"))}</label><input type="number" step="0.5" min="0.5" id="leave-days" value="1" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 font-mono" dir="ltr" /><p class="text-[10px] text-slate-500 mt-1">${state.lang === "ar" ? "بتنحسب لحالها بدون أيام العطلة. لنص يوم اختار يوم واحد واكتب 0.5" : "Counted automatically, without off days. For half a day pick one day and type 0.5"}</p></div>
           <div><label class="block font-bold mb-1">${escapeAttr(tr("reason"))}</label><input type="text" id="leave-reason" placeholder="${escapeAttr(tr("reasonOptional"))}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200" /></div>
           <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-extrabold text-sm">${escapeAttr(tr("submitRequest"))}</button>
         </form>
       `);
+      window.updateLeaveDays();
+    };
+
+    window.updateLeaveDays = function() {
+      const from = document.getElementById("leave-from")?.value, to = document.getElementById("leave-to")?.value, box = document.getElementById("leave-days");
+      if (!box || !from || !to) return;
+      box.value = countLeaveDays(from, to);
+      box.readOnly = from !== to; // أكتر من يوم: العدد ثابت
+    };
+
+    window.cancelLeaveRequest = async function(reqId) {
+      const r = state.leaveRequests?.[reqId];
+      if (!r || r.uid !== state.profile?.uid || r.status !== "pending") return;
+      if (!confirm(state.lang === "ar" ? "تلغي الطلب؟" : "Cancel this request?")) return;
+      setLoading(true);
+      try {
+        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/leaveRequests/${reqId}`), { status: "cancelled" }));
+        r.status = "cancelled";
+        showToast(t("savedToast"), "success"); ctx.renderApp?.();
+      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
+    };
+
+    window.revokeLeaveRequest = async function(reqId) {
+      const r = state.leaveRequests?.[reqId];
+      if (!r || r.status !== "approved" || !canReviewRequestForMember(r)) return;
+      if (!confirm(state.lang === "ar" ? "تتراجع عن الموافقة ويرجع الرصيد؟" : "Undo this approval and return the days?")) return;
+      const member = state.members?.[r.uid], changes = { [`leaveRequests/${reqId}/status`]: "cancelled" };
+      let nextConfig = null;
+      const days = Number(r.deductedDays || 0);
+      if (member && days > 0) {
+        const cfg = normalizeLeaveConfig(member, state.meta || {});
+        const annual = (r.balanceMode || (r.type === "leave" ? r.mode : getLeaveInfo(member, state.meta || {}).mode)) === "annual";
+        const usedKey = annual ? "annualUsed" : "monthlyUsed", carryKey = annual ? "yearlyCarriedOver" : "monthlyCarriedOver";
+        const periodKey = annual ? getCurrentYearlyPeriodKey : getCurrentMonthlyPeriodKey;
+        const last = annual ? cfg.lastYearlyPeriodKey : cfg.lastMonthlyPeriodKey;
+        // إذا الفترة تجددت بعد الموافقة، بيرجع الرصيد على المرحّل
+        const samePeriod = !last || periodKey(cfg, state.meta || {}, new Date(r.reviewedAt || Date.now())) === last;
+        const back = samePeriod ? Math.min(cfg[usedKey], days) : 0;
+        nextConfig = { ...cfg, [usedKey]: Number((cfg[usedKey] - back).toFixed(4)), [carryKey]: Number((cfg[carryKey] + days - back).toFixed(4)) };
+        changes[`members/${r.uid}/leaveConfig`] = nextConfig;
+      }
+      setLoading(true);
+      try {
+        await withTimeout(update(ref(db, `commercial_stores/${state.storeId}`), changes));
+        r.status = "cancelled";
+        if (nextConfig) member.leaveConfig = nextConfig;
+        await writeAuditLog("leave_revoked", r.memberName || r.uid, `${days}${tr("dayUnit")}`);
+        showToast(t("savedToast"), "success"); ctx.renderApp?.();
+      } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
     };
 
     window.submitLeaveRequest = async function(e) {
@@ -752,12 +809,18 @@ export function createTasksLeaveModule(ctx) {
       if (!uid) return;
       const fromDate = document.getElementById("leave-from")?.value || "";
       const toDate = document.getElementById("leave-to")?.value || "";
-      const days = Number(document.getElementById("leave-days")?.value || 0);
+      const counted = fromDate && toDate ? countLeaveDays(fromDate, toDate) : 0;
+      // يوم واحد ممكن يكون نص يوم، وأكتر من يوم بينحسب من التاريخين
+      const typed = Number(document.getElementById("leave-days")?.value || 0);
+      const days = fromDate === toDate ? Math.min(counted, typed <= 0.5 ? 0.5 : 1) : counted;
       if (fromDate && toDate && toDate < fromDate) {
         return showToast(tr("invalidDateRange"), "error");
       }
       if (!Number.isFinite(days) || days <= 0) {
         return showToast(tr("invalidDaysCount"), "error");
+      }
+      if (Object.values(state.leaveRequests || {}).some(r => r.uid === uid && r.type === "leave" && ["pending", "approved"].includes(r.status) && r.fromDate <= toDate && fromDate <= r.toDate)) {
+        return showToast(state.lang === "ar" ? "عندك طلب إجازة على نفس الأيام" : "You already have a request for these days", "error");
       }
       const info = getLeaveInfo(state.profile, state.meta || {});
       setLoading(true);
@@ -834,6 +897,7 @@ export function createTasksLeaveModule(ctx) {
           deductedDays: approve ? days : 0,
           ...(approve ? { salaryDays } : {}),
           reviewedBy: state.profile.name,
+        ...(approve ? { balanceMode: (isEarly ? info.mode : reqObj.mode) === "annual" ? "annual" : "monthly" } : {}),
           reviewedAt: Date.now()
         };
         await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/leaveRequests/${reqId}`), decision));
