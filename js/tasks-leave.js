@@ -59,6 +59,7 @@ export function normalizeLeaveConfig(member = {}, storeMeta = {}) {
     yearlyCarriedOver,
     yearlyPending: Number(lc.yearlyPending || 0),
     absenceDays: lc.absenceDays || {},
+    shortDays: lc.shortDays || {},
     monthlyPending: Number(lc.monthlyPending || 0),
     yearlyRolloverCap: normalizeCap(lc.yearlyRolloverCap),
     lastYearlyPeriodKey: lc.lastYearlyPeriodKey || "",
