@@ -640,10 +640,21 @@ export function getBreakPolicy(meta = {}) {
   return { paid: b.paid === true, minutes: Math.max(0, Number(b.minutes ?? 60) || 0) };
 }
 
+// خلص وقت البريك المسموح لهاليوم؟ (الوردية اللي بتعدي نص الليل بتنحسب على يوم بدايتها)
+function breakUsedUp(member, att = {}, meta = {}, timeZone = ACTIVE_TIMEZONE) {
+  let prev = "out", start = null;
+  for (const e of Object.values(att.entries || {}).sort((a, b) => Number(a.ts) - Number(b.ts))) {
+    if (e.type === "in" && prev === "out") start = Number(e.ts);
+    prev = e.type;
+  }
+  if (start === null) return false;
+  return payrollDay(member, att, getDateKeyFromTs(start, timeZone), timeZone).sum.breakSec >= getBreakPolicy(meta).minutes * 60;
+}
+
 // نسبة النقص عن الدوام المطلوب (0 = يوم كامل)
 function shortfallOf(member, sum, meta) {
   const shiftSec = computeMemberShiftHours(member) * 3600, policy = getBreakPolicy(meta), allowed = policy.minutes * 60;
-  const required = policy.paid ? shiftSec : Math.max(1800, shiftSec - allowed);
+  const required = shiftSec; // الدوام الرسمي
   const credited = sum.netWorkedSec + (policy.paid ? Math.min(sum.breakSec, allowed) : 0);
   const gap = required - credited;
   // لحد 10 دقايق نقص بنسامح فيها
@@ -659,17 +670,29 @@ function excusedLate(member, rec) {
 // اللي داوم وطلع بكير بدون طلب: النقص من رصيد الإجازات، وإذا خلص من الراتب
 export function planShortLedger(member = {}, att = {}, meta = {}, lateLedger = {}, timeZone = ACTIVE_TIMEZONE, todayKey = getDateKeyFromTs(serverNow(), timeZone)) {
   meta = policyMeta(member, meta);
-  const lc = { ...(member.leaveConfig || {}) }, records = { ...(lc.shortDays || {}) }, changes = {}, r4 = n => Number(n.toFixed(4));
-  const result = () => { lc.shortDays = records; return { records, changes, leaveConfig: lc }; };
+  const lc = { ...(member.leaveConfig || {}) }, records = { ...(lc.shortDays || {}) }, changes = {}, settled = {}, r4 = n => Number(n.toFixed(4));
+  const result = () => { lc.shortDays = records; return { records, changes, settled, leaveConfig: lc }; };
   if (member.payType === "hourly" || !Object.keys(att.entries || {}).length) return result();
   const usedKey = kind => kind === "annual" ? "annualUsed" : "monthlyUsed";
   const periodOf = kind => (kind === "annual" ? lc.lastYearlyPeriodKey : lc.lastMonthlyPeriodKey) || "";
   const from = ledgerStart(member, att, lc, meta, timeZone), end = Date.parse(`${todayKey}T12:00:00Z`);
+  // اللي انخصم وقت الموافقة على المغادرة بيرجع، وبعدين بينخصم النقص الفعلي بس
+  const early = approvedLeaves().filter(r => r.uid === member.uid && r.type === "early_leave" && r.status === "approved");
+  for (const r of early) {
+    const day = r.exitDate || r.fromDate || "", days = Number(r.deductedDays || 0);
+    if (r.settledDays !== undefined || !(day >= from && day < todayKey)) continue;
+    const kind = (r.balanceMode || leaveInfoOf({ ...member, leaveConfig: lc }, meta).mode) === "annual" ? "annual" : "monthly";
+    const back = Math.min(Number(lc[usedKey(kind)] || 0), days);
+    lc[usedKey(kind)] = r4(Number(lc[usedKey(kind)] || 0) - back);
+    const carry = kind === "annual" ? "yearlyCarriedOver" : "monthlyCarriedOver";
+    if (days > back) lc[carry] = r4(Number(lc[carry] || 0) + days - back);
+    settled[r.id] = days;
+  }
   for (let ms = Date.parse(`${from}T12:00:00Z`); ms < end; ms += 86400000) {
     const day = new Date(ms).toISOString().slice(0, 10), { entries, sum } = payrollDay(member, att, day, timeZone), have = records[day];
-    const approved = entries.some(e => !e.synthetic && e.type === "out" && typeof e.salaryDays === "number");
+    const approved = early.some(r => (r.exitDate || r.fromDate) === day);
     let missing = 0;
-    if (sum.grossWorkedSec > 0 && !approved && member.absenceSource !== "salary_only") {
+    if (sum.grossWorkedSec > 0 && (approved || member.absenceSource !== "salary_only")) {
       missing = r4(Math.max(0, shortfallOf(member, sum, meta) - excusedLate(member, lateLedger[day])));
     }
     if (have && have.missing === missing) continue;
@@ -897,15 +920,10 @@ function buildPayrollDaysBreakdownRaw(member, att = {}, startStr, endStr, overti
     let paidUnit = 0;
     if (payType !== "hourly") {
       if (status === "present") {
-        const approved = dayEntries.find(e => !e.synthetic && e.type === "out" && typeof e.salaryDays === "number");
-        let salaryShort;
-        if (approved) salaryShort = approved.salaryDays;
-        else {
-          // يوم اليوم لسا ما خلص، فما بنحسب عليه نقص
-          const missing = dk >= todayKey ? 0 : Math.max(0, shortfallOf(member, sum, options.storeMeta) - excusedLate(member, lateLedger[dk]));
-          shortLeaveDays = Math.min(missing, Number(short[dk]?.leaveDays || 0));
-          salaryShort = missing - shortLeaveDays;
-        }
+        // يوم اليوم لسا ما خلص، فما بنحسب عليه نقص
+        const missing = dk >= todayKey ? 0 : Math.max(0, shortfallOf(member, sum, options.storeMeta) - excusedLate(member, lateLedger[dk]));
+        shortLeaveDays = Math.min(missing, Number(short[dk]?.leaveDays || 0));
+        const salaryShort = missing - shortLeaveDays;
         paidUnit = Math.max(0, 1 - salaryShort - lateDeductDays);
         earlyLeaveDeductDays = Number(salaryShort.toFixed(4));
         deductionReason = salaryShort > 0 ? `ساعات ناقصة من الراتب (${(salaryShort * 100).toFixed(0)}%)` : shortLeaveDays > 0 ? `ساعات ناقصة من رصيد الإجازات (${(shortLeaveDays * 100).toFixed(0)}%)` : "";
@@ -1270,7 +1288,7 @@ const exportButtons = () => `<div class="grid grid-cols-3 gap-2">${[["pdf", "PDF
 export function createAttendanceModule(ctx) {
   const { state, formatMoney, formatErr, withTimeout, setLoading, showToast, maybeNotify, writeAuditLog, openModal, closeModal, renderApp, isStoreOwner, can, getLeaveInfo, renderEmployeeLeaveCard, renderOwnerLeaveRequestsSection, renderTasksSection, setShiftStripScrollLeft } = ctx;
   const t = (key, vars) => (typeof ctx.t === "function" ? ctx.t(key, vars) : key);
-  approvedLeaves = () => Object.values(state.leaveRequests || {});
+  approvedLeaves = () => Object.entries(state.leaveRequests || {}).map(([id, r]) => ({ ...r, id }));
   // الأيام اللي انخصم فيها من رصيد الإجازات (أو من الراتب) خلال شهر، لإظهارها على الرزنامة
   function leaveUsageByDay(member, uid, month, storeTz) {
     const map = {}, num = v => Number(Number(v || 0).toFixed(2));
@@ -1286,6 +1304,7 @@ export function createAttendanceModule(ctx) {
       if (r.leaveDays > 0) add(day, ar ? "ساعات ناقصة" : "Missing hours", r.leaveDays, 0);
     });
     approvedLeaves().filter(r => r.uid === uid && r.status === "approved").forEach(r => {
+      if (r.type === "early_leave" && r.settledDays !== undefined) return;
       if (r.type === "early_leave") return add(r.exitDate || r.fromDate || "", ar ? "مغادرة مبكرة" : "Early leave", r.deductedDays, r.salaryDays);
       const list = [];
       for (let ms = Date.parse(`${r.fromDate}T12:00:00Z`); ms <= Date.parse(`${r.toDate}T12:00:00Z`) && list.length < 366; ms += 86400000) list.push(new Date(ms).toISOString().slice(0, 10));
@@ -1392,8 +1411,9 @@ export function createAttendanceModule(ctx) {
     const showAllEntries = Boolean(state.shiftEntriesExpanded);
     const hasMoreEntries = list.length > 2;
     const visibleList = showAllEntries ? list : list.slice(0, 2);
+    const noBreak = att.status === "working" && breakUsedUp(state.profile, att, state.meta || {}, storeTz);
     const shiftButtonsHtml = att.status === "working"
-      ? `<div class="grid grid-cols-2 gap-2"><button type="button" onclick="setShiftAction('start_break')" class="py-3 rounded-2xl bg-amber-500 hover:bg-amber-600 text-white font-extrabold text-xs">${t("breakAction")}</button><button type="button" onclick="setShiftAction('end_work')" class="py-3 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-xs">${t("clockOutAction")}</button></div>`
+      ? `<div class="grid grid-cols-2 gap-2"><button type="button" id="break-btn" onclick="setShiftAction('start_break')" ${noBreak ? `disabled class="py-3 rounded-2xl bg-slate-200 text-slate-400 font-extrabold text-xs"` : `class="py-3 rounded-2xl bg-amber-500 hover:bg-amber-600 text-white font-extrabold text-xs"`}>${noBreak ? (isAr() ? "خلص وقت البريك" : "Break time used") : t("breakAction")}</button><button type="button" onclick="setShiftAction('end_work')" class="py-3 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-xs">${t("clockOutAction")}</button></div>`
       : att.status === "break"
         ? `<button type="button" onclick="setShiftAction('start_work')" class="w-full py-3 rounded-2xl bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-xs">${isAr() ? "إنهاء البريك" : "End break"}</button>`
         : `<button type="button" onclick="setShiftAction('start_work')" class="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs">${t("clockInAction")}</button>`;
@@ -1459,7 +1479,7 @@ export function createAttendanceModule(ctx) {
       const early = approvedLeaves().find(r => r.uid === uid && r.type === "early_leave" && r.status === "approved" && (r.exitDate || r.fromDate) === d.dateKey);
       // قديش انخصم من الرصيد وقديش من الراتب لهاليوم
       const past = d.dateKey < todayKey;
-      const fromLeave = Number(d.absentLeaveDays || 0) + Number(d.shortLeaveDays || 0) + Number(d.lateLeaveDays || 0) + Number(early?.deductedDays || 0);
+      const fromLeave = Number(d.absentLeaveDays || 0) + Number(d.shortLeaveDays || 0) + Number(d.lateLeaveDays || 0) + (past ? 0 : Number(early?.deductedDays || 0));
       const fromSalary = hourly ? 0 : Number(d.earlyLeaveDeductDays || 0) + Number(d.lateDeductDays || 0) + Number(d.leaveSalaryDays || 0)
         + (d.status === "absent_unpaid" ? 1 - Number(d.absentLeaveDays || 0) : 0) + (past && ["off_unpaid", "not_hired", "untracked"].includes(d.status) ? 1 : 0);
       const taken = [
@@ -1650,17 +1670,21 @@ export function createAttendanceModule(ctx) {
           const plan = planLateLedger(member, att, state.meta || {}, tz());
           const absent = planAbsenceLedger({ ...member, leaveConfig: plan.leaveConfig }, att, state.meta || {}, tz());
           const short = planShortLedger({ ...member, leaveConfig: absent.leaveConfig }, att, state.meta || {}, plan.ledger, tz());
-          if (!Object.keys(plan.changes).length && !Object.keys(absent.changes).length && !Object.keys(short.changes).length) continue;
+          if (!Object.keys(plan.changes).length && !Object.keys(absent.changes).length && !Object.keys(short.changes).length && !Object.keys(short.settled).length) continue;
           plan.leaveConfig = short.leaveConfig;
           const updates = {};
           Object.entries(short.changes).forEach(([day, rec]) => { updates[`members/${member.uid}/leaveConfig/shortDays/${day}`] = rec; });
           Object.entries(absent.changes).forEach(([day, rec]) => { updates[`members/${member.uid}/leaveConfig/absenceDays/${day}`] = rec; });
           Object.entries(plan.changes).forEach(([day, rec]) => { updates[`attendance/${member.uid}/lateLedger/${day}`] = rec; });
+          Object.entries(short.settled).forEach(([id, days]) => {
+            Object.assign(updates, { [`leaveRequests/${id}/settledDays`]: days, [`leaveRequests/${id}/deductedDays`]: 0, [`leaveRequests/${id}/salaryDays`]: 0 });
+          });
           const oldLc = member.leaveConfig || {};
           ["annualUsed", "monthlyUsed", "yearlyCarriedOver", "monthlyCarriedOver"].forEach(k => {
             if (plan.leaveConfig[k] !== undefined && plan.leaveConfig[k] !== oldLc[k]) updates[`members/${member.uid}/leaveConfig/${k}`] = plan.leaveConfig[k];
           });
           await withTimeout(update(ref(db, `commercial_stores/${state.storeId}`), updates));
+          Object.entries(short.settled).forEach(([id, days]) => Object.assign(state.leaveRequests[id] || {}, { settledDays: days, deductedDays: 0, salaryDays: 0 }));
           att.lateLedger = plan.ledger;
           member.leaveConfig = plan.leaveConfig;
         }
@@ -1751,6 +1775,7 @@ export function createAttendanceModule(ctx) {
           try { const coords = await getCurrentCoords(); const dist = distanceMeters(coords.latitude, coords.longitude, geo.lat, geo.lng); if (dist > Number(geo.radiusMeters || 100)) { setLoading(false); return showToast(`${Math.round(dist)}m / ${geo.radiusMeters}m`, "error"); } } catch (err) { setLoading(false); return showToast(formatErr(err), "error"); }
         }
       }
+      if (action === "start_break" && breakUsedUp(state.profile, state.attendance[uid] || {}, state.meta || {}, storeTz)) { renderApp(); return showToast(isAr() ? "خلص وقت البريك المسموح لليوم" : "Today's break time is used up", "error"); }
       const now = serverNow(), current = state.attendance[uid] || {}, entries = { ...(current.entries || {}) };
       const typeMap = { start_work: "in", start_break: "break", end_work: "out" }, id = `e_${now}_${Math.random().toString(36).slice(2, 6)}`;
       entries[id] = { id, type: typeMap[action] || "in", ts: now, source: "iPhone", location: state.meta?.storeName || "", note: action };
@@ -1919,7 +1944,7 @@ export function createAttendanceModule(ctx) {
           <h4 class="text-sm font-extrabold text-slate-900 mb-4">${ar ? "الوقت المسجّل" : "Tracked Time"}</h4>
           <div class="grid grid-cols-2 gap-x-6 gap-y-5">${cell(t("firstInLabel"), time(sum.firstIn))}${cell(t("lastOutLabel"), time(sum.lastOut))}${cell(t("breaksLabel"), hours(sum.breakSec))}${cell(ar ? "ساعات العمل" : "Worked hours", hours(sum.netWorkedSec))}</div>
           ${(() => {
-            const el = earlyLeaveOf(uid, day); if (!el || el.salaryDays === undefined) return "";
+            const el = earlyLeaveOf(uid, day); if (!el || el.salaryDays === undefined || el.settledDays !== undefined) return "";
             const fromSalary = Number(el.salaryDays || 0), fromBalance = Number(el.deductedDays || 0);
             return `<div id="early-leave-info" class="mt-4 p-3 rounded-2xl text-xs border ${fromSalary > 0 ? "bg-rose-50 border-rose-200 text-rose-800" : "bg-amber-50 border-amber-200 text-amber-800"}"><p class="font-extrabold">${ar ? "مغادرة مبكرة الساعة" : "Early leave at"} <span dir="ltr">${el.requestedExitTime || ""}</span></p><p class="mt-1">${ar ? "من الرصيد" : "From balance"}: <b>${fromBalance}</b> ${ar ? "يوم" : "day"} • ${ar ? "من الراتب" : "From salary"}: <b>${fromSalary}</b> ${ar ? "يوم" : "day"}</p>${fromSalary > 0 ? `<p class="mt-1 font-bold">${ar ? "السبب: رصيد الإجازات ما بيكفي" : "Reason: not enough leave balance"}</p>` : ""}</div>`;
           })()}
@@ -2134,7 +2159,7 @@ export function createAttendanceModule(ctx) {
               <div><label class="block font-bold mb-1">${ar ? "نوع البريك" : "Break type"}</label><select id="sched-break-paid" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-bold"><option value="0" ${getBreakPolicy(state.meta).paid ? "" : "selected"}>${ar ? "غير مدفوع" : "Unpaid"}</option><option value="1" ${getBreakPolicy(state.meta).paid ? "selected" : ""}>${ar ? "مدفوع" : "Paid"}</option></select></div>
               <div><label class="block font-bold mb-1">${ar ? "المدة المسموحة (دقيقة)" : "Allowed minutes"}</label><input type="number" min="0" max="240" step="5" id="sched-break-min" value="${getBreakPolicy(state.meta).minutes}" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono" dir="ltr" /></div>
             </div>
-            <p class="text-[10px] text-slate-500 leading-relaxed">${ar ? "مدفوع: المسموح منه بينحسب دوام. غير مدفوع: المسموح منه ما بينخصم. وأي زيادة عن المسموح بتنحسب نقص." : "Paid: allowed minutes count as work. Unpaid: allowed minutes are not deducted. Anything longer counts as missing time."}</p>
+            <p class="text-[10px] text-slate-500 leading-relaxed">${ar ? "المطلوب هو ساعات الدوام الرسمي. مدفوع: البريك بينحسب منها لحد المدة المسموحة. غير مدفوع: البريك ما بينحسب دوام." : "Required time is the official shift. Paid: break counts towards it up to the allowed minutes. Unpaid: break does not count."}</p>
           </div>
           <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm">${t("saveBtn")}</button>
         </form>
@@ -2197,7 +2222,7 @@ export function createAttendanceModule(ctx) {
         const dayNum = d.dateKey.slice(-2);
         const isDed = d.status === "absent_unpaid" || d.status === "off_unpaid" || d.earlyLeaveDeductDays > 0 || d.lateDeductDays > 0;
         const req = earlyLeaveOf(uid, d.dateKey);
-        const fromBalance = Number(req?.salaryDays !== undefined ? req.deductedDays || 0 : 0) + Number(d.lateLeaveDays || 0);
+        const fromBalance = Number(req?.salaryDays !== undefined ? req.deductedDays || 0 : 0) + Number(d.lateLeaveDays || 0) + Number(d.shortLeaveDays || 0);
         const salaryShare = d.earlyLeaveDeductDays + d.lateDeductDays;
         const leaveShare = salaryShare > 0 ? salaryShare : fromBalance + Number(d.absentLeaveDays || 0);
         const leaveTag = leaveShare > 0 ? `<span dir="ltr">-${Math.round(leaveShare * 100)}%</span>` : "";
