@@ -1,6 +1,6 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { initializeAuth, indexedDBLocalPersistence, browserLocalPersistence, getAuth } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { getDatabase, goOffline, goOnline } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { getDatabase, goOffline, goOnline, ref, onValue } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
 export const firebaseConfig = {
   apiKey: "AIzaSyBdgAFyg62l6fvpKYmn4UV6LI59NIg1hrs",
@@ -64,6 +64,15 @@ export const auth = (() => {
 export const db = getDatabase(app);
 window.db = db;
 
+// الوقت من السيرفر، مش من ساعة التلفون (عشان ما حدا يغيّر ساعته ويتلاعب بالدوام)
+let clockOffset = 0;
+try { clockOffset = Number(localStorage.getItem("tc_clock_offset")) || 0; } catch (_) {}
+onValue(ref(db, ".info/serverTimeOffset"), snap => {
+  clockOffset = Number(snap.val()) || 0;
+  try { localStorage.setItem("tc_clock_offset", String(clockOffset)); } catch (_) {}
+});
+export const serverNow = () => Date.now() + clockOffset;
+
 export async function reconnectRealtimeDb() {
   try {
     goOffline(db);
@@ -85,5 +94,10 @@ export const CURRENCIES = [
   { code: "GBP", symbol: "£", name: "British Pound (GBP)" },
   { code: "EGP", symbol: "ج.م", name: "Egyptian Pound (EGP)" },
   { code: "KWD", symbol: "د.ك", name: "Kuwaiti Dinar (KWD)" },
-  { code: "QAR", symbol: "ر.ق", name: "Qatari Riyal (QAR)" }
+  { code: "QAR", symbol: "ر.ق", name: "Qatari Riyal (QAR)" },
+  { code: "BHD", symbol: "د.ب", name: "Bahraini Dinar (BHD)" },
+  { code: "OMR", symbol: "ر.ع", name: "Omani Rial (OMR)" },
+  { code: "IQD", symbol: "د.ع", name: "Iraqi Dinar (IQD)" },
+  { code: "LBP", symbol: "ل.ل", name: "Lebanese Pound (LBP)" },
+  { code: "MAD", symbol: "د.م", name: "Moroccan Dirham (MAD)" }
 ];
