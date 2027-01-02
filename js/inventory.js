@@ -246,11 +246,11 @@ export function createInventoryModule(ctx) {
     };
 
     window.openRestockListModal = function() {
-      const lowItems = Object.entries(state.inventory || {}).map(([id, v]) => ({ id, ...v })).filter(i => Number(i.qty || 0) <= Number(i.minStock || 5));
+      const lowItems = Object.entries(state.inventory || {}).map(([id, v]) => ({ id, ...v })).filter(i => Number(i.qty || 0) <= Number(i.minStock ?? 5));
       openModal(`${ui("قائمة التوريد", "Restock List")} (${lowItems.length})`, `
         <div class="space-y-3 text-xs">
           ${lowItems.length === 0 ? `<p class="text-center text-slate-400 py-4">${ui("جميع الأصناف فوق الحد الأدنى", "All items above minimum stock")}</p>` : `
-            <div class="space-y-1.5 max-h-64 overflow-y-auto">${lowItems.map(i => `<div class="p-2.5 rounded-xl bg-amber-50 border border-amber-200 flex justify-between items-center"><span class="font-bold text-slate-900">${escapeAttr(i.name)} (${i.qty || 0})</span><span class="font-mono font-bold text-amber-800">+${Math.max(10, Number(i.minStock || 5) * 2 - Number(i.qty || 0))}</span></div>`).join("")}</div>
+            <div class="space-y-1.5 max-h-64 overflow-y-auto">${lowItems.map(i => `<div class="p-2.5 rounded-xl bg-amber-50 border border-amber-200 flex justify-between items-center"><span class="font-bold text-slate-900">${escapeAttr(i.name)} (${i.qty || 0})</span><span class="font-mono font-bold text-amber-800">+${Math.max(10, Number(i.minStock ?? 5) * 2 - Number(i.qty || 0))}</span></div>`).join("")}</div>
             <button type="button" onclick="exportRestockCSV()" class="w-full py-3 rounded-2xl bg-emerald-600 text-white font-extrabold text-sm">${ui("تنزيل قائمة التوريد CSV", "Export Restock CSV")}</button>
           `}
         </div>
@@ -258,9 +258,9 @@ export function createInventoryModule(ctx) {
     };
 
     window.exportRestockCSV = async function() {
-      const lowItems = Object.values(state.inventory || {}).filter(i => Number(i.qty || 0) <= Number(i.minStock || 5));
+      const lowItems = Object.values(state.inventory || {}).filter(i => Number(i.qty || 0) <= Number(i.minStock ?? 5));
       const headers = ["Name", "Barcode", "Current Qty", "Min Stock", "Suggested Order"];
-      const rows = lowItems.map(i => [i.name || "", i.barcode || i.sku || "", i.qty || 0, i.minStock || 5, Math.max(10, Number(i.minStock || 5) * 2 - Number(i.qty || 0))].map(escapeCsvCell).join(","));
+      const rows = lowItems.map(i => [i.name || "", i.barcode || i.sku || "", i.qty || 0, i.minStock ?? 5, Math.max(10, Number(i.minStock ?? 5) * 2 - Number(i.qty || 0))].map(escapeCsvCell).join(","));
       const csv = "\uFEFF" + [headers.map(escapeCsvCell).join(","), ...rows].join("\n");
       try {
         if (!await saveFile(new Blob([csv], { type: "text/csv;charset=utf-8;" }), `restock_${state.storeId}_${new Date().toISOString().slice(0, 10)}.csv`)) return;
@@ -283,6 +283,7 @@ export function createInventoryModule(ctx) {
             <label class="flex flex-col justify-end text-[11px] font-bold text-slate-600"><span class="mb-1">${ui("سعر التكلفة", "Cost price")}</span><input type="number" step="0.01" id="prod-cost" min="0" placeholder="0" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /></label>
             <label class="flex flex-col justify-end text-[11px] font-bold text-slate-600"><span class="mb-1">${ui("سعر البيع", "Selling price")}</span><input type="number" step="0.01" id="prod-sell" min="0" placeholder="0" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /></label>
           </div>
+          <label class="block text-[11px] font-bold text-slate-600"><span class="block mb-1">${ui("نبّهني لما توصل الكمية", "Alert me when quantity reaches")}</span><input type="number" min="0" id="prod-min" value="5" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /></label>
           <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">${t("saveBtn")}</button>
         </form>
       `);
@@ -298,7 +299,7 @@ export function createInventoryModule(ctx) {
           name: document.getElementById("prod-name").value.trim(), sku: skuOrBarcode, barcode: skuOrBarcode,
           category: document.getElementById("prod-cat").value.trim() || "General",
           qty: Number(document.getElementById("prod-qty").value || 0), cost: Number(document.getElementById("prod-cost").value || 0),
-          sellPrice: Number(document.getElementById("prod-sell").value || 0), minStock: 5, updatedAt: Date.now(),
+          sellPrice: Number(document.getElementById("prod-sell").value || 0), minStock: Math.max(0, Number(document.getElementById("prod-min").value || 0)), updatedAt: Date.now(),
           branchId: document.getElementById("prod-branch")?.value ?? (ctx.viewBranch() === "all" ? "" : ctx.viewBranch())
         }));
         closeModal(); showToast(t("savedToast"), "success");
@@ -321,6 +322,7 @@ export function createInventoryModule(ctx) {
             <label class="flex flex-col justify-end text-[11px] font-bold text-slate-600"><span class="mb-1">${ui("سعر التكلفة", "Cost price")}</span><input type="number" step="0.01" id="edit-prod-cost" required min="0" value="${item.cost || 0}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /></label>
             <label class="flex flex-col justify-end text-[11px] font-bold text-slate-600"><span class="mb-1">${ui("سعر البيع", "Selling price")}</span><input type="number" step="0.01" id="edit-prod-sell" required min="0" value="${item.sellPrice || 0}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /></label>
           </div>
+          <label class="block text-[11px] font-bold text-slate-600"><span class="block mb-1">${ui("نبّهني لما توصل الكمية", "Alert me when quantity reaches")}</span><input type="number" min="0" id="edit-prod-min" value="${item.minStock ?? 5}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /></label>
           <button type="submit" class="w-full py-3 rounded-2xl bg-indigo-600 text-white font-bold text-sm">${t("saveBtn")}</button>
         </form>
       `);
@@ -332,12 +334,12 @@ export function createInventoryModule(ctx) {
       const name = document.getElementById("edit-prod-name").value.trim();
       const skuOrBarcode = (document.getElementById("edit-prod-sku")?.value || "").trim();
       const qty = Number(document.getElementById("edit-prod-qty").value || 0);
-      const before = { ...(state.inventory?.[itemId] || {}), name };
+      const before = { ...(state.inventory?.[itemId] || {}), name, minStock: Math.max(0, Number(document.getElementById("edit-prod-min").value || 0)) };
       setLoading(true);
       try {
         await withTimeout(update(ref(db, `commercial_stores/${state.storeId}/inventory/${itemId}`), {
           name, sku: skuOrBarcode, barcode: skuOrBarcode, category: document.getElementById("edit-prod-cat").value.trim() || "General",
-          qty, cost: Number(document.getElementById("edit-prod-cost").value || 0), sellPrice: Number(document.getElementById("edit-prod-sell").value || 0), updatedAt: Date.now(),
+          qty, minStock: Math.max(0, Number(document.getElementById("edit-prod-min").value || 0)), cost: Number(document.getElementById("edit-prod-cost").value || 0), sellPrice: Number(document.getElementById("edit-prod-sell").value || 0), updatedAt: Date.now(),
           ...(document.getElementById("edit-prod-branch") ? { branchId: document.getElementById("edit-prod-branch").value } : {})
         }));
         notifyLowStock(before, qty);
