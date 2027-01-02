@@ -650,6 +650,12 @@ function shortfallOf(member, sum, meta) {
   return gap <= 600 ? 0 : Math.min(1, Number((gap / required).toFixed(4)));
 }
 
+function excusedLate(member, rec) {
+  if (!rec) return 0;
+  const time = Number(rec.minutes || 0) / (computeMemberShiftHours(member) * 60);
+  return rec.forgiven ? time : Math.min(time, Number(rec.leaveDays || 0) + Number(rec.salaryDays || 0));
+}
+
 // اللي داوم وطلع بكير بدون طلب: النقص من رصيد الإجازات، وإذا خلص من الراتب
 export function planShortLedger(member = {}, att = {}, meta = {}, lateLedger = {}, timeZone = ACTIVE_TIMEZONE, todayKey = getDateKeyFromTs(serverNow(), timeZone)) {
   meta = policyMeta(member, meta);
@@ -664,8 +670,7 @@ export function planShortLedger(member = {}, att = {}, meta = {}, lateLedger = {
     const approved = entries.some(e => !e.synthetic && e.type === "out" && typeof e.salaryDays === "number");
     let missing = 0;
     if (sum.grossWorkedSec > 0 && !approved && member.absenceSource !== "salary_only") {
-      const lateTime = lateLedger[day] ? Number(lateLedger[day].minutes || 0) / (computeMemberShiftHours(member) * 60) : 0;
-      missing = r4(Math.max(0, shortfallOf(member, sum, meta) - lateTime));
+      missing = r4(Math.max(0, shortfallOf(member, sum, meta) - excusedLate(member, lateLedger[day])));
     }
     if (have && have.missing === missing) continue;
     if (!have && !missing) continue;
@@ -799,7 +804,7 @@ function buildPayrollDaysBreakdownRaw(member, att = {}, startStr, endStr, overti
 
   const latePlan = planLateLedger(member, att, options.storeMeta || {}, tz), lateLedger = latePlan.ledger;
   const absencePlan = planAbsenceLedger({ ...member, leaveConfig: latePlan.leaveConfig }, att, options.storeMeta || {}, tz), absence = absencePlan.records;
-  const short = planShortLedger({ ...member, leaveConfig: absencePlan.leaveConfig }, att, options.storeMeta || {}, lateLedger, tz).records;
+  const shortPlan = planShortLedger({ ...member, leaveConfig: absencePlan.leaveConfig }, att, options.storeMeta || {}, lateLedger, tz), short = shortPlan.records;
   // قبل التعيين: مش غياب (ما إله راتب عنهم). وبعد التعيين وقبل ما ينضاف عالتطبيق: ما بينخصم إشي
   const createdKey = member.createdAt ? getDateKeyFromTs(member.createdAt, tz) : "";
   const firstTs = Math.min(...Object.values(att.entries || {}).map(e => Number(e.ts) || Infinity));
@@ -896,8 +901,8 @@ function buildPayrollDaysBreakdownRaw(member, att = {}, startStr, endStr, overti
         let salaryShort;
         if (approved) salaryShort = approved.salaryDays;
         else {
-          const lateRec = lateLedger[dk], lateTime = lateRec ? Number(lateRec.minutes || 0) / (computeMemberShiftHours(member) * 60) : 0;
-          const missing = Math.max(0, shortfallOf(member, sum, options.storeMeta) - lateTime);
+          // يوم اليوم لسا ما خلص، فما بنحسب عليه نقص
+          const missing = dk >= todayKey ? 0 : Math.max(0, shortfallOf(member, sum, options.storeMeta) - excusedLate(member, lateLedger[dk]));
           shortLeaveDays = Math.min(missing, Number(short[dk]?.leaveDays || 0));
           salaryShort = missing - shortLeaveDays;
         }
@@ -936,6 +941,9 @@ function buildPayrollDaysBreakdownRaw(member, att = {}, startStr, endStr, overti
     });
     cur.setUTCDate(cur.getUTCDate() + 1);
   }
+  // الرصيد بعد كل الخصومات (حتى قبل ما تنحفظ من حساب المالك)
+  days.leaveConfig = shortPlan.leaveConfig;
+  days.todayKey = todayKey;
   return days;
 }
 
@@ -1011,7 +1019,7 @@ function calcMemberPayrollForRangeRaw(member, att = {}, startMs, endMs, overtime
 
   const leaveCfg = member?.leaveConfig || {};
   const annualAllowance = Math.max(0, Number(leaveCfg.annualAllowance || 0));
-  const annualUsed = Math.max(0, Number(leaveCfg.annualUsed || 0));
+  const annualUsed = Math.max(0, Number((daysBreakdown.leaveConfig || leaveCfg).annualUsed || 0));
   const annualRemaining = policyMeta(member, options.storeMeta).leaveOverdraft ? annualAllowance + Number(leaveCfg.yearlyCarriedOver || 0) - annualUsed : Math.max(0, annualAllowance - annualUsed);
   const chargeableAbsentDays = totalDeductibleDays;
 
@@ -1044,17 +1052,20 @@ function calcMemberPayrollForRangeRaw(member, att = {}, startMs, endMs, overtime
   if (payType === "hourly") {
     basePay = regularHours * payRate;
     overtimePay = overtimeHours * payRate * overtimeMult;
-  } else if (workedHours > 0 || breakdownLeaveDays > 0 || absentLeaveDays > 0) {
+  } else {
     const dailyRate = payRate / monthRefDays;
     const periodBase = isWeeklyFixedDiv4
       ? (payRate / 4)
       : (payRate * (stats.totalDays >= 28 ? 1 : Math.min(1, stats.totalDays / monthRefDays)));
     earlyLeaveDeduction = earlyLeaveDeductDays * dailyRate;
     // إذا ولا يوم ناقص بياخد راتبه كامل (حتى بشباط أو شهر 31)، وإلا على عدد الأيام المدفوعة
-    const full = daysBreakdown.every(d => d.paidUnit > 0.9999);
-    const unit = isWeeklyFixedDiv4 ? periodBase / 7 : dailyRate, missingDays = Math.max(0, daysBreakdown.length - paidDays);
+    // الأيام اللي لسا ما إجت محسوبة كاملة: الراتب بيبدأ كامل وبينقص مع كل غياب
+    const coming = d => d.dateKey >= daysBreakdown.todayKey && d.status !== "present" && d.status !== "not_hired";
+    const expected = daysBreakdown.reduce((n, d) => n + (coming(d) ? 1 : d.paidUnit), 0);
+    const full = expected >= daysBreakdown.length - 0.0001;
+    const unit = isWeeklyFixedDiv4 ? periodBase / 7 : dailyRate, missingDays = Math.max(0, daysBreakdown.length - expected);
     // داوم أغلب الفترة: كل يوم ناقص بينخصم. داوم الأقل: بياخد على الأيام اللي داومها
-    basePay = full ? periodBase : Math.max(0, Math.min(periodBase, missingDays <= paidDays ? periodBase - missingDays * unit : paidDays * unit));
+    basePay = full ? periodBase : Math.max(0, Math.min(periodBase, missingDays <= expected ? periodBase - missingDays * unit : expected * unit));
     unpaidDeduction = periodBase - basePay;
 
     // أجر الساعة الإضافية من أجر اليوم دايماً، مش من الأساسي مقسوم على أيام الحضور
@@ -1072,6 +1083,8 @@ function calcMemberPayrollForRangeRaw(member, att = {}, startMs, endMs, overtime
     notHiredDays,
     paidDays,
     shortLeaveDays,
+    dayValue: isWeeklyFixedDiv4 ? payRate / 4 / 7 : payRate / monthRefDays,
+    balance: leaveInfoOf({ ...member, leaveConfig: daysBreakdown.leaveConfig }, options.storeMeta || {}),
     days: daysBreakdown,
     unpaidLeaveDays,
     absentLeaveDays,
@@ -1434,40 +1447,57 @@ export function createAttendanceModule(ctx) {
     const calc = calcMemberPayrollForRange(member, state.attendance?.[uid] || {}, getDayStartEndMs(period.start, storeTz).start, getDayStartEndMs(period.end, storeTz).end, 1.5, { storeMeta: state.meta || {} });
     const hourly = calc.payType === "hourly", rate = Number(member.payRate || 0), num = v => Number(Number(v || 0).toFixed(2));
     const deduct = days => hourly ? 0 : Number(days || 0) * rate / 30;
-    const balance = getLeaveInfo(member, state.meta || {});
+    const balance = calc.balance;
     const row = (label, value, tone = "text-slate-900") => `<div class="flex justify-between gap-2 py-1.5 border-b border-slate-100"><span class="text-slate-500">${label}</span><b class="${tone}">${value}</b></div>`;
     const minus = days => !num(days) ? "0" : `${num(days)} ${L("يوم", "d")}${hourly ? "" : ` • ${money(deduct(days), "−")}`}`;
-    const names = { absent_balance: L("غياب من الرصيد", "Absent (from leave)"), present: L("دوام", "Worked"), absent_unpaid: L("غياب", "Absent"), leave_covered: L("إجازة", "Leave"), off: L("عطلة", "Day off"), off_unpaid: L("عطلة غير مدفوعة", "Unpaid day off"), not_hired: L("قبل التعيين", "Before hire date"), untracked: L("قبل التطبيق", "Before the app"), held: L("بانتظار موافقة المدير", "Waiting approval") };
-    const dayRows = calc.days.filter(d => d.status !== "upcoming" && d.dateKey <= getDateKeyFromTs(serverNow(), storeTz)).reverse().map(d => {
+    const unexcused = L("غياب بدون إذن", "Unexcused absence");
+    const names = { absent_balance: unexcused, present: L("دوام", "Worked"), absent_unpaid: unexcused, leave_covered: L("إجازة", "Leave"), off: L("عطلة", "Day off"), off_unpaid: L("عطلة غير مدفوعة", "Unpaid day off"), not_hired: L("قبل التعيين", "Before hire date"), untracked: L("قبل التطبيق", "Before the app"), held: L("بانتظار موافقة المدير", "Waiting approval") };
+    const red = ["absent_balance", "absent_unpaid", "leave_covered", "off", "off_unpaid", "not_hired", "untracked"];
+    const leaveName = balance.mode === "annual" ? L("العطلة السنوية", "annual leave") : L("العطلة الشهرية", "monthly leave");
+    const todayKey = getDateKeyFromTs(serverNow(), storeTz);
+    const dayRows = calc.days.filter(d => d.status !== "upcoming" && d.dateKey <= todayKey).reverse().map(d => {
+      const early = approvedLeaves().find(r => r.uid === uid && r.type === "early_leave" && r.status === "approved" && (r.exitDate || r.fromDate) === d.dateKey);
+      // قديش انخصم من الرصيد وقديش من الراتب لهاليوم
+      const past = d.dateKey < todayKey;
+      const fromLeave = Number(d.absentLeaveDays || 0) + Number(d.shortLeaveDays || 0) + Number(d.lateLeaveDays || 0) + Number(early?.deductedDays || 0);
+      const fromSalary = hourly ? 0 : Number(d.earlyLeaveDeductDays || 0) + Number(d.lateDeductDays || 0) + Number(d.leaveSalaryDays || 0)
+        + (d.status === "absent_unpaid" ? 1 - Number(d.absentLeaveDays || 0) : 0) + (past && ["off_unpaid", "not_hired", "untracked"].includes(d.status) ? 1 : 0);
+      const taken = [
+        num(fromLeave) > 0 ? L(`انخصم من ${leaveName}: ${num(fromLeave)} يوم`, `From ${leaveName}: ${num(fromLeave)} d`) : "",
+        num(fromSalary) > 0 ? `${L("انخصم من الراتب:", "From salary:")} ${money(fromSalary * calc.dayValue)}` : ""
+      ].filter(Boolean);
       const notes = [
         d.status === "present" ? `${num(d.workedHours)} ${L("ساعة", "h")}` : "",
-        d.lateDeductDays > 0 || d.lateLeaveDays > 0 ? `${L("تأخير", "Late")} ${d.lateMin} ${L("دقيقة", "min")}` : "",
-        d.earlyLeaveDeductDays > 0 ? `${L("ناقص", "Short")} ${num(d.earlyLeaveDeductDays)} ${L("يوم", "d")}` : "",
-        d.leaveSalaryDays > 0 ? L("من الراتب", "unpaid") : ""
+        d.lateMin > 0 ? `${L("تأخير", "Late")} ${d.lateMin} ${L("دقيقة", "min")}` : "",
+        early ? L("مغادرة بإذن", "Approved early leave") : ""
       ].filter(Boolean).join(" • ");
-      return `<div class="flex justify-between gap-2 py-1.5 border-b border-slate-100"><span class="font-mono text-slate-500" dir="ltr">${d.dateKey}</span><span class="text-end"><b class="${d.status === "absent_unpaid" ? "text-rose-600" : "text-slate-800"}">${names[d.status] || d.status}</b>${notes ? `<span class="block text-[10px] text-slate-500">${notes}</span>` : ""}</span></div>`;
+      return `<div class="flex justify-between gap-2 py-1.5 border-b border-slate-100"><span class="font-mono text-slate-500" dir="ltr">${d.dateKey}</span><span class="text-end"><b class="${red.includes(d.status) ? "text-rose-600" : "text-slate-800"}">${names[d.status] || d.status}</b>${notes ? `<span class="block text-[10px] text-slate-500">${notes}</span>` : ""}${taken.map(x => `<span class="block text-[10px] font-bold text-rose-600">${x}</span>`).join("")}</span></div>`;
     }).join("");
     const card = body => `<div class="bg-white rounded-3xl p-4 border border-slate-100 shadow-sm text-xs">${body}</div>`;
     return `<div class="space-y-3">
-      <div class="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-100">${[[0, L("الفترة الحالية", "This period")], [1, L("الفترة الماضية", "Last period")]].map(([v, text]) => `<button type="button" onclick="setSalaryPeriod(${v})" class="py-2 rounded-xl text-xs font-extrabold ${back === v ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"}">${text}</button>`).join("")}</div>
+      <div id="salary-strip" onscroll="window.__salaryScroll=this.scrollLeft" class="flex gap-1.5 p-1 rounded-2xl bg-slate-100 overflow-x-auto no-scrollbar">${Array.from({ length: 12 }, (_, v) => {
+        const p = payPeriod(v), day = new Date(`${p.end}T12:00:00Z`);
+        const text = state.meta?.payrollSchedule?.cycle === "weekly" ? `${p.start.slice(5)} → ${p.end.slice(5)}`
+          : new Intl.DateTimeFormat(ar ? "ar-JO-u-nu-latn" : "en-GB", { month: "long", year: "numeric", timeZone: "UTC" }).format(day);
+        return `<button type="button" onclick="setSalaryPeriod(${v})" class="shrink-0 px-3 py-2 rounded-xl text-xs font-extrabold ${back === v ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"}">${text}</button>`;
+      }).join("")}</div>
       ${!rate ? card(`<p class="font-bold text-amber-800">${L("المدير لسا ما حدد راتبك.", "Your pay rate is not set yet.")}</p>`) : `
-      <div class="bg-slate-900 text-white rounded-3xl p-4"><p class="text-[11px] text-slate-300" dir="ltr">${period.start} → ${period.end}</p><p class="text-2xl font-extrabold mt-1">${money(calc.totalPay)}</p><p class="text-[11px] text-slate-300 mt-1">${back ? L("راتب الفترة", "Pay for the period") : L("لحد اليوم، حسب أيام الدوام", "So far, based on days worked")}</p></div>
+      <div class="bg-slate-900 text-white rounded-3xl p-4"><p class="text-[11px] text-slate-300" dir="ltr">${period.start} → ${period.end}</p><p class="text-2xl font-extrabold mt-1">${money(calc.totalPay)}</p><p class="text-[11px] text-slate-300 mt-1">${back ? L("راتب الفترة", "Pay for the period") : L("بيبدأ من الراتب الكامل، بينقص بالغياب وبيزيد بالإضافي", "Starts at full salary; absences lower it, overtime raises it")}</p></div>
       ${card(
         row(hourly ? L("أجر الساعة", "Hourly rate") : L("الراتب الشهري", "Monthly salary"), money(rate)) +
-        row(L("الأساسي المستحق", "Base earned"), money(calc.basePay)) +
-        (hourly ? "" : row(L("أيام مدفوعة", "Paid days"), calc.paidDays)) +
+        (hourly ? row(L("الأساسي", "Base"), money(calc.basePay)) : row(L("انخصم من الراتب", "Deducted from salary"), money(calc.deductionAmount, Number(calc.deductionAmount) > 0 ? "−" : ""), "text-rose-600")) +
         row(L("ساعات إضافية", "Overtime hours"), `${calc.overtimeHours} • ${money(calc.overtimePay, "+")}`, "text-emerald-700") +
         row(L("أيام الدوام", "Days worked"), calc.attendedDays) +
         row(L("ساعات العمل", "Hours worked"), calc.workedHours) +
-        row(L("غياب من الراتب", "Absence (from salary)"), minus(calc.absentDays), "text-rose-600") +
-        (calc.absentLeaveDays > 0 ? row(L("غياب من رصيد الإجازات", "Absence (from leave)"), `${num(calc.absentLeaveDays)} ${L("يوم", "d")}`) : "") +
+        row(L("غياب بدون إذن (من الراتب)", "Unexcused absence (from salary)"), minus(calc.absentDays), "text-rose-600") +
+        (calc.absentLeaveDays > 0 ? row(L("غياب بدون إذن (من رصيد الإجازات)", "Unexcused absence (from leave)"), `${num(calc.absentLeaveDays)} ${L("يوم", "d")}`, "text-rose-600") : "") +
         (calc.notHiredDays > 0 ? row(L("أيام قبل التعيين", "Days before hire date"), minus(calc.notHiredDays), "text-rose-600") : "") +
       row(L("ساعات ناقصة (من الراتب)", "Missing hours (from salary)"), minus(calc.earlyLeaveDeductDays), "text-rose-600") +
-        (calc.shortLeaveDays > 0 ? row(L("ساعات ناقصة من رصيد الإجازات", "Missing hours (from leave)"), `${num(calc.shortLeaveDays)} ${L("يوم", "d")}`) : "") +
+        (calc.shortLeaveDays > 0 ? row(L("ساعات ناقصة من رصيد الإجازات", "Missing hours (from leave)"), `${num(calc.shortLeaveDays)} ${L("يوم", "d")}`, "text-rose-600") : "") +
         row(L("تأخير (من الراتب)", "Lateness (from salary)"), minus(calc.lateDeductDays), "text-rose-600") +
         row(L("إجازة فوق الرصيد", "Leave over balance"), minus(calc.unpaidLeaveDays), "text-rose-600") +
-        row(L("أيام إجازة مقبولة", "Approved leave days"), calc.leaveDays) +
-        row(L("أيام العطلة", "Days off"), calc.days.filter(d => d.status === "off" && d.dateKey <= getDateKeyFromTs(serverNow(), storeTz)).length) +
+        row(L("أيام إجازة مقبولة", "Approved leave days"), calc.leaveDays, "text-rose-600") +
+        row(L("أيام العطلة", "Days off"), calc.days.filter(d => d.status === "off" && d.dateKey <= getDateKeyFromTs(serverNow(), storeTz)).length, "text-rose-600") +
         row(L("رصيد الإجازات المتبقي", "Leave balance left"), `${balance.remaining} / ${balance.allowance}`))}
       ${card(`<p class="font-extrabold text-slate-900 mb-1">${L("تفاصيل الأيام", "Daily details")}</p>${dayRows || `<p class="text-slate-500 py-2">${L("ما في أيام لسا", "No days yet")}</p>`}`)}`}
     </div>`;
@@ -1539,7 +1569,7 @@ export function createAttendanceModule(ctx) {
   }
 
   function registerWindowHandlers() {
-    window.setSalaryPeriod = back => { state.salaryBack = back; renderApp(); };
+    window.setSalaryPeriod = back => { state.salaryBack = back; renderApp(); const el = document.getElementById("salary-strip"); if (el) el.scrollLeft = window.__salaryScroll || 0; };
     // المغادرة المبكرة المقبولة: نسجّل الخروج بوقت المغادرة المطلوب.
     // المدير بيقدر يسجّلها بأي وقت، والموظف خلال ربع ساعة من وقتها (قواعد القاعدة).
     // طلبات انقبلت بالنسخة القديمة خصمت من السنوي حتى لو خالص: نعيد توزيعها مرة وحدة
@@ -2252,7 +2282,6 @@ export function createAttendanceModule(ctx) {
         <div class="flex justify-between text-[11px] text-slate-600"><span>${ar ? "رصيد الإجازات (ممنوح / مستخدم / متبقي)" : "Leave (allow/used/rem)"}</span><b>${calc.annualAllowance} / ${calc.annualUsed.toFixed(2)} / ${calc.annualRemaining.toFixed(2)}</b></div>
         <div class="flex justify-between"><span>${ar ? "أيام الحضور / العطلة" : "Present / Off"}</span><b>${calc.attendedDays} / ${calc.offDaysCount}</b></div>
         <div class="flex justify-between"><span>${ar ? "إجازة / غياب مخصوم" : "Leave / Absent"}</span><b>${calc.leaveDays} / ${calc.absentDays}</b></div>
-        ${calc.payType === "fixed" ? `<div class="flex justify-between font-bold"><span>${ar ? "أيام مدفوعة (حسب الدوام)" : "Paid days (by attendance)"}</span><b>${calc.paidDays}</b></div>` : ""}
         ${calc.notHiredDays > 0 ? `<div class="flex justify-between text-slate-600 font-bold"><span>${ar ? "أيام قبل التعيين (غير مدفوعة)" : "Days before hire date (unpaid)"}</span><b>${calc.notHiredDays}</b></div>` : ""}
       ${calc.lateLeaveDays > 0 ? `<div class="flex justify-between text-amber-700 font-bold"><span>${ar ? "تأخير من رصيد الإجازات" : "Lateness from leave balance"}</span><b>${Number(calc.lateLeaveDays.toFixed(2))} ${ar ? "يوم" : "d"}</b></div>` : ""}
         ${calc.lateDeductDays > 0 ? `<div class="flex justify-between text-rose-700 font-bold"><span>${ar ? `تأخير (${calc.lateMinutes} دقيقة)` : `Late (${calc.lateMinutes} min)`}</span><b>-${formatMoney(Number(calc.lateDeduction))}</b></div>` : ""}
