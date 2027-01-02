@@ -1,6 +1,7 @@
-import { createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged, deleteUser, updateEmail, updatePassword, EmailAuthProvider, reauthenticateWithCredential } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { ref, set, get, push, update, remove, off, query, orderByChild, equalTo } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { createUserWithEmailAndPassword, signInWithEmailAndPassword, sendPasswordResetEmail, signOut, onAuthStateChanged, deleteUser, updateEmail, updatePassword, EmailAuthProvider, reauthenticateWithCredential } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { ref, set, get, push, update, remove, off, query, orderByChild, equalTo, limitToLast } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { onValue, resetNet } from "./net.js";
+import { clean, cleanSnap } from "./safe.js";
 import { auth, db, secondaryAuth, BILLING_CONFIG, CURRENCIES, planForLimit, isExpired } from "./firebase.js";
 import { createT, createFormatMoney } from "./i18n.js";
 import { pushSupported, pushEnabled, enablePush, disablePush, syncPush } from "./push.js";
@@ -39,7 +40,7 @@ function saveFullCache() {
 
 function loadFullCache() {
   try {
-    const cached = JSON.parse(localStorage.getItem(SESSION_CACHE_KEY) || "null");
+    const cached = clean(JSON.parse(localStorage.getItem(SESSION_CACHE_KEY) || "null"));
     if (!cached || cached.storeId !== state.storeId || !cached.profile) return false;
     state.profile = cached.profile;
     state.meta = cached.meta || state.meta;
@@ -60,6 +61,14 @@ const STORE_TIMEZONES = [
   { id: "Asia/Amman", labelAr: "عمان / الأردن (UTC+3)", labelEn: "Amman / Jordan (Asia/Amman)" },
   { id: "Asia/Riyadh", labelAr: "الرياض / السعودية (UTC+3)", labelEn: "Riyadh / Saudi Arabia (Asia/Riyadh)" },
   { id: "Asia/Dubai", labelAr: "دبي / الإمارات (UTC+4)", labelEn: "Dubai / UAE (Asia/Dubai)" },
+  { id: "Asia/Kuwait", labelAr: "الكويت (UTC+3)", labelEn: "Kuwait (Asia/Kuwait)" },
+  { id: "Asia/Qatar", labelAr: "الدوحة / قطر (UTC+3)", labelEn: "Doha / Qatar (Asia/Qatar)" },
+  { id: "Asia/Bahrain", labelAr: "البحرين (UTC+3)", labelEn: "Bahrain (Asia/Bahrain)" },
+  { id: "Asia/Muscat", labelAr: "مسقط / عُمان (UTC+4)", labelEn: "Muscat / Oman (Asia/Muscat)" },
+  { id: "Asia/Baghdad", labelAr: "بغداد / العراق (UTC+3)", labelEn: "Baghdad / Iraq (Asia/Baghdad)" },
+  { id: "Asia/Beirut", labelAr: "بيروت / لبنان", labelEn: "Beirut / Lebanon (Asia/Beirut)" },
+  { id: "Asia/Damascus", labelAr: "دمشق / سوريا", labelEn: "Damascus / Syria (Asia/Damascus)" },
+  { id: "Africa/Casablanca", labelAr: "الدار البيضاء / المغرب", labelEn: "Casablanca / Morocco (Africa/Casablanca)" },
   { id: "Asia/Jerusalem", labelAr: "القدس (Asia/Jerusalem)", labelEn: "Jerusalem (Asia/Jerusalem)" },
   { id: "Africa/Cairo", labelAr: "القاهرة / مصر (Africa/Cairo)", labelEn: "Cairo / Egypt (Africa/Cairo)" },
   { id: "Europe/Istanbul", labelAr: "إسطنبول / تركيا (Europe/Istanbul)", labelEn: "Istanbul / Turkey (Europe/Istanbul)" },
@@ -69,7 +78,7 @@ const STORE_TIMEZONES = [
 ];
 
 const state = {
-  lang: localStorage.getItem("almudeer_lang") || "ar", user: null, storeId: localStorage.getItem("almudeer_store_id") || "",
+  lang: ["ar", "en"].includes(localStorage.getItem("almudeer_lang") || "ar") ? localStorage.getItem("almudeer_lang") || "ar" : "en", user: null, storeId: localStorage.getItem("almudeer_store_id") || "",
   profile: null, meta: null, branches: {}, inventory: {}, logs: {}, auditLogs: {}, members: {}, attendance: {}, tasks: {}, leaveRequests: {},
   activeTab: "overview", selectedBranchFilter: localStorage.getItem(BRANCH_FILTER_STORAGE_KEY) ?? "all",
   billingCycle: "monthly",
@@ -190,7 +199,7 @@ function syncLeaveSectionUI() {
 }
 
 // رقم الإصدار الظاهر للمستخدم (نفس رقم الكاش بملف sw.js)
-const APP_VERSION = "1.74";
+const APP_VERSION = "1.76";
 const versionLabel = document.getElementById("app-version");
 if (versionLabel) versionLabel.textContent = `v${APP_VERSION}`;
 
@@ -200,6 +209,12 @@ function getTimezoneOptionsHtml(selectedTz = DEFAULT_STORE_TIMEZONE) {
   const customOpt = hasCustom ? `<option value="${escapeSupportHtml(active)}" selected>${escapeSupportHtml(active)}</option>` : "";
   return customOpt + STORE_TIMEZONES.map(tzItem => `<option value="${tzItem.id}" ${active === tzItem.id ? "selected" : ""}>${escapeSupportHtml(ui(tzItem.labelAr, tzItem.labelEn))}</option>`).join("");
 }
+
+// المتجر الجديد بياخد توقيت تلفون صاحبه إذا كان بالقائمة
+const deviceTimeZone = () => {
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return STORE_TIMEZONES.some(x => x.id === tz) ? tz : DEFAULT_STORE_TIMEZONE;
+};
 
 window.openMyInfoModal = function() {
   const canEditStore = isStoreOwner() && can("canManageSettings"), curr = state.meta?.currency || "JOD", storeTz = getStoreTimeZone(state.meta), displayEmail = auth.currentUser?.email || state.profile?.email || "";
@@ -272,7 +287,7 @@ window.handleCreateStore = async function(e) {
     newUser = cred.user;
     // المتجر وصاحبه بينحفظوا مرة وحدة، لأن قواعد قاعدة البيانات بترفض الحفظ على خطوتين
     const owner = { uid, name: ownerName, jobTitle: t("ownerRole"), email: cred.user.email, role: "owner", branchId: "", status: "active", canAccessInventory: true, permissions: buildPermissionsPreset("full_manager", true), shiftStart: "09:00", shiftEnd: "17:00", graceMinutes: 10, createdAt: now };
-    const meta = { storeId, storeName, currency, timezone: DEFAULT_STORE_TIMEZONE, ownerUid: uid, plan: "trial", staffLimit: 5, branchLimit: 1, billingStatus: "trialing", trialEndsAt: now + 14 * 86400000, weeklyOffDays: [5], createdAt: now, termsAcceptedAt: now };
+    const meta = { storeId, storeName, currency, timezone: deviceTimeZone(), ownerUid: uid, plan: "trial", staffLimit: 5, branchLimit: 1, billingStatus: "trialing", trialEndsAt: now + 14 * 86400000, weeklyOffDays: [5], createdAt: now, termsAcceptedAt: now };
     await withTimeout(set(ref(db, `commercial_stores/${storeId}`), { meta, members: { [uid]: owner } }), 35000);
     newUser = null;
     localStorage.setItem("almudeer_store_id", storeId); state.storeId = storeId; state.user = cred.user; await bootWorkspace(uid, storeId);
@@ -281,6 +296,16 @@ window.handleCreateStore = async function(e) {
     if (newUser) await deleteUser(newUser).catch(() => {});
     showToast(err?.code === "auth/email-already-in-use" ? ui("هذا الإيميل مسجل من قبل. جرّب تسجيل الدخول أو استخدم إيميل ثاني", "This email is already registered. Sign in or use another email") : formatErr(err), "error");
   } finally { setLoading(false); }
+};
+window.handleForgotPassword = async function() {
+  const email = document.getElementById("login-email").value.trim();
+  if (!email) return showToast(ui("اكتب بريدك الإلكتروني فوق، بعدين اكبس «نسيت كلمة السر»", "Type your email above, then tap “Forgot password”"), "error");
+  setLoading(true, ui("جاري الإرسال...", "Sending..."));
+  try {
+    auth.languageCode = isArLang() ? "ar" : "en";
+    await withTimeout(sendPasswordResetEmail(auth, email));
+    showToast(ui("إذا الإيميل مسجل، رح يوصلك رابط تغيير كلمة السر. شيّك على Spam كمان", "If this email is registered, a reset link is on its way. Check spam too"), "success");
+  } catch (err) { showToast(formatErr(err), "error"); } finally { setLoading(false); }
 };
 window.handleLogin = async function(e) {
   e.preventDefault(); const storeId = document.getElementById("login-store-id").value.trim().toUpperCase(); setLoading(true, ui("جاري التحقق من الحساب...", "Signing in..."));
@@ -329,9 +354,9 @@ async function fetchStoreBootstrapSnaps(uid, storeId) {
   })();
 
   try {
-    return await Promise.any([workerPromise, sdkPromise]);
+    return (await Promise.any([workerPromise, sdkPromise])).map(cleanSnap);
   } catch (_) {
-    return await sdkPromise;
+    return (await sdkPromise).map(cleanSnap);
   }
 }
 
@@ -354,7 +379,7 @@ async function bootWorkspace(uid, storeId) {
   state.listeners.push(branchesRef);
 
   const fullRenderPaths = ["inventory"]; if (can("canViewLogs")) fullRenderPaths.push("logs", "auditLogs");
-  fullRenderPaths.forEach(p => { const r = ref(db, `commercial_stores/${storeId}/${p}`); onValue(r, snap => { if (p === "inventory") { state.allInventory = snap.val() || {}; applyBranchScope(); } else state[p] = snap.val() || {}; saveFullCache(); renderFromData(); }); state.listeners.push(r); });
+  fullRenderPaths.forEach(p => { const node = ref(db, `commercial_stores/${storeId}/${p}`), r = p === "inventory" ? node : query(node, limitToLast(200)); onValue(r, snap => { if (p === "inventory") { state.allInventory = snap.val() || {}; applyBranchScope(); } else state[p] = snap.val() || {}; saveFullCache(); renderFromData(); }); state.listeners.push(r); });
 
   const taskRef = ref(db, `commercial_stores/${storeId}/tasks`);
   onValue(taskRef, snap => { state.allTasks = snap.val() || {}; applyBranchScope(); saveFullCache(); const host = document.getElementById("tasks-host"); if (!host) renderFromData(); else { host.innerHTML = tasksLeaveMod.renderTasksSection(hasManagerAccess()); lucide.createIcons(); } });
@@ -461,7 +486,7 @@ let lastTab = null, goingBack = false;
 
 function renderOwnerOverview() {
   const storeTz = setStoreTimeZone(state.meta?.timezone || DEFAULT_STORE_TIMEZONE);
-  const items = Object.values(state.inventory), totalValue = items.reduce((s, i) => s + (Number(i.qty || 0) * Number(i.cost || 0)), 0), lowStockItems = items.filter(i => Number(i.qty || 0) <= Number(i.minStock || 5));
+  const items = Object.values(state.inventory), totalValue = items.reduce((s, i) => s + (Number(i.qty || 0) * Number(i.cost || 0)), 0), lowStockItems = items.filter(i => Number(i.qty || 0) <= Number(i.minStock ?? 5));
   // نفس الطلبات اللي بتظهر بصفحة الطلبات
   const pendingLeaves = Object.values(state.leaveRequests || {}).filter(r => r.status === "pending" && r.uid !== state.profile?.uid && (isStoreOwner() || getScopedMembers().some(m => m.uid === r.uid))).length;
   const membersList = getScopedMembers().filter(m => m.status !== "deleted"), activeStaffCount = membersList.filter(m => state.attendance?.[m.uid]?.status === "working").length, pendingTasksCount = Object.values(state.tasks).filter(tk => !tk.done).length, todayKey = getDateKeyFromTs(Date.now(), storeTz);
@@ -525,7 +550,7 @@ function renderSettingsSection(canManageCfg) {
     ]));
   }
   groups.push(settingsGroup(ui("الحساب", "Account"), [
-    settingsRow("bell", ui("الإشعارات على هذا الجهاز", "Notifications on this device"), pushEnabled() ? ui("مفعّلة", "On") : ui("متوقفة", "Off"), "togglePushNotifications()"),
+    ...(window.Capacitor?.isNativePlatform?.() ? [] : [settingsRow("bell", ui("الإشعارات على هذا الجهاز", "Notifications on this device"), pushEnabled() ? ui("مفعّلة", "On") : ui("متوقفة", "Off"), "togglePushNotifications()")]),
     settingsRow("user", t("myInfo"), ui("الاسم، البريد، كلمة السر", "Name, email, password"), "openMyInfoModal()"),
     ...(!ownerStore && hasManagerAccess() ? [settingsRow("wallet", ui("راتبي", "My pay"), "", "switchTab('salary')")] : []),
     ...(ownerStore ? [settingsRow("credit-card", ui("الاشتراك", "Subscription"), "", "switchTab('subscriptions')")] : []),
@@ -548,7 +573,7 @@ window.togglePushNotifications = async () => {
 };
 // ما بنعلّق الخروج إذا ما في إنترنت
 const stopPushHere = () => Promise.race([disablePush().catch(() => {}), new Promise(r => setTimeout(r, 2500))]);
-window.confirmDeleteAccount = () => { if (!isStoreOwner()) return; openModal(t("deleteAccount"), `<form onsubmit="executeDeleteAccount(event)" class="space-y-3 text-xs"><p class="p-3 rounded-2xl bg-rose-50 text-rose-700 font-bold leading-relaxed">${ui("سيتم حذف حسابك والمتجر وكل بياناته نهائياً، وما في تراجع.", "Your account, the store and all its data are permanently deleted.")}</p>${state.meta?.billingSource === "apple" && state.meta.autoRenew ? `<p class="p-3 rounded-2xl bg-amber-50 text-amber-900 font-bold leading-relaxed">${ui("حذف الحساب ما بيلغي اشتراك App Store. ألغيه من: الإعدادات ← اسمك ← الاشتراكات.", "Deleting your account does not cancel your App Store subscription. Cancel it in Settings → your name → Subscriptions.")}</p>` : ""}<input type="password" id="delete-owner-pass" required autocomplete="current-password" placeholder="${ui("كلمة السر للتأكيد", "Password to confirm")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><button type="submit" class="w-full py-3 rounded-2xl bg-rose-600 text-white font-bold text-sm">${t("deleteAccount")}</button></form>`); };
+window.confirmDeleteAccount = () => { if (!isStoreOwner()) return; openModal(t("deleteAccount"), `<form onsubmit="executeDeleteAccount(event)" class="space-y-3 text-xs"><p class="p-3 rounded-2xl bg-rose-50 text-rose-700 font-bold leading-relaxed">${ui("سيتم حذف حسابك والمتجر وكل بياناته نهائياً، وما في تراجع.", "Your account, the store and all its data are permanently deleted.")}</p>${state.meta?.billingSource === "apple" && state.meta.autoRenew ? `<p class="p-3 rounded-2xl bg-amber-50 text-amber-900 font-bold leading-relaxed">${ui("حذف الحساب ما بيلغي اشتراك App Store. ألغيه من: الإعدادات ← اسمك ← الاشتراكات.", "Deleting your account does not cancel your App Store subscription. Cancel it in Settings → your name → Subscriptions.")}</p>` : ""}${state.meta?.billingSource === "google" && state.meta.autoRenew ? `<p class="p-3 rounded-2xl bg-amber-50 text-amber-900 font-bold leading-relaxed">${ui("حذف الحساب ما بيلغي اشتراك Google Play. ألغيه من: متجر Google Play ← صورتك ← الدفعات والاشتراكات ← الاشتراكات.", "Deleting your account does not cancel your Google Play subscription. Cancel it in Google Play → your profile → Payments & subscriptions → Subscriptions.")}</p>` : ""}<input type="password" id="delete-owner-pass" required autocomplete="current-password" placeholder="${ui("كلمة السر للتأكيد", "Password to confirm")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><button type="submit" class="w-full py-3 rounded-2xl bg-rose-600 text-white font-bold text-sm">${t("deleteAccount")}</button></form>`); };
 // حذف حساب الموظف: بينحذف الدخول والإيميل والصلاحيات، وسجلات الشغل بتضل عند المتجر
 window.openDeleteMyAccount = () => { if (isStoreOwner()) return; openModal(ui("حذف حسابي", "Delete my account"), `<form onsubmit="deleteMyAccount(event)" class="space-y-3 text-xs"><div class="p-3 rounded-2xl bg-rose-50 text-rose-700 font-bold leading-relaxed space-y-1"><p>${ui("• بينحذف دخولك وإيميلك نهائياً، وما في تراجع.", "• Your login and email are deleted permanently.")}</p><p>${ui("• اسمك وسجلات دوامك وراتبك بتضل عند صاحب المتجر كسجلات عمل.", "• Your name, attendance and pay records stay with the store owner as work records.")}</p></div><input type="password" id="delete-my-pass" required autocomplete="current-password" placeholder="${ui("كلمة السر للتأكيد", "Password to confirm")}" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm" /><button type="submit" class="w-full py-3 rounded-2xl bg-rose-600 text-white font-bold text-sm">${ui("احذف حسابي", "Delete my account")}</button></form>`); };
 window.deleteMyAccount = async e => {
