@@ -199,7 +199,7 @@ function syncLeaveSectionUI() {
 }
 
 // رقم الإصدار الظاهر للمستخدم (نفس رقم الكاش بملف sw.js)
-const APP_VERSION = "1.79";
+const APP_VERSION = "1.80";
 const versionLabel = document.getElementById("app-version");
 if (versionLabel) versionLabel.textContent = `v${APP_VERSION}`;
 
@@ -542,7 +542,7 @@ function renderSettingsSection(canManageCfg) {
     groups.push(settingsGroup(ui("الدوام والرواتب", "Attendance & payroll"), [
       settingsRow("calendar-off", ui("أيام العطلة", "Weekly off days"), offDays.length ? offDays.map(d => dayNames[d]).join("، ") : ui("لا يوجد", "None"), "openStoreOffDaysModal()"),
       settingsRow("locate-fixed", ui("موقع الدوام (GPS)", "Work location (GPS)"), geo.enabled ? `${ui("مفعّل", "On")} • ${Number(geo.radiusMeters || 100)} ${ui("متر", "m")}` : off, "openGeoFenceModal()"),
-      settingsRow("banknote", ui("دفع الرواتب والبريك", "Payroll & breaks"), meta.payrollSchedule?.cycle === "weekly" ? ui("أسبوعي", "Weekly") : ui("شهري", "Monthly"), "openPayrollScheduleModal()", "text-emerald-600 bg-emerald-50"),
+      settingsRow("banknote", ui("الرواتب والبريك والإضافي", "Payroll, breaks & overtime"), meta.payrollSchedule?.cycle === "weekly" ? ui("أسبوعي", "Weekly") : ui("شهري", "Monthly"), "openPayrollScheduleModal()", "text-emerald-600 bg-emerald-50"),
     ]));
     groups.push(settingsGroup(ui("التطبيق والبيانات", "App & data"), [
       settingsRow("download", ui("نسخة احتياطية", "Backup"), "JSON", "exportStoreBackupJson()", "text-slate-600 bg-slate-100"),
